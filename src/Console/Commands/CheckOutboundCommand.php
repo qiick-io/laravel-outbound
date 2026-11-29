@@ -32,12 +32,6 @@ final class CheckOutboundCommand extends Command
 {
     public const PACKAGE_PRUNE_SCHEDULE = 'outbound:package-prune';
 
-    /** Columns added to the `create_` migrations during the betas (0.2.0-beta.4 and later). */
-    private const REQUIRED_COLUMNS = [
-        'webhook_deliveries' => ['subject_public_id', 'claimed_triggered_by'],
-        'webhook_delivery_attempts' => ['trace_id'],
-    ];
-
     /** @var string */
     protected $signature = 'outbound:check';
 
@@ -185,7 +179,14 @@ final class CheckOutboundCommand extends Command
         $fix = 'recreate the database (migrate:fresh) or apply the column changes in UPGRADING.md.';
         $problems = [];
 
-        foreach (self::REQUIRED_COLUMNS[$table] ?? [] as $column) {
+        // Columns added to the `create_` migrations in 0.2.0-beta.4 and later.
+        $requiredColumns = match ($table) {
+            'webhook_deliveries' => ['subject_public_id', 'claimed_triggered_by'],
+            'webhook_delivery_attempts' => ['trace_id'],
+            default => [],
+        };
+
+        foreach ($requiredColumns as $column) {
             if (! array_key_exists($column, $isNullableByColumn)) {
                 $problems[] = "database: column {$table}.{$column} is missing; {$fix}";
             }

@@ -109,9 +109,17 @@ it('inspects every package model table on its connection', function (string $tab
 
         DB::setDefaultConnection('outbound_probe');
 
-        $this->artisan('outbound:check')
+        $check = $this->artisan('outbound:check')
             ->expectsOutput("database: table {$table} is missing (run the migrations).")
-            ->assertFailed();
+            // A missing table does not stop the column checks of the tables after it,
+            // and a payload_hash absent from a stub table is not reported as non-null.
+            ->doesntExpectOutputToContain('payload_hash');
+
+        if ($table !== 'webhook_deliveries') {
+            $check->expectsOutputToContain('database: column webhook_deliveries.subject_public_id is missing');
+        }
+
+        $check->assertFailed()->run();
     } finally {
         DB::setDefaultConnection($originalConnection);
         DB::purge('outbound_probe');
