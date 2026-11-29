@@ -11,7 +11,8 @@ use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 /**
  * A user asked for deliveries to be sent again: one (`manual`) or a range
  * (`bulk`). Fired once per request, after the deliveries are scheduled, with
- * public values only (a listener can load the row if it needs more), enough for a product's audit log
+ * public values only, so no payload or secret reaches a listener, enough for
+ * a product's audit log
  * to rebuild the request: the delivery for `manual`, the range and statuses
  * for `bulk`.
  *

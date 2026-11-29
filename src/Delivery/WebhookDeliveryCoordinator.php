@@ -54,7 +54,7 @@ use Throwable;
  * endpoint's signing set and a fresh `webhook-timestamp`, and POSTs it through
  * the package's {@see PinnedHttpClient} only: SSRF guard, pinned address, no
  * proxy, no redirect. Retries are driven by `next_attempt_at`, not by queue
- * delays, so a retry 24 h away survives queue loss (delays are hostage to queue availability).
+ * delays, so a retry 24 h away survives queue loss.
  *
  * Every non-2xx answer, timeout and connection error is a failure retried on
  * the schedule ({@see RetryPolicy}); a refusal by the guard or the signer is
@@ -333,7 +333,7 @@ final class WebhookDeliveryCoordinator
      * Send one delivery again, with the same `webhook-id` (its event id), a
      * fresh `webhook-timestamp` and fresh signatures: Standard Webhooks
      * "Webhook metadata" keeps the id across retries, so a consumer that
-     * already processed it deduplicates it (a consumer that already saw the id deduplicates it). The worker
+     * already processed it deduplicates it. The worker
      * sends it on its next run. A settled delivery gets exactly one more
      * attempt; a pending one keeps its schedule.
      *
@@ -702,8 +702,9 @@ final class WebhookDeliveryCoordinator
     }
 
     /**
-     * Response headers kept on an attempt (the receiver may send a body larger than the configured cap): useful for
-     * debugging, never a credential. Anything else, `Set-Cookie` included, is
+     * Response headers kept on an attempt, from a fixed allowlist rather than
+     * a hash, which could not be read back: useful for debugging, never a
+     * credential. Anything else, `Set-Cookie` included, is
      * dropped, and each value is cut at 255 characters.
      *
      * @return array<string, string>

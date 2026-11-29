@@ -48,10 +48,10 @@ expose their tables, columns, casts, relations and scopes.
 - `OutboundTransportErrorKindEnum` (enum)
 - `WebhookAttemptStatusEnum` (enum)
 - `WebhookAttemptTriggerEnum` (enum)
+- `WebhookDeliveryStatusEnum` (enum)
 - `WebhookDeliveryTriggerEnum` (enum)
 - `WebhookEndpointDisabledReasonEnum` (enum)
 - `WebhookExhaustedReasonEnum` (enum)
-- `WebhookDeliveryStatusEnum` (enum)
 - `WebhookRetryPresetEnum` (enum)
 - `WebhookSignatureSchemeEnum` (enum)
 

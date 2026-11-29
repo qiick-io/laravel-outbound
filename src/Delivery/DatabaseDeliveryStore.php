@@ -21,8 +21,9 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 /**
  * Reads and writes the delivery tables for {@see WebhookDeliveryCoordinator}.
  *
- * The tables are mandatory package tables (the tables are owned by this package), so this is
- * the one store: there is no storage interface to swap.
+ * The tables are mandatory package tables, shipped as package migrations
+ * rather than a schema each product copies, so this is the one store: there
+ * is no storage interface to swap.
  *
  * Concurrency: a worker leases a delivery by setting `claimed_until`. The
  * per-endpoint limit counts the pending deliveries still leased, under a
@@ -417,7 +418,8 @@ final class DatabaseDeliveryStore
 
     /**
      * Clear every body whose retention has ended, keeping `payload_hash` and
-     * `payload_bytes` (the receiver may send a body larger than the configured cap). A delivery a worker is sending
+     * `payload_bytes`, so a body can still be verified and deduplicated
+     * after its personal data is gone. A delivery a worker is sending
      * keeps its body until its lease ends. A pending delivery can no longer
      * be signed without its body, so it is exhausted (`payload_expired`).
      * Works in blocks of 500, each its own short transaction, so a large
@@ -564,7 +566,8 @@ final class DatabaseDeliveryStore
 
     /**
      * The endpoint's concurrency, halved (at least 1) while an overload
-     * answer throttles it, until its next success (a success ends the failure streak).
+     * answer throttles it, until its next success: an overloaded receiver
+     * gets fewer parallel requests.
      */
     private static function concurrencyOf(WebhookEndpoint $endpoint, int $defaultMaxConcurrency): int
     {

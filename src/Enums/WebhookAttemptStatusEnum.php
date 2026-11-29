@@ -9,8 +9,9 @@ namespace Qiick\Outbound\Enums;
  * failure the schedule may retry, or refused before any byte left (the guard
  * or the signer stopped it). Narrower than the delivery row's
  * `WebhookDeliveryStatusEnum` on purpose: an attempt is never pending, exhausted or
- * cancelled (a cancelled attempt is never sent). Backing values are stored, so they never
- * change, and match the same `WebhookDeliveryStatusEnum` cases.
+ * cancelled: those describe the delivery's retry state, not one send.
+ * Backing values are stored, so they never change, and match the same
+ * `WebhookDeliveryStatusEnum` cases.
  *
  * @api
  */

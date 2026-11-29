@@ -10,7 +10,8 @@ use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 
 /**
  * Clears the bodies of deliveries whose retention has ended, keeping their
- * hash and length (the receiver may send a body larger than the configured cap, M12), then deletes settled delivery
+ * hash and length: a body can carry personal data, so it is kept only as
+ * long as a redelivery may need it. It then deletes settled delivery
  * rows past `delivery_retention_days` with their attempts.
  *
  * The package schedules it daily on one server (fleet convention F9)

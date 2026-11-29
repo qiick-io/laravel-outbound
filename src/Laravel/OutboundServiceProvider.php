@@ -230,7 +230,8 @@ final class OutboundServiceProvider extends ServiceProvider
     /**
      * The webhook tables are mandatory, so the package loads its own
      * migrations unless `outbound.migrations.load` is off; a product that
-     * turns it off publishes them instead (the tables are owned by this package).
+     * turns it off publishes them instead, so every product runs the same
+     * schema.
      *
      * Every `outbound.*` value is read once here, so a value of the wrong
      * type stops the boot naming its key (fleet convention F1) instead of

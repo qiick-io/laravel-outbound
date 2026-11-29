@@ -23,7 +23,7 @@ final readonly class WebhookMessage
      * control characters) and the stored `event_id` (at most 191 bytes of
      * valid UTF-8). The type is stored too (at most 191 bytes) and follows
      * Standard Webhooks "Event types": dot-separated segments of letters,
-     * digits and underscores (a webhook id is placed in a header, so it must be header-safe).
+     * digits and underscores.
      *
      * @param  array<string, mixed>  $data
      *

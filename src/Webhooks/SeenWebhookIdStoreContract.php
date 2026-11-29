@@ -29,7 +29,8 @@ interface SeenWebhookIdStoreContract
      * Give a claim back, so the same `(scope, webhookId)` can be processed
      * again: for a consumer whose processing failed after the claim, which
      * the sender's redelivery will retry with the same `webhook-id`
-     * (the token prevents one request from releasing another request's claim, R7). Compare the token and delete in one storage
+     * (Standard Webhooks keeps the id across retries). Compare the token and
+     * delete in one storage
      * operation. The token of an expired claim cannot release a replacement.
      *
      * @throws WebhookException when the store cannot release the claim (fail closed)

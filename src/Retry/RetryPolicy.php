@@ -13,7 +13,9 @@ use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
  * Standard Webhooks "Delivery success and failure": every non-2xx answer,
  * timeout and connection error is a failure retried on the schedule (a 3xx
  * is never followed), and 410 Gone stops delivery. 429, 502, 503 and 504 also
- * honour `Retry-After` (standards a receiver-supplied delay must not exceed the cap). The order is fixed (a consistent order makes refusals predictable):
+ * honour `Retry-After` (RFC 9110 §10.2.3; Standard Webhooks asks for it to
+ * be taken into consideration). The order is fixed, because jitter applied
+ * after the floor could push a wait below what the receiver asked for:
  *
  * 1. the schedule delay gets its jitter first;
  * 2. the `Retry-After` floor then wins, plus up to min(jitter, floor / 2)
@@ -102,7 +104,8 @@ final class RetryPolicy
 
     /**
      * 429, 502, 503 and 504: the receiver is overloaded, so its Retry-After
-     * is honoured and its concurrency halved (the order is fixed, S7).
+     * is honoured and its concurrency halved until its next success, so the
+     * sender backs off instead of adding to the overload.
      */
     public static function isOverloadStatus(?int $httpStatus): bool
     {

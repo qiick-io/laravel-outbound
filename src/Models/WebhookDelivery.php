@@ -22,11 +22,11 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  *
  * `payload` is the exact raw body that every attempt signs, encrypted at rest
  * and hidden from arrays and JSON, like its hash: bodies can carry personal
- * data, and a raw body never goes into logs or event payloads (standards
- * review R5). The body, its hash and its length are set together, only
+ * data, and a raw body never goes into logs or event payloads. The body,
+ * its hash and its length are set together, only
  * through {@see usePayload()}; the retry state is the package's to write.
  *
- * `payload_hash` is the plain SHA-256 of the body (review R5), used to
+ * `payload_hash` is the plain SHA-256 of the body , used to
  * deduplicate and to verify a body after it is pruned; the eraser clears it
  * on a delivery about the person, since it derives from their data. A short body can be
  * guessed from it, so it is hidden from arrays, and a failed {@see save()}

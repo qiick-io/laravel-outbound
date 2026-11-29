@@ -278,9 +278,9 @@ final class RemoteUrlGuard
     }
 
     /**
-     * NAT64 / 6to4 / Teredo: rejecting the whole prefix closes embedded IPv4
-     * addresses without having to unpack them;
-     * (chosen here) rather than extracting and re-checking embedded IPv4.
+     * NAT64 / 6to4 / Teredo: the whole prefix is rejected rather than the
+     * embedded IPv4 address extracted and re-checked, so no decoding mistake
+     * can let a private address through.
      * IpUtils matches IPv6 prefixes only against IPv6 addresses, so a name or
      * an IPv4 address never matches.
      */

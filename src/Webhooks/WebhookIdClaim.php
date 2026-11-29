@@ -10,7 +10,7 @@ namespace Qiick\Outbound\Webhooks;
  * {@see StandardWebhookVerifier::verify()} returns it, and only it can
  * {@see SeenWebhookIdStoreContract::release()} that claim: a duplicate gets none, so
  * a generic `catch` has nothing to give back, and the random token stops a
- * request from releasing a claim another one holds (the token prevents one request from releasing another request's claim).
+ * request from releasing a claim another one holds.
  *
  * @api
  */
