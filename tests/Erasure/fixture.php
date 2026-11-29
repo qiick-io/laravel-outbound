@@ -78,7 +78,7 @@ return new class implements ErasureFixture
             'webhook_delivery_attempts' => [
                 ...self::other(['id', 'public_id', 'delivery_id', 'attempt', 'trigger', 'status', 'webhook_timestamp', 'signature_schemes',
                     'secret_public_ids', 'pinned_address', 'http_status', 'error_code', 'error_message', 'retry_after_seconds',
-                    'response_bytes', 'duration_ms', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at']),
+                    'response_bytes', 'duration_ms', 'trace_id', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at']),
                 'triggered_by' => 'personal',
                 // What the receiver answered can name the person the delivery is about.
                 'response_headers' => 'personal',
