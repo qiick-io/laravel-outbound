@@ -8,9 +8,9 @@ namespace Qiick\Outbound\Webhooks;
  * Proof that one request won the claim on a `(scope, webhook-id)`.
  *
  * {@see StandardWebhookVerifier::verify()} returns it, and only it can
- * {@see SeenWebhookIdStore::release()} that claim: a duplicate gets none, so
+ * {@see SeenWebhookIdStoreContract::release()} that claim: a duplicate gets none, so
  * a generic `catch` has nothing to give back, and the random token stops a
- * request from releasing a claim another one holds (standards review M14).
+ * request from releasing a claim another one holds.
  *
  * @api
  */

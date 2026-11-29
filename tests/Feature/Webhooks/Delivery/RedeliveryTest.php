@@ -6,9 +6,9 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Events\WebhookRedeliveryRequestedEvent;
 use Qiick\Outbound\Http\OutboundHttpLimits;
@@ -102,7 +102,7 @@ it('redelivers an exhausted delivery with the same webhook-id, a fresh timestamp
         ->and($attempt->attempt)->toBe(11)
         ->and($attempt->trigger)->toBe(WebhookAttemptTriggerEnum::Manual)
         ->and($attempt->triggered_by)->toBe($operatorId)
-        ->and($delivery->status)->toBe(DeliveryStatus::Delivered)
+        ->and($delivery->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and($delivery->exhausted_reason)->toBeNull()
         ->and($delivery->next_attempt_trigger)->toBeNull()
         ->and($delivery->next_attempt_triggered_by)->toBeNull();
@@ -117,7 +117,7 @@ it('gives a settled delivery exactly one more attempt: a failed redelivery is ex
     app(WebhookDeliveryCoordinator::class)->work(50);
     $delivery->refresh();
 
-    expect($delivery->status)->toBe(DeliveryStatus::Exhausted)
+    expect($delivery->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         ->and($delivery->exhausted_reason)->toBe(WebhookExhaustedReasonEnum::MaxAttempts)
         ->and($delivery->max_attempts)->toBe(11)
         ->and($delivery->next_attempt_at)->toBeNull()
@@ -135,7 +135,7 @@ it('sends a pending delivery now and keeps its schedule when that attempt fails'
     app(WebhookDeliveryCoordinator::class)->work(50);
     $delivery->refresh();
 
-    expect($delivery->status)->toBe(DeliveryStatus::Pending)
+    expect($delivery->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivery->max_attempts)->toBe(10)
         ->and($delivery->attempts_count)->toBe(3)
         // The third attempt failed: the schedule's third delay, 30 min.
@@ -163,7 +163,7 @@ it('refuses to redeliver to a disabled endpoint or a body that has been pruned',
     $endpoint->forceFill($endpointAttributes)->save();
 
     expect(fn () => app(WebhookDeliveryCoordinator::class)->redeliver($delivery->refresh()))->toThrow(WebhookException::class, $message)
-        ->and($delivery->refresh()->status)->toBe(DeliveryStatus::Exhausted);
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted);
     Event::assertNotDispatched(WebhookRedeliveryRequestedEvent::class);
 })->with([
     'disabled endpoint' => [['is_active' => false], [], 'Webhook endpoint is disabled; enable it before redelivering.'],
@@ -207,20 +207,20 @@ it('redelivers every delivery of an endpoint in a time range with the given stat
         $endpoint,
         CarbonImmutable::parse('2026-11-22 00:00:00', 'UTC'),
         CarbonImmutable::parse('2026-11-23 00:00:00', 'UTC'),
-        [DeliveryStatus::Exhausted],
+        [WebhookDeliveryStatusEnum::Exhausted],
         $operatorId,
     );
     app(WebhookDeliveryCoordinator::class)->work(50);
 
     expect($count)->toBe(1)
-        ->and($inRange->refresh()->status)->toBe(DeliveryStatus::Delivered)
+        ->and($inRange->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and($inRange->attempts()->sole()->trigger)->toBe(WebhookAttemptTriggerEnum::Bulk)
         ->and($inRange->attempts()->sole()->triggered_by)->toBe($operatorId)
         ->and($delivered->refresh()->attempts()->count())->toBe(0)
-        ->and($tooEarly->refresh()->status)->toBe(DeliveryStatus::Exhausted)
-        ->and($atTheEnd->refresh()->status)->toBe(DeliveryStatus::Exhausted)
-        ->and($pruned->refresh()->status)->toBe(DeliveryStatus::Exhausted)
-        ->and($otherEndpoint->refresh()->status)->toBe(DeliveryStatus::Exhausted)
+        ->and($tooEarly->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
+        ->and($atTheEnd->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
+        ->and($pruned->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
+        ->and($otherEndpoint->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         // The other endpoint's own pending deliveries go out too; only one to this endpoint.
         ->and(array_filter($this->transfer->requests, static fn ($request): bool => $request->getUri()->getHost() === 'hooks.example.com'))->toHaveCount(1);
 
@@ -238,7 +238,7 @@ it('redelivers pending deliveries in a range now, keeping their schedule', funct
         $endpoint,
         CarbonImmutable::parse('2026-11-23 00:00:00', 'UTC'),
         CarbonImmutable::parse('2026-11-24 00:00:00', 'UTC'),
-        [DeliveryStatus::Pending, DeliveryStatus::Exhausted],
+        [WebhookDeliveryStatusEnum::Pending, WebhookDeliveryStatusEnum::Exhausted],
     );
     $pending->refresh();
 
@@ -255,15 +255,15 @@ it('refuses a bulk redelivery to a disabled endpoint, an empty range or no statu
     expect(fn () => app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse($from, 'UTC'), CarbonImmutable::parse($until, 'UTC'), $statuses))
         ->toThrow(WebhookException::class, $message);
 })->with([
-    'disabled endpoint' => [['is_active' => false], '2026-11-22', '2026-11-23', [DeliveryStatus::Exhausted], 'Webhook endpoint is disabled; enable it before redelivering.'],
-    'empty range' => [[], '2026-11-23', '2026-11-23', [DeliveryStatus::Exhausted], 'The redelivery range must end after it starts.'],
+    'disabled endpoint' => [['is_active' => false], '2026-11-22', '2026-11-23', [WebhookDeliveryStatusEnum::Exhausted], 'Webhook endpoint is disabled; enable it before redelivering.'],
+    'empty range' => [[], '2026-11-23', '2026-11-23', [WebhookDeliveryStatusEnum::Exhausted], 'The redelivery range must end after it starts.'],
     'no status' => [[], '2026-11-22', '2026-11-23', [], 'A bulk redelivery needs at least one status.'],
 ]);
 
 it('announces nothing when a bulk redelivery matches nothing', function (): void {
     $endpoint = redeliveryEndpoint();
 
-    expect(app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-22', 'UTC'), CarbonImmutable::parse('2026-11-23', 'UTC'), [DeliveryStatus::Exhausted]))->toBe(0);
+    expect(app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-22', 'UTC'), CarbonImmutable::parse('2026-11-23', 'UTC'), [WebhookDeliveryStatusEnum::Exhausted]))->toBe(0);
     Event::assertNotDispatched(WebhookRedeliveryRequestedEvent::class);
 });
 
@@ -287,7 +287,7 @@ it('refuses a bulk redelivery to a deleted endpoint and a range that ends before
         $endpoint->delete();
     }
 
-    expect(fn () => app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse($from, 'UTC'), CarbonImmutable::parse($until, 'UTC'), [DeliveryStatus::Exhausted]))
+    expect(fn () => app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse($from, 'UTC'), CarbonImmutable::parse($until, 'UTC'), [WebhookDeliveryStatusEnum::Exhausted]))
         ->toThrow(WebhookException::class, $message);
 })->with([
     'deleted endpoint' => [true, '2026-11-22', '2026-11-23', 'Webhook endpoint is disabled; enable it before redelivering.'],
@@ -333,7 +333,7 @@ it('honours a redelivery asked for while the delivery is being sent', function (
     app(WebhookDeliveryCoordinator::class)->work(50);
     $delivery->refresh();
 
-    expect($delivery->status)->toBe(DeliveryStatus::Pending)
+    expect($delivery->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivery->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
         ->and($delivery->next_attempt_trigger)->toBe(WebhookAttemptTriggerEnum::Manual)
         ->and($delivery->next_attempt_triggered_by)->toBe($operatorId)
@@ -354,9 +354,9 @@ it('keeps the time of the last delivery and clears the exhausted reason when red
     app(WebhookDeliveryCoordinator::class)->redeliver($delivered);
     app(WebhookDeliveryCoordinator::class)->redeliver($exhausted);
 
-    expect($delivered->refresh()->status)->toBe(DeliveryStatus::Pending)
+    expect($delivered->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivered->delivered_at?->toDateTimeString())->toBe('2026-11-22 10:00:00')
-        ->and($exhausted->refresh()->status)->toBe(DeliveryStatus::Pending)
+        ->and($exhausted->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($exhausted->exhausted_reason)->toBeNull();
 
     $this->transfer->respond(200)->respond(500);
@@ -417,7 +417,7 @@ it('honours a repeated request by the same asker made while the delivery is bein
         if ($api === 'single') {
             app(WebhookDeliveryCoordinator::class)->redeliver($delivery->refresh(), $operatorId);
         } else {
-            app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-23 00:00:00', 'UTC'), CarbonImmutable::parse('2026-11-24 00:00:00', 'UTC'), [DeliveryStatus::Exhausted, DeliveryStatus::Pending], $operatorId);
+            app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-23 00:00:00', 'UTC'), CarbonImmutable::parse('2026-11-24 00:00:00', 'UTC'), [WebhookDeliveryStatusEnum::Exhausted, WebhookDeliveryStatusEnum::Pending], $operatorId);
         }
     };
     $ask();
@@ -440,7 +440,7 @@ it('honours a repeated request by the same asker made while the delivery is bein
 
     app(WebhookDeliveryCoordinator::class)->work(50);
 
-    expect($delivery->refresh()->status)->toBe(DeliveryStatus::Pending)
+    expect($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and(app(WebhookDeliveryCoordinator::class)->work(50))->toBe(1)
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(2);
 })->with([
@@ -456,7 +456,7 @@ it('reports a delivery pruned after it was loaded as not scheduled', function ()
     WebhookDelivery::query()->whereKey($delivery->id)->update(['payload' => null]);
 
     expect(app(WebhookDeliveryCoordinator::class)->redeliver($delivery))->toBeFalse()
-        ->and($delivery->refresh()->status)->toBe(DeliveryStatus::Exhausted);
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted);
     Event::assertNotDispatched(WebhookRedeliveryRequestedEvent::class);
 });
 
@@ -465,8 +465,8 @@ it('treats a cancelled delivery as withdrawn for good', function (): void {
     $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'cancelled', 'created_at' => '2026-11-22 12:00:00']);
 
     expect(fn () => app(WebhookDeliveryCoordinator::class)->redeliver($delivery))->toThrow(WebhookException::class, 'A cancelled delivery was withdrawn and cannot be redelivered.')
-        ->and(fn () => app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-22', 'UTC'), CarbonImmutable::parse('2026-11-23', 'UTC'), [DeliveryStatus::Cancelled]))->toThrow(WebhookException::class, 'A cancelled delivery was withdrawn and cannot be redelivered.')
-        ->and($delivery->refresh()->status)->toBe(DeliveryStatus::Cancelled);
+        ->and(fn () => app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-22', 'UTC'), CarbonImmutable::parse('2026-11-23', 'UTC'), [WebhookDeliveryStatusEnum::Cancelled]))->toThrow(WebhookException::class, 'A cancelled delivery was withdrawn and cannot be redelivered.')
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled);
 });
 
 it('says in the audit event what was redelivered', function (): void {
@@ -476,7 +476,7 @@ it('says in the audit event what was redelivered', function (): void {
     $until = CarbonImmutable::parse('2026-11-23', 'UTC');
 
     app(WebhookDeliveryCoordinator::class)->redeliver($delivery);
-    app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, $from, $until, [DeliveryStatus::Exhausted, DeliveryStatus::Pending]);
+    app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnum::Exhausted, WebhookDeliveryStatusEnum::Pending]);
 
     Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->trigger === WebhookAttemptTriggerEnum::Manual
         && $event->deliveryPublicId === $delivery->public_id
@@ -484,7 +484,7 @@ it('says in the audit event what was redelivered', function (): void {
     Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->trigger === WebhookAttemptTriggerEnum::Bulk
         && $event->deliveryPublicId === null
         && $event->from?->equalTo($from) === true && $event->until?->equalTo($until) === true
-        && $event->statuses === [DeliveryStatus::Exhausted, DeliveryStatus::Pending]);
+        && $event->statuses === [WebhookDeliveryStatusEnum::Exhausted, WebhookDeliveryStatusEnum::Pending]);
 });
 
 it('sends a redelivery through the guard: an endpoint moved to a private address gets nothing', function (): void {

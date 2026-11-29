@@ -16,7 +16,7 @@ use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 use Qiick\Outbound\Testing\FakeHostResolver;
 
@@ -132,8 +132,10 @@ final class RealTransportServer
 
         while (microtime(true) < $deadline) {
             $status = proc_get_status($this->process);
+
             if (is_array($status) && ($status['running'] ?? false) !== true) {
                 $err = @file_get_contents($this->captureDir.'/server.err') ?: '';
+
                 throw new RuntimeException('php -S exited before accepting connections: '.$err);
             }
 
@@ -646,6 +648,7 @@ it('authenticates to the egress proxy, and keeps its credentials out of a refusa
             $chain = 'not refused';
         } catch (OutboundHttpException $exception) {
             $chain = '';
+
             for ($link = $exception; $link !== null; $link = $link->getPrevious()) {
                 $chain .= $link->getMessage()."\n";
             }
@@ -667,7 +670,7 @@ it('never reaches the egress proxy for a destination the guard refuses', functio
 
     try {
         expect(fn () => clientThroughProxy($server, $proxy)->send('GET', 'http://metadata.test/latest/meta-data/', static function (OutboundRequest $request): void {}, realTransportOptions()))
-            ->toThrow(UnsafeUrl::class)
+            ->toThrow(UnsafeUrlException::class)
             ->and($proxy->requestLines())->toBe([]);
     } finally {
         $proxy->stop();
@@ -708,6 +711,7 @@ it('keeps the egress proxy credentials out of the trace of an error the receiver
             $traces = 'not refused';
         } catch (OutboundHttpException $exception) {
             $traces = '';
+
             for ($link = $exception; $link !== null; $link = $link->getPrevious()) {
                 $traces .= $link->getMessage()."\n".print_r($link->getTrace(), true);
             }

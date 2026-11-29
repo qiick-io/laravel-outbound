@@ -130,6 +130,7 @@ if ($path === '/stream-nolength') {
     header('Content-Type: application/octet-stream');
     header('Transfer-Encoding: chunked');
     $chunk = str_repeat('x', 64 * 1024);
+
     for ($i = 0; $i < 500; $i++) {
         echo dechex(strlen($chunk)), "\r\n", $chunk, "\r\n";
         flush();

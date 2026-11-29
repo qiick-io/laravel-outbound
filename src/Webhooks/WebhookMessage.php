@@ -23,7 +23,7 @@ final readonly class WebhookMessage
      * control characters) and the stored `event_id` (at most 191 bytes of
      * valid UTF-8). The type is stored too (at most 191 bytes) and follows
      * Standard Webhooks "Event types": dot-separated segments of letters,
-     * digits and underscores (standards review S3).
+     * digits and underscores.
      *
      * @param  array<string, mixed>  $data
      *
@@ -71,8 +71,8 @@ final readonly class WebhookMessage
 
         try {
             return json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        } catch (JsonException $e) {
-            throw new WebhookException('Webhook payload could not be encoded as JSON.', 0, $e);
+        } catch (JsonException $invalidJson) {
+            throw new WebhookException('Webhook payload could not be encoded as JSON.', 0, $invalidJson);
         }
     }
 }

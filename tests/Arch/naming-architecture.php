@@ -11,12 +11,9 @@ declare(strict_types=1);
 return [
     'namespace' => 'Qiick\Outbound',
 
-    'ignoring' => [
-        'Contracts' => [
-            // Binding design API name (laravel-outbound-design.md §3.1).
-            'Qiick\Outbound\Contracts\HostResolver',
-        ],
-    ],
+    // Every interface carries the Contract suffix, so no scaffolding needs an
+    // exception to the shared naming rules.
+    'ignoring' => [],
 
     'suffixes' => [],
 

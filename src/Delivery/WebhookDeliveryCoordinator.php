@@ -14,11 +14,14 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
+use Qiick\Outbound\Data\DeliveryOutcomeData;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
+use Qiick\Outbound\Enums\WebhookSignatureSchemeEnum;
 use Qiick\Outbound\Events\WebhookDeliveredEvent;
 use Qiick\Outbound\Events\WebhookDeliveryFailedEvent;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
@@ -32,13 +35,13 @@ use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Retry\RetryAfter;
 use Qiick\Outbound\Retry\RetryPolicy;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 use Qiick\Outbound\Webhooks\SignedWebhook;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
-use Qiick\Outbound\Webhooks\WebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 use Qiick\Outbound\Webhooks\WebhookSigningSet;
 use Throwable;
 
@@ -51,7 +54,7 @@ use Throwable;
  * endpoint's signing set and a fresh `webhook-timestamp`, and POSTs it through
  * the package's {@see PinnedHttpClient} only: SSRF guard, pinned address, no
  * proxy, no redirect. Retries are driven by `next_attempt_at`, not by queue
- * delays, so a retry 24 h away survives queue loss (standards review M9).
+ * delays, so a retry 24 h away survives queue loss.
  *
  * Every non-2xx answer, timeout and connection error is a failure retried on
  * the schedule ({@see RetryPolicy}); a refusal by the guard or the signer is
@@ -62,6 +65,15 @@ use Throwable;
  */
 final class WebhookDeliveryCoordinator
 {
+    /** Extra lease time over the send deadline for the database write. */
+    private const CLAIM_GRACE_SECONDS = 60;
+
+    private const NANOSECONDS_PER_SECOND = 1_000_000_000;
+
+    private const NANOSECONDS_PER_MILLISECOND = 1_000_000;
+
+    private const GONE_HTTP_STATUS = 410;
+
     /**
      * @param  int  $timeoutSeconds  `outbound.webhooks.timeout_seconds` (15)
      * @param  int  $connectTimeoutSeconds  `outbound.http.connect_timeout_seconds`
@@ -74,7 +86,7 @@ final class WebhookDeliveryCoordinator
      */
     public function __construct(
         private readonly DatabaseDeliveryStore $store,
-        private readonly WebhookSecretResolver $secretResolver,
+        private readonly WebhookSecretResolverContract $secretResolver,
         private readonly StandardWebhookSigner $signer,
         private readonly PinnedHttpClient $client,
         private readonly RetryPolicy $retryPolicy,
@@ -166,14 +178,14 @@ final class WebhookDeliveryCoordinator
         }
 
         $attemptCount = 0;
-        $deadline = $maxSeconds === null ? null : $this->nanoseconds() + $maxSeconds * 1_000_000_000;
+        $deadline = $maxSeconds === null ? null : $this->nanoseconds() + $maxSeconds * self::NANOSECONDS_PER_SECOND;
 
         foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency) as $deliveryId) {
             if ($deadline !== null && $this->nanoseconds() >= $deadline) {
                 return $attemptCount;
             }
 
-            $delivery = $this->store->claim($deliveryId, $this->limits->totalDeadlineSeconds + 60, $this->defaultMaxConcurrency);
+            $delivery = $this->store->claim($deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
 
             if ($delivery === null) {
                 continue;
@@ -215,59 +227,14 @@ final class WebhookDeliveryCoordinator
             $outcome = $this->outcome(WebhookAttemptStatusEnum::Refused, 'internal_error', 'The attempt could not be prepared.');
         }
 
-        $durationMilliseconds = intdiv($this->nanoseconds() - $startedAt, 1_000_000);
+        $durationMilliseconds = intdiv($this->nanoseconds() - $startedAt, self::NANOSECONDS_PER_MILLISECOND);
 
-        $response = $outcome['response'];
-        $httpStatus = $response?->status();
-        // A missing header reads as '', which parses to null.
-        $retryAfterSeconds = $response === null ? null : RetryAfter::parse($this->firstHeaderValue($response, 'Retry-After'), $attemptedAt);
-        $isSuccess = $outcome['status'] === WebhookAttemptStatusEnum::Delivered;
+        $httpStatus = $outcome->response?->status();
+        $isSuccess = $outcome->status === WebhookAttemptStatusEnum::Delivered;
         // A refusal (signing, guard, internal error) is the package's, not the receiver's.
-        $isReceiverOutcome = $outcome['status'] !== WebhookAttemptStatusEnum::Refused;
-        $deliveryChanges = $isSuccess
-            ? ['status' => DeliveryStatus::Delivered, 'delivered_at' => $attemptedAt, 'next_attempt_at' => null]
-            : $this->scheduleAfterFailure($delivery, $endpoint, $attemptNumber, $httpStatus, $retryAfterSeconds, $attemptedAt);
-        $nextAttemptAt = $deliveryChanges['next_attempt_at'];
+        $isReceiverOutcome = $outcome->status !== WebhookAttemptStatusEnum::Refused;
 
-        $errorMessage = DeliveryAttempt::sanitiseErrorMessage($outcome['errorMessage']);
-
-        $attemptAttributes = [
-            // A redelivery request's trigger; otherwise `schedule`. The store
-            // records its user from the claim (`claimed_triggered_by`).
-            'trigger' => $delivery->next_attempt_trigger ?? WebhookAttemptTriggerEnum::Schedule,
-            'attempt' => $attemptNumber,
-            'status' => $outcome['status'],
-            'webhook_timestamp' => $attemptedAt->getTimestamp(),
-            'signature_schemes' => 'v1',
-            'secret_public_ids' => $outcome['secretPublicIds'],
-            'http_status' => $httpStatus,
-            'error_code' => $outcome['errorCode'],
-            'error_message' => $errorMessage,
-            'retry_after_seconds' => $retryAfterSeconds,
-            'response_headers' => $response === null ? null : $this->keptResponseHeaders($response),
-            'response_bytes' => $response === null ? null : strlen($response->body()),
-            'duration_ms' => $durationMilliseconds,
-            'request_id' => $response === null ? null : $this->requestIdOf($response),
-            'attempted_at' => $attemptedAt,
-            'next_attempt_at' => $nextAttemptAt,
-        ];
-        $deliveryChanges = [
-            ...$deliveryChanges,
-            'last_attempt_at' => $attemptedAt,
-            'last_http_status' => $httpStatus,
-            'last_error' => $errorMessage,
-            'next_attempt_trigger' => null,
-            'next_attempt_triggered_by' => null,
-        ];
-
-        try {
-            $isRecorded = $this->store->recordAttempt($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome);
-        } catch (Throwable) {
-            // The response text is the receiver's: should the database refuse
-            // it, the outcome still counts, so a delivered webhook is never
-            // sent again and a failing one still moves towards exhausted.
-            $isRecorded = $this->store->recordAttempt($delivery, [...$attemptAttributes, 'response_headers' => null, 'request_id' => null], $deliveryChanges, $isSuccess, $isReceiverOutcome);
-        }
+        $isRecorded = $this->recordAttempt($delivery, $endpoint, $outcome, $attemptNumber, $attemptedAt, $durationMilliseconds);
 
         if ($isRecorded && $isSuccess) {
             $this->events->dispatch(new WebhookDeliveredEvent($delivery->public_id, $delivery->event_id, $endpoint->public_id, $attemptNumber, $attemptedAt));
@@ -275,7 +242,7 @@ final class WebhookDeliveryCoordinator
 
         // A redelivery asked during the send keeps the delivery pending, so
         // the stored status decides.
-        if ($isRecorded && $delivery->refresh()->status === DeliveryStatus::Exhausted) {
+        if ($isRecorded && $delivery->refresh()->status === WebhookDeliveryStatusEnum::Exhausted) {
             $this->events->dispatch(new WebhookDeliveryFailedEvent(
                 $delivery->public_id,
                 $endpoint->public_id,
@@ -299,10 +266,74 @@ final class WebhookDeliveryCoordinator
     }
 
     /**
+     * Persist one attempt and its delivery changes. A response whose text the
+     * database refuses (binary, invalid UTF-8) is retried without the derived
+     * header and request-id fields: the outcome still counts, so a delivered
+     * webhook is never sent again and a failing one keeps moving towards
+     * exhausted.
+     */
+    private function recordAttempt(
+        WebhookDelivery $delivery,
+        WebhookEndpoint $endpoint,
+        DeliveryOutcomeData $outcome,
+        int $attemptNumber,
+        CarbonImmutable $attemptedAt,
+        int $durationMilliseconds,
+    ): bool {
+        $response = $outcome->response;
+        $httpStatus = $response?->status();
+        // A missing header reads as '', which parses to null.
+        $retryAfterSeconds = $response === null ? null : RetryAfter::parse($this->firstHeaderValue($response, 'Retry-After'), $attemptedAt);
+        $isSuccess = $outcome->status === WebhookAttemptStatusEnum::Delivered;
+        $statusChanges = $isSuccess
+            ? ['status' => WebhookDeliveryStatusEnum::Delivered, 'delivered_at' => $attemptedAt, 'next_attempt_at' => null]
+            : $this->scheduleAfterFailure($delivery, $endpoint, $attemptNumber, $httpStatus, $retryAfterSeconds, $attemptedAt);
+
+        $errorMessage = DeliveryAttempt::sanitizeErrorMessage($outcome->errorMessage);
+
+        $attemptAttributes = [
+            // A redelivery request's trigger; otherwise `schedule`. The store
+            // records its user from the claim (`claimed_triggered_by`).
+            'trigger' => $delivery->next_attempt_trigger ?? WebhookAttemptTriggerEnum::Schedule,
+            'attempt' => $attemptNumber,
+            'status' => $outcome->status,
+            'webhook_timestamp' => $attemptedAt->getTimestamp(),
+            'signature_schemes' => WebhookSignatureSchemeEnum::V1->value,
+            'secret_public_ids' => $outcome->secretPublicIds,
+            'http_status' => $httpStatus,
+            'error_code' => $outcome->errorCode,
+            'error_message' => $errorMessage,
+            'retry_after_seconds' => $retryAfterSeconds,
+            'response_headers' => $response === null ? null : $this->keptResponseHeaders($response),
+            'response_bytes' => $response === null ? null : strlen($response->body()),
+            'duration_ms' => $durationMilliseconds,
+            'request_id' => $response === null ? null : $this->requestIdOf($response),
+            'attempted_at' => $attemptedAt,
+            'next_attempt_at' => $statusChanges['next_attempt_at'],
+        ];
+        $deliveryChanges = [
+            ...$statusChanges,
+            'last_attempt_at' => $attemptedAt,
+            'last_http_status' => $httpStatus,
+            'last_error' => $errorMessage,
+            'next_attempt_trigger' => null,
+            'next_attempt_triggered_by' => null,
+        ];
+
+        $isReceiverOutcome = $outcome->status !== WebhookAttemptStatusEnum::Refused;
+
+        try {
+            return $this->store->recordAttempt($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome);
+        } catch (Throwable) {
+            return $this->store->recordAttempt($delivery, [...$attemptAttributes, 'response_headers' => null, 'request_id' => null], $deliveryChanges, $isSuccess, $isReceiverOutcome);
+        }
+    }
+
+    /**
      * Send one delivery again, with the same `webhook-id` (its event id), a
      * fresh `webhook-timestamp` and fresh signatures: Standard Webhooks
      * "Webhook metadata" keeps the id across retries, so a consumer that
-     * already processed it deduplicates it (standards review R7). The worker
+     * already processed it deduplicates it. The worker
      * sends it on its next run. A settled delivery gets exactly one more
      * attempt; a pending one keeps its schedule.
      *
@@ -318,7 +349,7 @@ final class WebhookDeliveryCoordinator
     {
         $this->assertCanRedeliverTo($delivery->endpoint);
 
-        if ($delivery->status === DeliveryStatus::Cancelled) {
+        if ($delivery->status === WebhookDeliveryStatusEnum::Cancelled) {
             throw new WebhookException('A cancelled delivery was withdrawn and cannot be redelivered.');
         }
 
@@ -332,7 +363,7 @@ final class WebhookDeliveryCoordinator
             WebhookDelivery::query()
                 ->whereKey($delivery->id)
                 ->tap($this->withLiveBody(...))
-                ->where('status', '!=', DeliveryStatus::Cancelled),
+                ->where('status', '!=', WebhookDeliveryStatusEnum::Cancelled),
             WebhookAttemptTriggerEnum::Manual,
             $triggeredBy,
         );
@@ -362,7 +393,7 @@ final class WebhookDeliveryCoordinator
      * Side effect: fires {@see WebhookRedeliveryRequestedEvent} when any
      * delivery was scheduled.
      *
-     * @param  list<DeliveryStatus>  $statuses
+     * @param  list<WebhookDeliveryStatusEnum>  $statuses
      * @return int the deliveries scheduled
      *
      * @throws WebhookException when the endpoint is disabled or deleted, the
@@ -380,7 +411,7 @@ final class WebhookDeliveryCoordinator
             throw new WebhookException('A bulk redelivery needs at least one status.');
         }
 
-        if (in_array(DeliveryStatus::Cancelled, $statuses, true)) {
+        if (in_array(WebhookDeliveryStatusEnum::Cancelled, $statuses, true)) {
             throw new WebhookException('A cancelled delivery was withdrawn and cannot be redelivered.');
         }
 
@@ -475,10 +506,8 @@ final class WebhookDeliveryCoordinator
     /**
      * Null when nothing was sent: the delivery was cancelled, or its body
      * expired, since the claim.
-     *
-     * @return array{status: WebhookAttemptStatusEnum, errorCode: string|null, errorMessage: string|null, response: Response|null, secretPublicIds: list<string>|null}|null
      */
-    private function send(WebhookDelivery $delivery, WebhookEndpoint $endpoint, int $webhookTimestamp): ?array
+    private function send(WebhookDelivery $delivery, WebhookEndpoint $endpoint, int $webhookTimestamp): ?DeliveryOutcomeData
     {
         try {
             $signingSet = $this->secretResolver->signingSetFor($endpoint);
@@ -520,7 +549,7 @@ final class WebhookDeliveryCoordinator
             );
         } catch (DeliveryNotSendableException) {
             return null;
-        } catch (UnsafeUrl $exception) {
+        } catch (UnsafeUrlException $exception) {
             return $this->outcome(WebhookAttemptStatusEnum::Refused, 'ssrf_refused', $exception->getMessage(), null, $secretPublicIds);
         } catch (InvalidArgumentException $exception) {
             return $this->outcome(WebhookAttemptStatusEnum::Refused, 'request_refused', $exception->getMessage(), null, $secretPublicIds);
@@ -537,7 +566,7 @@ final class WebhookDeliveryCoordinator
         }
 
         // Standard Webhooks "Delivery success and failure": 410 asks the sender to stop.
-        $errorCode = $response->status() === 410 ? 'gone' : 'http_status';
+        $errorCode = $response->status() === self::GONE_HTTP_STATUS ? 'gone' : 'http_status';
 
         return $this->outcome(WebhookAttemptStatusEnum::Failed, $errorCode, 'HTTP '.$response->status(), $response, $secretPublicIds);
     }
@@ -591,7 +620,6 @@ final class WebhookDeliveryCoordinator
 
     /**
      * @param  list<string>|null  $secretPublicIds
-     * @return array{status: WebhookAttemptStatusEnum, errorCode: string|null, errorMessage: string|null, response: Response|null, secretPublicIds: list<string>|null}
      */
     private function outcome(
         WebhookAttemptStatusEnum $status,
@@ -599,20 +627,14 @@ final class WebhookDeliveryCoordinator
         ?string $errorMessage,
         ?Response $response = null,
         ?array $secretPublicIds = null,
-    ): array {
-        return [
-            'status' => $status,
-            'errorCode' => $errorCode,
-            'errorMessage' => $errorMessage,
-            'response' => $response,
-            'secretPublicIds' => $secretPublicIds,
-        ];
+    ): DeliveryOutcomeData {
+        return new DeliveryOutcomeData($status, $errorCode, $errorMessage, $response, $secretPublicIds);
     }
 
     /**
      * A retried delivery stays `pending`; only its next attempt moves.
      *
-     * @return array{status?: DeliveryStatus, exhausted_reason?: WebhookExhaustedReasonEnum|null, next_attempt_at: CarbonImmutable|null}
+     * @return array{status?: WebhookDeliveryStatusEnum, exhausted_reason?: WebhookExhaustedReasonEnum|null, next_attempt_at: CarbonImmutable|null}
      */
     private function scheduleAfterFailure(
         WebhookDelivery $delivery,
@@ -625,7 +647,7 @@ final class WebhookDeliveryCoordinator
         $decision = $this->retryPolicy->decide($attemptNumber, $delivery->max_attempts, $this->retryDelaysFor($endpoint), $httpStatus, $retryAfterSeconds);
 
         if ($decision->delaySeconds === null) {
-            return ['status' => DeliveryStatus::Exhausted, 'exhausted_reason' => $decision->exhaustedReason, 'next_attempt_at' => null];
+            return ['status' => WebhookDeliveryStatusEnum::Exhausted, 'exhausted_reason' => $decision->exhaustedReason, 'next_attempt_at' => null];
         }
 
         return ['next_attempt_at' => $attemptedAt->addSeconds($decision->delaySeconds)];
@@ -680,8 +702,9 @@ final class WebhookDeliveryCoordinator
     }
 
     /**
-     * Response headers kept on an attempt (standards review R5): useful for
-     * debugging, never a credential. Anything else, `Set-Cookie` included, is
+     * Response headers kept on an attempt, from a fixed allowlist rather than
+     * a hash, which could not be read back: useful for debugging, never a
+     * credential. Anything else, `Set-Cookie` included, is
      * dropped, and each value is cut at 255 characters.
      *
      * @return array<string, string>

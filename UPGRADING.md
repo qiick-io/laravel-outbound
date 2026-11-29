@@ -28,6 +28,23 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Renamed public classes.** Import the new names; nothing else changed:
+  `Qiick\Outbound\Contracts\HostResolver` → `HostResolverContract`,
+  `Qiick\Outbound\Retry\Randomizer` → `JitterSourceContract`,
+  `Qiick\Outbound\Ssrf\PortPolicy` → `PortPolicyContract`,
+  `Qiick\Outbound\Webhooks\SeenWebhookIdStore` → `SeenWebhookIdStoreContract`,
+  `Qiick\Outbound\Webhooks\WebhookSecretResolver` → `WebhookSecretResolverContract`,
+  `Qiick\Outbound\Ssrf\UnsafeUrl` → `UnsafeUrlException`,
+  `Qiick\Outbound\Delivery\DeliveryStatus` →
+  `Qiick\Outbound\Enums\WebhookDeliveryStatusEnum`, and
+  `Qiick\Outbound\Console\Commands\PruneWebhookPayloadsCommand` →
+  `PruneWebhookDeliveriesCommand`. `DeliveryAttempt::sanitiseErrorMessage()`
+  is now `sanitizeErrorMessage()`. The enum's backing values, exception
+  reasons, bindings, wire format and the `outbound:prune-deliveries` command
+  name stay the same. Containers resolving the old interface names must be
+  updated when the package is upgraded; no deprecated aliases ship before
+  1.0.
+
 - `outbound:check` now fails when a webhook table still has an older beta's
   columns. Run it after migrating: it names each column to add, relax or drop.
 - **Laravel at least 12.71.0 or 13.40.0.** Older framework releases, and

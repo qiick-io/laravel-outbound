@@ -13,8 +13,8 @@ use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
  *
  * Standard Webhooks "Deliverability and reliability": the product can tell
  * the endpoint's owner through another channel. The event carries public ids
- * and the reason only (standards review S5); a listener loads the delivery if
- * it needs more. A body pruned while its delivery was still pending exhausts
+ * and the reason only, so no payload or secret reaches a listener or a queue
+ * payload; a listener loads the delivery if it needs more. A body pruned while its delivery was still pending exhausts
  * it without an attempt, and without this event.
  *
  * @api

@@ -6,16 +6,16 @@ The deprecation policy below governs the public API. Everything else in `src/` i
 
 `qiick/laravel-oidc` and `qiick/laravel-mcp-oauth` require these at 1.0; they change only in a major release.
 
-- **URL guard:** `RemoteUrlGuard::authorize()`, `tryAuthorize()` (`['ok' => true, 'destination' => AuthorizedDestination]` or `['ok' => false, 'reason' => string]`) and `assertBrowserUrlIsSafe()`, with `UrlGuardOptions`, `PortPolicy`, `UnsafeUrl` and the `HostResolver` / `MetadataPolicyContract` seams. What it refuses is the contract (README, "Threat model", and `docs/security-checklist.md`); the order of its checks and the wording of a `reason` are not. A policy can only add blocked hosts.
-- **Claim store:** `SeenWebhookIdStore::claim(WebhookIdClaim $claim, int $ttlSeconds): bool` atomically reserves the scope and webhook id. `release(WebhookIdClaim $claim): void` atomically deletes only the record owned by the claim's token. Make a new claim with `WebhookIdClaim::generate($scope, $webhookId)`. On a failed store operation the package throws `WebhookIdStoreFailedException`.
+- **URL guard:** `RemoteUrlGuard::authorize()`, `tryAuthorize()` (`['ok' => true, 'destination' => AuthorizedDestination]` or `['ok' => false, 'reason' => string]`) and `assertBrowserUrlIsSafe()`, with `UrlGuardOptions`, `PortPolicyContract`, `UnsafeUrlException` and the `HostResolverContract` / `MetadataPolicyContract` seams. What it refuses is the contract (README, "Threat model", and `docs/security-checklist.md`); the order of its checks and the wording of a `reason` are not. A policy can only add blocked hosts.
+- **Claim store:** `SeenWebhookIdStoreContract::claim(WebhookIdClaim $claim, int $ttlSeconds): bool` atomically reserves the scope and webhook id. `release(WebhookIdClaim $claim): void` atomically deletes only the record owned by the claim's token. Make a new claim with `WebhookIdClaim::generate($scope, $webhookId)`. On a failed store operation the package throws `WebhookIdStoreFailedException`.
 - **Dedupe scope:** `StandardWebhookVerifier::verify(..., string $dedupeScope)` is mandatory. The caller owns its isolation: two tenants that pass the same scope share one webhook-id namespace, so a product passes a value unique per tenant and sender (for example the endpoint's public id).
-- **Delivery status:** `DeliveryStatus::Pending = 'pending'`, `Delivered = 'delivered'`, `Failed = 'failed'`, `Refused = 'refused'`, `Exhausted = 'exhausted'`, `Cancelled = 'cancelled'`; the backing values are stored in `webhook_deliveries.status`.
+- **Delivery status:** `WebhookDeliveryStatusEnum::Pending = 'pending'`, `Delivered = 'delivered'`, `Failed = 'failed'`, `Refused = 'refused'`, `Exhausted = 'exhausted'`, `Cancelled = 'cancelled'`; the backing values are stored in `webhook_deliveries.status`.
 - **Subject reference:** `WebhookDeliveryCoordinator::dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null)`; `subjectPublicId` is stored lower-case in `webhook_deliveries.subject_public_id` and is what `OutboundEraser` matches.
 
 Resolve `PinnedHttpClient`, `RemoteUrlGuard`, `StandardWebhookSigner`,
 `StandardWebhookVerifier`, `SecretRotator`, `RetryPolicy` and
 `WebhookDeliveryCoordinator` from the Laravel container. Their constructors
-are `@internal`. The verifier requires a `SeenWebhookIdStore` and returns
+are `@internal`. The verifier requires a `SeenWebhookIdStoreContract` and returns
 the winning `WebhookIdClaim` after successful verification.
 
 Use `OutboundHttpStackData::make()` for a caller-owned URL policy. It returns
@@ -30,7 +30,7 @@ expose their tables, columns, casts, relations and scopes.
 
 ### `Qiick\Outbound\Contracts`
 
-- `HostResolver` (interface)
+- `HostResolverContract` (interface)
 - `LegacyWebhookProfileContract` (interface)
 - `MetadataPolicyContract` (interface)
 - `WebhookEndpointNoticeRecipientsContract` (interface)
@@ -38,7 +38,6 @@ expose their tables, columns, casts, relations and scopes.
 ### `Qiick\Outbound\Delivery`
 
 - `DeliveryAttempt` (class)
-- `DeliveryStatus` (enum)
 - `DuplicateWebhookDeliveryException` (class)
 - `WebhookDeliveryConcurrencyException` (class)
 - `WebhookDeliveryCoordinator` (class)
@@ -49,6 +48,7 @@ expose their tables, columns, casts, relations and scopes.
 - `OutboundTransportErrorKindEnum` (enum)
 - `WebhookAttemptStatusEnum` (enum)
 - `WebhookAttemptTriggerEnum` (enum)
+- `WebhookDeliveryStatusEnum` (enum)
 - `WebhookDeliveryTriggerEnum` (enum)
 - `WebhookEndpointDisabledReasonEnum` (enum)
 - `WebhookExhaustedReasonEnum` (enum)
@@ -99,7 +99,7 @@ expose their tables, columns, casts, relations and scopes.
 
 ### `Qiick\Outbound\Retry`
 
-- `Randomizer` (interface)
+- `JitterSourceContract` (interface)
 - `RetryAfter` (class)
 - `RetryDecision` (class)
 - `RetryPolicy` (class)
@@ -110,9 +110,9 @@ expose their tables, columns, casts, relations and scopes.
 
 - `AuthorizedDestination` (class)
 - `DnsHostResolver` (class)
-- `PortPolicy` (interface)
+- `PortPolicyContract` (interface)
 - `RemoteUrlGuard` (class)
-- `UnsafeUrl` (class)
+- `UnsafeUrlException` (class)
 - `UrlGuardOptions` (class)
 
 ### `Qiick\Outbound\Testing`
@@ -128,7 +128,7 @@ expose their tables, columns, casts, relations and scopes.
 - `DuplicateWebhookIdException` (class)
 - `InvalidWebhookSignatureException` (class)
 - `SecretRotator` (class)
-- `SeenWebhookIdStore` (interface)
+- `SeenWebhookIdStoreContract` (interface)
 - `SignedWebhook` (class)
 - `StandardWebhookSigner` (class)
 - `StandardWebhookVerifier` (class)
@@ -138,7 +138,7 @@ expose their tables, columns, casts, relations and scopes.
 - `WebhookIdStoreFailedException` (class)
 - `WebhookMessage` (class)
 - `WebhookSecret` (class)
-- `WebhookSecretResolver` (interface)
+- `WebhookSecretResolverContract` (interface)
 - `WebhookSigningSet` (class)
 
 ## Config keys and environment variables

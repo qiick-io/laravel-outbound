@@ -10,7 +10,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\Http;
 use Psr\Http\Message\RequestInterface;
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Events\OutboundRequestBlockedEvent;
 use Qiick\Outbound\Http\EgressProxy;
 use Qiick\Outbound\Http\HttpRequestOptions;
@@ -19,7 +19,7 @@ use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 use Qiick\Outbound\Testing\FakeHostResolver;
 
@@ -80,7 +80,7 @@ it('refuses an unsafe URL before any HTTP call', function (): void {
     Http::fake();
 
     expect(fn () => pinnedClient()->send('GET', 'https://127.0.0.1/', noopConfigure()))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 
     Http::assertNothingSent();
 });
@@ -248,7 +248,7 @@ it('rejects a metadata redirect Location via the SSRF guard', function (): void 
             allowCrossOriginRedirects: true,
             urlOptions: new UrlGuardOptions(httpsOnly: false),
         ),
-    ))->toThrow(UnsafeUrl::class);
+    ))->toThrow(UnsafeUrlException::class);
 });
 
 it('refuses cross-origin redirects unless explicitly opted in', function (): void {
@@ -408,7 +408,7 @@ it('honours per-call UrlGuardOptions httpsOnly on the pinned client', function (
         'http://example.test/',
         noopConfigure(),
         new HttpRequestOptions(urlOptions: new UrlGuardOptions(httpsOnly: true)),
-    ))->toThrow(UnsafeUrl::class);
+    ))->toThrow(UnsafeUrlException::class);
 });
 
 it('rejects a redirect with an empty Location when following', function (): void {
@@ -1079,9 +1079,9 @@ it('never reaches the egress proxy for a destination the guard refuses', functio
     };
     $client = proxiedClient(EgressProxy::fromUrl('http://proxy.internal:3128'), $handler, ['internal.test' => ['10.0.0.7'], 'metadata.test' => ['169.254.169.254']]);
 
-    expect(fn () => $client->send('GET', 'https://internal.test/', noopConfigure()))->toThrow(UnsafeUrl::class)
-        ->and(fn () => $client->send('GET', 'https://metadata.test/', noopConfigure()))->toThrow(UnsafeUrl::class)
-        ->and(fn () => $client->send('GET', 'http://169.254.169.254/latest/meta-data/', noopConfigure()))->toThrow(UnsafeUrl::class)
+    expect(fn () => $client->send('GET', 'https://internal.test/', noopConfigure()))->toThrow(UnsafeUrlException::class)
+        ->and(fn () => $client->send('GET', 'https://metadata.test/', noopConfigure()))->toThrow(UnsafeUrlException::class)
+        ->and(fn () => $client->send('GET', 'http://169.254.169.254/latest/meta-data/', noopConfigure()))->toThrow(UnsafeUrlException::class)
         ->and($isProxyReached)->toBeFalse();
 });
 
@@ -1096,6 +1096,7 @@ it('keeps the proxy credentials out of a transport error', function (): void {
         $chain = '';
     } catch (OutboundHttpException $exception) {
         $chain = '';
+
         for ($link = $exception; $link !== null; $link = $link->getPrevious()) {
             $chain .= $link->getMessage()."\n";
         }
@@ -1123,7 +1124,7 @@ it('announces a request the guard refuses, without the path or query', function 
         events: $events,
     );
 
-    expect(fn () => $client->send('POST', 'https://internal.test:8443/admin?token=s3cret', noopConfigure()))->toThrow(UnsafeUrl::class)
+    expect(fn () => $client->send('POST', 'https://internal.test:8443/admin?token=s3cret', noopConfigure()))->toThrow(UnsafeUrlException::class)
         ->and($seen)->toHaveCount(1)
         ->and($seen[0]->host)->toBe('internal.test')
         ->and($seen[0]->reason)->toBe('Host resolves to a disallowed address.')
@@ -1175,7 +1176,7 @@ it('refuses a redirect whose Location is not a valid URI', function (): void {
 it('runs the before-transport check after the guard resolved the host, and sends nothing when it throws', function (): void {
     Http::fake(['https://example.test/hook' => Http::response('ok', 200)]);
     $steps = new ArrayObject;
-    $resolver = new class($steps) implements HostResolver
+    $resolver = new class($steps) implements HostResolverContract
     {
         public function __construct(private ArrayObject $steps) {}
 

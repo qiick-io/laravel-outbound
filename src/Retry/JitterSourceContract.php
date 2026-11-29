@@ -9,7 +9,7 @@ namespace Qiick\Outbound\Retry;
  *
  * @api
  */
-interface Randomizer
+interface JitterSourceContract
 {
     /**
      * @throws \InvalidArgumentException when $min > $max

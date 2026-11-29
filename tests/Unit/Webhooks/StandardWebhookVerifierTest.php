@@ -6,7 +6,7 @@ use Qiick\Outbound\Testing\FakeSeenWebhookIdStore;
 use Qiick\Outbound\Tests\Fixtures\StandardWebhooks\OfficialVectors;
 use Qiick\Outbound\Webhooks\DuplicateWebhookIdException;
 use Qiick\Outbound\Webhooks\InvalidWebhookSignatureException;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStore;
+use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookException;
@@ -19,7 +19,7 @@ function swVerifier(
     int $maxPayload = 1_048_576,
     int $maxSigs = 8,
     int $maxSecrets = 4,
-    ?SeenWebhookIdStore $seenIds = null,
+    ?SeenWebhookIdStoreContract $seenIds = null,
 ): StandardWebhookVerifier {
     return new StandardWebhookVerifier($seenIds ?? new FakeSeenWebhookIdStore, $tolerance, $maxPayload, $maxSigs, $maxSecrets);
 }
@@ -430,7 +430,7 @@ it('claims with TTL equal to timestamp + tolerance - now + 1', function (): void
     $timestampEdge = $nowUnix - $tolerance; // TTL = 1
 
     $recorded = [];
-    $store = new class($recorded) implements SeenWebhookIdStore
+    $store = new class($recorded) implements SeenWebhookIdStoreContract
     {
         public function release(WebhookIdClaim $claim): void {}
 
@@ -619,7 +619,7 @@ it('skips a signature of an unknown scheme even when it holds commas', function 
 });
 
 it('wraps a store that fails with anything but a WebhookException', function (): void {
-    $failingStore = new class implements SeenWebhookIdStore
+    $failingStore = new class implements SeenWebhookIdStoreContract
     {
         public function claim(WebhookIdClaim $claim, int $ttlSeconds): bool
         {

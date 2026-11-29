@@ -30,7 +30,8 @@ final class StandardWebhookSigner
 
     /**
      * Standard Webhooks "Signature scheme": the id and the timestamp must not
-     * include a `.`, which separates the signed fields (standards review M4).
+     * include a `.`, which separates the signed fields: a dot in the id would
+     * let a different id and body produce the same signed content.
      *
      * @throws WebhookException when the id is empty or has a dot or a control character
      */
@@ -69,6 +70,7 @@ final class StandardWebhookSigner
         }
 
         $secretCount = count($secrets);
+
         if ($secretCount === 0) {
             throw new WebhookException('At least one webhook secret is required.');
         }
@@ -92,7 +94,7 @@ final class StandardWebhookSigner
             $signatures[] = self::signV1($msgId, $timestamp, $rawBody, $secret->signingKey());
         }
 
-        // Ids and counts only: never a secret or the body (design §3.5).
+        // Ids and counts only: never a secret or the body, which can carry personal data.
         $this->events?->dispatch(new WebhookSignedEvent($msgId, $timestampUnix, $secretCount, strlen($rawBody)));
 
         return new SignedWebhook(

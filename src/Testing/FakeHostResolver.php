@@ -4,15 +4,15 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Testing;
 
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 
 /**
- * Deterministic HostResolver for tests. Map a hostname to answers, or supply
+ * Deterministic HostResolverContract for tests. Map a hostname to answers, or supply
  * a queue of answer lists so redirect-hop DNS rebinding can be simulated.
  *
  * @api
  */
-final class FakeHostResolver implements HostResolver
+final class FakeHostResolver implements HostResolverContract
 {
     /**
      * @param  array<string, list<string>>  $answers

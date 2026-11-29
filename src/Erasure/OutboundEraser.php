@@ -11,9 +11,9 @@ use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PDOException;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryConcurrencyException;
 use Qiick\Outbound\Delivery\WebhookDeliveryStorageException;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Events\SubjectErasedEvent;
 use Qiick\Outbound\Models\WebhookDelivery;
 use RuntimeException;
@@ -166,8 +166,8 @@ final readonly class OutboundEraser
         $now = CarbonImmutable::now();
 
         if ($deliveryIdsAboutThePerson !== []) {
-            $connection->table('webhook_deliveries')->whereIn('id', $deliveryIdsAboutThePerson)->where('status', DeliveryStatus::Pending->value)->update([
-                'status' => DeliveryStatus::Cancelled->value,
+            $connection->table('webhook_deliveries')->whereIn('id', $deliveryIdsAboutThePerson)->where('status', WebhookDeliveryStatusEnum::Pending->value)->update([
+                'status' => WebhookDeliveryStatusEnum::Cancelled->value,
                 'next_attempt_at' => null,
             ]);
             $connection->table('webhook_deliveries')->whereIn('id', $deliveryIdsAboutThePerson)

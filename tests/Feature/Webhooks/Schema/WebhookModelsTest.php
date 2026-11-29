@@ -6,9 +6,9 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryTriggerEnum;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
@@ -226,7 +226,7 @@ it('casts every subscription attribute and links it to its endpoint', function (
 it('encrypts the body at rest and casts every delivery attempt', function (): void {
     $fresh = new WebhookDelivery;
 
-    expect($fresh->status)->toBe(DeliveryStatus::Pending)
+    expect($fresh->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($fresh->attempts_count)->toBe(0)
         ->and($fresh->redelivery_requests)->toBe(0)
         ->and($fresh->trigger)->toBe(WebhookDeliveryTriggerEnum::Event);
@@ -256,7 +256,7 @@ it('encrypts the body at rest and casts every delivery attempt', function (): vo
         ->and($delivery->payload)->toBe('{"type":"invoice.paid"}')
         ->and($delivery->endpoint_id)->toBe($endpoint->id)
         ->and($delivery->occurred_at)->toBeInstanceOf(CarbonImmutable::class)
-        ->and($delivery->status)->toBe(DeliveryStatus::Exhausted)
+        ->and($delivery->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         ->and($delivery->attempts_count)->toBe(3)
         ->and($delivery->max_attempts)->toBe(10)
         ->and($delivery->next_attempt_at)->toBeInstanceOf(CarbonImmutable::class)

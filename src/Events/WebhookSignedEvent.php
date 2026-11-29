@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Events;
 
 /**
- * A webhook body was signed (design §3.5, standards review M13): for audit
+ * A webhook body was signed (an alert must not carry a payload or a secret): for audit
  * and metrics. Ids and counts only, never a secret or the body.
  *
  * @api

@@ -14,9 +14,9 @@ use Throwable;
  * directions), oversize payload, empty/oversized secret lists, too many
  * signature tokens, or no `hash_equals` match among `v1` candidates.
  *
- * Timestamp tolerance is not id-dedupe: pass a {@see SeenWebhookIdStore} (or
+ * Timestamp tolerance is not id-dedupe: pass a {@see SeenWebhookIdStoreContract} (or
  * dedupe in the product). After a signature match the verifier atomically
- * {@see SeenWebhookIdStore::claim()}s `(scope, webhook-id)` until
+ * {@see SeenWebhookIdStoreContract::claim()}s `(scope, webhook-id)` until
  * `timestamp + tolerance + 1` (holds through the last second the timestamp
  * check would still accept, including sender clock skew).
  *
@@ -26,7 +26,7 @@ final class StandardWebhookVerifier
 {
     /** @internal Resolve the verifier from the container. */
     public function __construct(
-        private readonly SeenWebhookIdStore $seenIds,
+        private readonly SeenWebhookIdStoreContract $seenIds,
         private readonly int $replayToleranceSeconds = 300,
         private readonly int $maxPayloadBytes = 1_048_576,
         private readonly int $maxSignatures = 8,
@@ -64,6 +64,7 @@ final class StandardWebhookVerifier
         }
 
         $secretCount = count($secrets);
+
         if ($secretCount === 0) {
             throw new WebhookException('At least one webhook secret is required.');
         }
@@ -87,16 +88,19 @@ final class StandardWebhookVerifier
         }
 
         $candidates = $this->parseSignatureHeader($webhookSignatureHeader);
+
         if ($candidates === []) {
             throw new InvalidWebhookSignatureException('No matching webhook signature found.');
         }
 
         $expectedSignatures = [];
+
         foreach ($secrets as $secret) {
             $expectedSignatures[] = self::signV1($webhookId, (string) $timestamp, $rawBody, $secret->signingKey());
         }
 
         $matched = false;
+
         foreach ($expectedSignatures as $expected) {
             foreach ($candidates as $candidate) {
                 if (hash_equals($expected, $candidate)) {
@@ -117,10 +121,10 @@ final class StandardWebhookVerifier
 
         try {
             $claimed = $this->seenIds->claim($claim, $ttl);
-        } catch (WebhookException $e) {
-            throw $e;
-        } catch (Throwable $e) {
-            throw new WebhookIdStoreFailedException('Webhook id dedupe store failed.', previous: $e);
+        } catch (WebhookException $webhookException) {
+            throw $webhookException;
+        } catch (Throwable $claimException) {
+            throw new WebhookIdStoreFailedException('Webhook id dedupe store failed.', previous: $claimException);
         }
 
         if (! $claimed) {
@@ -153,6 +157,7 @@ final class StandardWebhookVerifier
             // Split at the first comma only: a scheme this verifier does not
             // know may carry commas in its signature, and is skipped.
             $parts = explode(',', $token, 2);
+
             if (count($parts) !== 2) {
                 throw new WebhookException('Webhook signature header is malformed.');
             }

@@ -6,7 +6,7 @@ namespace Qiick\Outbound\Contracts;
 
 /**
  * Metadata hosts a product adds to the ones RemoteUrlGuard always refuses,
- * also with private hosts allowed (standards review S4): an internal
+ * also with private hosts allowed (an internal service can be private without being public): an internal
  * metadata or control-plane address of its own platform. The guard takes the
  * union with its own list, so a policy can never unblock a host.
  *

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Retry\Randomizer;
+use Qiick\Outbound\Retry\JitterSourceContract;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Retry\SystemRandomizer;
 use Qiick\Outbound\Tests\Support\FixedRandomizer;
@@ -42,7 +42,7 @@ it('adds a negative jitter offset within the delay/2 amplitude', function (): vo
 
 it('never makes the first standard delay immediate when jitter exceeds delay/2', function (): void {
     // delay=5, configured jitter=30 → amplitude=2; worst case wait is 3, never 0
-    $seen = new class implements Randomizer
+    $seen = new class implements JitterSourceContract
     {
         public int $min = 0;
 
@@ -63,7 +63,7 @@ it('never makes the first standard delay immediate when jitter exceeds delay/2',
 });
 
 it('clamps a randomizer that returns outside ±amplitude', function (): void {
-    $random = new class implements Randomizer
+    $random = new class implements JitterSourceContract
     {
         public function intBetween(int $min, int $max): int
         {
@@ -83,7 +83,7 @@ it('caps delays at maxDelaySeconds()', function (): void {
 });
 
 it('caps configured jitter at one hour before delay/2', function (): void {
-    $seen = new class implements Randomizer
+    $seen = new class implements JitterSourceContract
     {
         public int $max = 0;
 

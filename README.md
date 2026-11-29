@@ -44,8 +44,7 @@ One canonical path for:
 
 Non-goals for v1: asymmetric Standard Webhooks (`v2a`; its columns are
 reserved), global helpers, a hard dependency on `laravel/framework`. The
-rest of the delivery layer the 2026-11-22 standards review made mandatory
-before 1.0 (the egress proxy) lands in a following pull request.
+rest of the delivery layer required before 1.0 (the egress proxy) lands in a following pull request.
 
 ## Threat model
 
@@ -109,7 +108,7 @@ never connects to (browser redirects).
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
-`Contracts\MetadataPolicyContract` (standards review S4). The guard normalises
+`Contracts\MetadataPolicyContract`. The guard normalises
 each entry (a lowercased name without its trailing dot, a canonical IP) and
 takes the union with its own list, so a policy can never unblock a host.
 
@@ -240,13 +239,13 @@ atomically `claim`s `(scope, webhook-id)` until `timestamp + tolerance + 1`
 seen-id store supports Laravel **database and Redis** owner-checked locks.
 With the database driver, apply Laravel's cache and cache-lock migrations.
 Array locks are available in tests. `outbound:check` reports an unsupported
-driver. Resolving the default `SeenWebhookIdStore` with that driver throws
+driver. Resolving the default `SeenWebhookIdStoreContract` with that driver throws
 `UnsupportedWebhookIdCacheStoreException`. Catch the typed duplicate,
 storage and invalid-signature exceptions in the receiver.
 
 `verify()` requires a dedupe store and returns the `WebhookIdClaim` it won. A
 consumer whose processing fails after that gives it back with
-`SeenWebhookIdStore::release($claim)`, so the sender's retry or redelivery
+`SeenWebhookIdStoreContract::release($claim)`, so the sender's retry or redelivery
 (same `webhook-id`) is processed instead of being dropped as a duplicate.
 Release compares the owner token and deletes in one storage operation.
 A replacement owner keeps its lock if the previous owner releases after
@@ -268,7 +267,7 @@ alerting on attempts to reach internal addresses.
 Both are dispatched synchronously, before the refusal is thrown or the
 signature returned, so their listeners must not throw: make them
 `ShouldQueue` or catch inside. A listener that throws replaces the
-`UnsafeUrl` or `WebhookException` a direct caller expects (the request still
+`UnsafeUrlException` or `WebhookException` a direct caller expects (the request still
 fails closed and nothing is sent), and in the delivery coordinator the
 attempt is recorded as `internal_error` instead of its real outcome. The
 host in `OutboundRequestBlockedEvent` comes from `parse_url()`, not from the
@@ -293,7 +292,7 @@ primary per endpoint, under a row lock on the endpoint:
 
 ```php
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\WebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 $rotator = app(SecretRotator::class);
 
@@ -304,7 +303,7 @@ $rotator->revoke($oldSecret);                     // a grace secret stops now
 
 $secret->secret; // the whsec_ string: show it once, never again
 
-$signingSet = app(WebhookSecretResolver::class)->signingSetFor($endpoint);
+$signingSet = app(WebhookSecretResolverContract::class)->signingSetFor($endpoint);
 $signer->sign($msgId, $unixSeconds, $rawBody, $signingSet->secrets());
 $signingSet->secretPublicIds(); // record which secrets signed, never their bytes
 ```
@@ -319,7 +318,7 @@ so a daylight-saving change never stretches or cuts one. The resolver fails clos
 primary or more than one. Only `v1` rows sign; `v2a` rows are reserved. A row
 flagged `is_legacy_raw` may hold a non-`whsec_` secret only while
 `outbound.webhooks.allow_raw_legacy_secret` is on. A product that keeps its
-secrets elsewhere binds its own `WebhookSecretResolver`.
+secrets elsewhere binds its own `WebhookSecretResolverContract`.
 
 ### Webhook delivery
 
@@ -375,7 +374,7 @@ schedule above, and a retry 24 h away survives a queue loss.
   a crashed worker's lease simply expires. A run takes at most each
   endpoint's concurrency from its backlog, so one busy endpoint (or tenant)
   cannot starve the others.
-- **Throttle (standards review S7):** an endpoint's `rate_limit_per_minute`
+- **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
   caps the attempts started for it in a fixed one-minute window; a delivery
   over the limit stays due and goes out in a later run. After a 429, 502, 503
@@ -403,7 +402,7 @@ schedule above, and a retry 24 h away survives a queue loss.
 
 ### Auto-disable
 
-On by default (standards review R8): an endpoint that answers **410 Gone** is
+On by default: an endpoint that answers **410 Gone** is
 disabled at once; otherwise it is disabled after **5 days without a
 successful attempt and at least 10 failed attempts in a row**. Five days is
 longer than one full 75 h schedule, so at least one delivery has used every
@@ -453,8 +452,8 @@ product wraps around the run that rolls back announces nothing.
 An attempt that leaves a delivery exhausted (every attempt used, a
 `Retry-After` above the cap, or 410 Gone) fires `WebhookDeliveryFailedEvent`
 once, after the attempt is stored: the delivery's and the endpoint's public
-ids, the event type, the reason, the attempt count and the time (standards
-review S5). A body pruned while its delivery was still pending exhausts it
+ids, the event type, the reason, the attempt count and the time.
+A body pruned while its delivery was still pending exhausts it
 without an attempt and without the event.
 
 **Every event of the package is dispatched synchronously** (the
@@ -468,13 +467,14 @@ see above. Events carry public ids, never a secret or a body;
 An attempt records the status, duration, transport error kind, request ID
 and allowlisted response headers, each capped at 255 characters. Receiver
 bodies and excerpts are excluded from the attempt record because they may
-contain receiver or customer data (security review S6).
+contain receiver or customer data, and relaying a raw response would
+turn a blind SSRF into a readable one.
 
 ### Legacy profiles
 
 An endpoint whose `legacy_profile` names a registered profile keeps an older
 webhook format next to Standard Webhooks while its consumers migrate
-(standards review S8; externa 1.6 sends its `X-Externa-*` headers and a
+(externa 1.6 sends its `X-Externa-*` headers and a
 superset body). Register each profile by name in
 `outbound.webhooks.legacy_profiles`, as a container binding of a
 `Contracts\LegacyWebhookProfileContract`:
@@ -501,17 +501,16 @@ superset body). Register each profile by name in
 $coordinator = app(WebhookDeliveryCoordinator::class);
 
 $coordinator->redeliver($delivery, triggeredBy: auth()->id());
-$coordinator->redeliverRange($endpoint, $from, $until, [DeliveryStatus::Exhausted], auth()->id()); // "Redeliver failed since…"
+$coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnum::Exhausted], auth()->id()); // "Redeliver failed since…"
 ```
 
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
 `webhook-id`** (the delivery's event id), a fresh `webhook-timestamp` and fresh
-signatures (standards review R7; Standard Webhooks "Webhook metadata" keeps the
-id across retries). A consumer that already processed it deduplicates it. A
+signatures (Standard Webhooks "Webhook metadata" keeps the id across
+retries). A consumer that already processed it deduplicates it. A
 consumer that verifies with this package and fails after claiming the id
 drops the redelivery as a duplicate until the claim expires;
-unless it gives the claim back with `SeenWebhookIdStore::release()` (review
-M14). The attempt records `trigger = manual|bulk` and `triggered_by`.
+unless it gives the claim back with `SeenWebhookIdStoreContract::release()`. The attempt records `trigger = manual|bulk` and `triggered_by`.
 
 - A settled delivery (delivered, exhausted, refused, cancelled) gets exactly
   one more attempt: if it fails, it is exhausted again. A pending one is
@@ -549,7 +548,7 @@ which is harmless (each block is its own transaction) but doubles the work.
 A delivery's body is the exact payload every attempt signs, encrypted at rest
 (`encrypted` cast). It is kept until `payload_expires_at`: 30 days after
 dispatch by default (`outbound.webhooks.payload_retention_days`, from 1 to
-30, the boot fails outside; the maintainer's decision Q3 of 2026-11-22 and the
+30, the boot fails outside; the maintainer's decision of 2026-11-22 and the
 fleet erasure decision). A delivery about a person named at dispatch
 (`subjectPublicId`) keeps it until its longest possible retry plan ends, plus
 an hour, if that is later; one about nobody named never longer than the
@@ -628,7 +627,7 @@ only the hash: pass it for every event about a person.
 
 ```php
 use Qiick\Outbound\Delivery\DeliveryAttempt;
-use Qiick\Outbound\Delivery\DeliveryStatus;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Retry\SystemRandomizer;
 
@@ -647,7 +646,7 @@ $attempt = new DeliveryAttempt(
     eventId: $msgId,
     eventType: 'order.created',
     attempt: 1,
-    status: DeliveryStatus::Failed,
+    status: WebhookDeliveryStatusEnum::Failed,
     httpStatus: 503,
     errorMessage: 'upstream unavailable',
     at: new DateTimeImmutable,
@@ -665,8 +664,8 @@ only for a delivery loop of your own.
 
 ## Webhook tables
 
-The package owns five tables with fixed, standard names (standards review
-of 2026-11-22; the names are not configurable):
+The package owns five tables with fixed, standard names (the names are not
+configurable):
 
 | Table | One row per |
 | --- | --- |

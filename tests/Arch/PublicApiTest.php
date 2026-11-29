@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Arr;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryTriggerEnum;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
@@ -18,7 +18,7 @@ use Qiick\Outbound\Http\OutboundHttpStackData;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Ssrf\AuthorizedDestination;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStore;
+use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookIdClaim;
 
@@ -109,7 +109,7 @@ it('keeps the case names and stored backing values of delivery enums stable', fu
 
     expect($backedCases)->toBe($expected);
 })->with([
-    [DeliveryStatus::class, [
+    [WebhookDeliveryStatusEnum::class, [
         'Pending' => 'pending',
         'Delivered' => 'delivered',
         'Failed' => 'failed',
@@ -174,8 +174,8 @@ it('keeps the named parameters and return types used by downstream packages', fu
     'try authorize' => [RemoteUrlGuard::class, 'tryAuthorize', ['url', 'options'], 1, 'array'],
     'browser URL' => [RemoteUrlGuard::class, 'assertBrowserUrlIsSafe', ['url', 'options'], 1, 'void'],
     'isolated outbound stack' => [OutboundHttpStackData::class, 'make', ['hostResolver', 'allowPrivateHosts', 'httpsOnly', 'limits', 'httpFactory'], 1, OutboundHttpStackData::class],
-    'claim' => [SeenWebhookIdStore::class, 'claim', ['claim', 'ttlSeconds'], 2, 'bool'],
-    'release' => [SeenWebhookIdStore::class, 'release', ['claim'], 1, 'void'],
+    'claim' => [SeenWebhookIdStoreContract::class, 'claim', ['claim', 'ttlSeconds'], 2, 'bool'],
+    'release' => [SeenWebhookIdStoreContract::class, 'release', ['claim'], 1, 'void'],
     'verify' => [StandardWebhookVerifier::class, 'verify', ['rawBody', 'webhookId', 'webhookTimestamp', 'webhookSignatureHeader', 'secrets', 'now', 'dedupeScope'], 7, WebhookIdClaim::class],
     'dispatch' => [WebhookDeliveryCoordinator::class, 'dispatch', ['message', 'scope', 'subjectPublicId'], 1, Collection::class],
 ]);

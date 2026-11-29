@@ -10,7 +10,8 @@ use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 
 /**
  * Clears the bodies of deliveries whose retention has ended, keeping their
- * hash and length (standards review R5, M12), then deletes settled delivery
+ * hash and length: a body can carry personal data, so it is kept only as
+ * long as a redelivery may need it. It then deletes settled delivery
  * rows past `delivery_retention_days` with their attempts.
  *
  * The package schedules it daily on one server (fleet convention F9)
@@ -19,7 +20,7 @@ use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
  *
  * @internal
  */
-final class PruneWebhookPayloadsCommand extends Command
+final class PruneWebhookDeliveriesCommand extends Command
 {
     /** @var string */
     protected $signature = 'outbound:prune-deliveries

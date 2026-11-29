@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Http;
 
 use Illuminate\Http\Client\Factory as HttpFactory;
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 
 /**
@@ -21,7 +21,7 @@ final readonly class OutboundHttpStackData
     ) {}
 
     public static function make(
-        HostResolver $hostResolver,
+        HostResolverContract $hostResolver,
         bool $allowPrivateHosts = false,
         bool $httpsOnly = true,
         OutboundHttpLimits $limits = new OutboundHttpLimits,
