@@ -38,23 +38,6 @@ use RuntimeException;
  */
 final class PinnedHttpClient
 {
-    private const STATUS_MOVED_PERMANENTLY = 301;
-
-    private const STATUS_FOUND = 302;
-
-    private const STATUS_SEE_OTHER = 303;
-
-    private const STATUS_TEMPORARY_REDIRECT = 307;
-
-    private const STATUS_PERMANENT_REDIRECT = 308;
-
-    private const CURL_TIMEOUT_ERRNO = 28;
-
-    private const CURL_DNS_ERRNO = 6;
-
-    /** @var list<int> libcurl errno values for TLS verification or handshake failures. */
-    private const CURLE_TLS_ERRNOS = [35, 51, 58, 59, 60, 77, 91];
-
     /** @var (Closure(): float)|null */
     private ?Closure $clock = null;
 
@@ -219,7 +202,7 @@ final class PinnedHttpClient
                 throw new OutboundHttpException('Cross-origin redirect is not allowed.');
             }
 
-            if ($status === self::STATUS_TEMPORARY_REDIRECT || $status === self::STATUS_PERMANENT_REDIRECT) {
+            if ($status === 307 || $status === 308) {
                 throw new OutboundHttpException('Cross-origin 307/308 redirect is not allowed.');
             }
 
@@ -329,15 +312,12 @@ final class PinnedHttpClient
             }
         }
 
-        // SSL connect, peer verification, client certificate, cipher, CA
-        // certificate, CA bundle and certificate status.
-        if (in_array($curlErrno, self::CURLE_TLS_ERRNOS, true)) {
-            return OutboundTransportErrorKindEnum::Tls;
-        }
-
         return match ($curlErrno) {
-            self::CURL_TIMEOUT_ERRNO => OutboundTransportErrorKindEnum::Timeout,
-            self::CURL_DNS_ERRNO => OutboundTransportErrorKindEnum::Dns,
+            28 => OutboundTransportErrorKindEnum::Timeout,
+            6 => OutboundTransportErrorKindEnum::Dns,
+            // SSL connect, peer verification, client certificate, cipher, CA
+            // certificate, CA bundle, certificate status.
+            35, 51, 58, 59, 60, 77, 91 => OutboundTransportErrorKindEnum::Tls,
             default => OutboundTransportErrorKindEnum::Connection,
         };
     }
@@ -702,13 +682,7 @@ final class PinnedHttpClient
      */
     private static function followStatuses(): array
     {
-        return [
-            self::STATUS_MOVED_PERMANENTLY,
-            self::STATUS_FOUND,
-            self::STATUS_SEE_OTHER,
-            self::STATUS_TEMPORARY_REDIRECT,
-            self::STATUS_PERMANENT_REDIRECT,
-        ];
+        return [301, 302, 303, 307, 308];
     }
 
     /**
