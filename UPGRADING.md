@@ -28,6 +28,11 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **New column `webhook_delivery_attempts.trace_id`** (`char(32)`, nullable,
+  indexed) in the `create_` migration. Recreate the database (pre-1.0
+  policy), or keep beta rows with
+  `$table->char('trace_id', 32)->nullable()->index()` on that table. The
+  package leaves it null for now.
 - **The beta command names are gone.** `outbound:webhooks:work` and
   `outbound:webhooks:prune` no longer exist: schedule
   `outbound:work-deliveries` and, only with `OUTBOUND_WEBHOOK_SCHEDULE=false`,
