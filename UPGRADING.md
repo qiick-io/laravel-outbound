@@ -28,6 +28,11 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Laravel at least 12.71.0 or 13.40.0.** Older framework releases, and
+  older releases of some framework dependencies (Symfony HTTP, mailer and
+  mime components, `league/commonmark`), have published advisories and no
+  longer install alongside the package. Run
+  `composer update laravel/framework --with-all-dependencies`.
 - **New column `webhook_delivery_attempts.trace_id`** (`char(32)`, nullable,
   indexed) in the `create_` migration. Recreate the database (pre-1.0
   policy), or keep beta rows with
