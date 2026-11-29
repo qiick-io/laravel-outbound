@@ -26,6 +26,14 @@ from `develop`.
   `StandardWebhookVerifier::verify()`. When using the claim store directly,
   keep the winning `WebhookIdClaim` for release if processing must be retried.
 
+## To 1.0.0-rc.1 (unreleased)
+
+- **Laravel at least 12.71.0 or 13.40.0.** Older framework releases, and
+  older releases of some framework dependencies (Symfony HTTP, mailer and
+  mime components, `league/commonmark`), have published advisories and no
+  longer install alongside the package. Run
+  `composer update laravel/framework --with-all-dependencies`.
+
 ## From unreleased commits
 
 - Prefer depending on a tagged release once one exists; do not pin `dev-develop`

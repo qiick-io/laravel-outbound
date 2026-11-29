@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Framework floors raised to `^12.71.0 || ^13.40.0`** for every
+  `illuminate/*` requirement: the older releases carry published advisories.
+  The `conflict` section also excludes the vulnerable releases of the
+  framework's own dependencies (`illuminate/mail`, `league/commonmark`,
+  `paragonie/random_compat`, `symfony/http-foundation`, `symfony/http-kernel`,
+  `symfony/mailer`, `symfony/mime`, `symfony/polyfill-intl-idn`).
+  `composer update laravel/framework --with-all-dependencies`.
+
 ## [0.2.0-beta.4] - 2026-11-27
 
 ### Upgrade notes
