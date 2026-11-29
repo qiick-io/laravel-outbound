@@ -83,7 +83,8 @@ The service provider is auto-discovered.
 
 Run `php artisan outbound:check` in the deploy pipeline (fleet convention F2):
 it exits `1`, one line per problem, when the webhook tables or the
-configured users table are missing, or when the cache cannot atomically
+configured users table are missing, when a webhook table still has the
+columns of an older beta, or when the cache cannot atomically
 release a webhook id claim by its owner. It also flags schedules
 that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. A config value of the wrong type already

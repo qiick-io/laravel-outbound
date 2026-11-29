@@ -28,6 +28,8 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- `outbound:check` now fails when a webhook table still has an older beta's
+  columns. Run it after migrating: it names each column to add, relax or drop.
 - **Laravel at least 12.71.0 or 13.40.0.** Older framework releases, and
   older releases of some framework dependencies (Symfony HTTP, mailer and
   mime components, `league/commonmark`), have published advisories and no
