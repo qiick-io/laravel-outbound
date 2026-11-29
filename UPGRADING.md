@@ -26,6 +26,15 @@ from `develop`.
   `StandardWebhookVerifier::verify()`. When using the claim store directly,
   keep the winning `WebhookIdClaim` for release if processing must be retried.
 
+## To 1.0.0-rc.1 (unreleased)
+
+- **The beta command names are gone.** `outbound:webhooks:work` and
+  `outbound:webhooks:prune` no longer exist: schedule
+  `outbound:work-deliveries` and, only with `OUTBOUND_WEBHOOK_SCHEDULE=false`,
+  `outbound:prune-deliveries`. Run `outbound:check` before the deploy: it
+  names any schedule entry that still uses an old name, and the replacement.
+  Keep any product-specific post-prune hook on the new command.
+
 ## From unreleased commits
 
 - Prefer depending on a tagged release once one exists; do not pin `dev-develop`
