@@ -17,7 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PruneWebhookDeliveriesCommand`; and `DeliveryAttempt::sanitizeErrorMessage()`
   replaces the misspelled `sanitiseErrorMessage()`. Wire values, enum cases,
   the `outbound:prune-deliveries` command name and configuration keys are
-  unchanged. See `UPGRADING.md`.
+  unchanged. `Qiick\Outbound\Delivery\DeliveryStatus` stays as a deprecated
+  alias of the enum, so queued payloads serialized under the old name still
+  unserialize. See `UPGRADING.md`.
 - The SSRF guard, pinned client, delivery coordinator and service provider are
   split into named private helpers. Refusals keep their order and their
   messages; delivery attempts are described by the readonly

@@ -142,3 +142,8 @@ it('refuses SystemRandomizer when min exceeds max', function (): void {
 it('caps delays at 30 days', function (): void {
     expect(RetrySchedule::maxDelaySeconds())->toBe(2_592_000);
 });
+
+it('keeps the SystemRandomizer refusal message of the beta releases', function (): void {
+    expect(fn (): int => (new SystemRandomizer)->intBetween(4, 3))
+        ->toThrow(InvalidArgumentException::class, 'Randomizer minimum must not exceed maximum.');
+});

@@ -19,7 +19,7 @@ final class FixedRandomizer implements JitterSourceContract
     public function intBetween(int $min, int $max): int
     {
         if ($min > $max) {
-            throw new \InvalidArgumentException('JitterSourceContract minimum must not exceed maximum.');
+            throw new \InvalidArgumentException('Randomizer minimum must not exceed maximum.');
         }
 
         if ($this->values === []) {

@@ -8,7 +8,7 @@ of the maintainer (Luca), 2026-11-27. [PR #98](https://github.com/qiick-io/larav
 
 - `EndpointDisablePolicy`, `NotifyWebhookEndpointOwnerListener`, `PackageModelTrait` and every console command class are `@internal`, as D6 says. The command **names** (`outbound:work-deliveries`, `outbound:prune-deliveries`, `outbound:check`) are public.
 - `AuthorizedDestination` stays `@api`, against the letter of D6: `RemoteUrlGuard::authorize()` and `tryAuthorize()` return it to every caller (`laravel-oidc` reads its `pinnedAddress` in its guard tests). A public method cannot return an internal type.
-- `DnsHostResolver` is `@api`: it is the default `HostResolver` a product decorates.
+- `DnsHostResolver` is `@api`: it is the default `HostResolver` (now `HostResolverContract`) a product decorates.
 - `docs/public-api.md` lists every `@api` class and the frozen contracts other packages build on; `tests/Arch/PublicApiTest.php` keeps both in step.
 
 Team Leader also approved resolving the transport, signer, verifier, rotator,

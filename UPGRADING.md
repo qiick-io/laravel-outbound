@@ -42,8 +42,11 @@ from `develop`.
   is now `sanitizeErrorMessage()`. The enum's backing values, exception
   reasons, bindings, wire format and the `outbound:prune-deliveries` command
   name stay the same. Containers resolving the old interface names must be
-  updated when the package is upgraded; no deprecated aliases ship before
-  1.0.
+  updated when the package is upgraded. The one deprecated alias is
+  `Qiick\Outbound\Delivery\DeliveryStatus`, so a queued listener of
+  `WebhookRedeliveryRequestedEvent` written by an older beta still runs after
+  the deploy; it is removed in the next major release, so drain those queues
+  and import the new name.
 
 - `outbound:check` now fails when a webhook table still has an older beta's
   columns. Run it after migrating: it names each column to add, relax or drop.

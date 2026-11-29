@@ -23,6 +23,7 @@ use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\EgressProxy;
@@ -50,6 +51,12 @@ use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
  */
 final class OutboundServiceProvider extends ServiceProvider
 {
+    /**
+     * The delivery status enum's name before 1.0.0-rc.1. A queued listener of
+     * `WebhookRedeliveryRequestedEvent` serialized its statuses under it.
+     */
+    private const LEGACY_DELIVERY_STATUS_CLASS = 'Qiick\\Outbound\\Delivery\\DeliveryStatus';
+
     /** @var array<mixed>|null */
     private ?array $defaults = null;
 
@@ -60,6 +67,21 @@ final class OutboundServiceProvider extends ServiceProvider
         $this->registerHttpStack();
         $this->registerWebhookVerification();
         $this->registerDeliveryWorkers();
+        $this->registerLegacyClassAliases();
+    }
+
+    /**
+     * Queue payloads written before the enum rename still name the old class,
+     * so an alias lets a worker that runs the new code unserialize them.
+     *
+     * shortcut: deprecated alias, removed in the next major release once
+     * every queue written by an older beta has drained.
+     */
+    private function registerLegacyClassAliases(): void
+    {
+        if (! enum_exists(self::LEGACY_DELIVERY_STATUS_CLASS, false)) {
+            class_alias(WebhookDeliveryStatusEnum::class, self::LEGACY_DELIVERY_STATUS_CLASS);
+        }
     }
 
     /**
