@@ -18,6 +18,10 @@ use Illuminate\Support\Facades\Schema;
  * `attempted_at` keeps milliseconds so attempts stay ordered within a second
  * (review R9); every other past-event stamp follows Laravel's default.
  * Attempts go with their delivery when retention deletes it.
+ *
+ * `trace_id` is the W3C Trace Context trace id (32 lowercase hex) of the
+ * attempt, the same shape as http-basics `idempotency_records.trace_id`, so a
+ * product can join an attempt to its traces. Reserved before 1.0, filled later.
  */
 return new class extends Migration
 {
@@ -52,6 +56,7 @@ return new class extends Migration
             $table->unsignedInteger('response_bytes')->nullable();
             $table->unsignedInteger('duration_ms')->nullable();
             $table->string('request_id', 64)->nullable();
+            $table->char('trace_id', 32)->nullable()->index();
             $table->timestamp('attempted_at', 3)->index();
             $table->dateTime('next_attempt_at')->nullable();
             $table->json('metadata')->nullable();

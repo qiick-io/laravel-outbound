@@ -26,6 +26,14 @@ from `develop`.
   `StandardWebhookVerifier::verify()`. When using the claim store directly,
   keep the winning `WebhookIdClaim` for release if processing must be retried.
 
+## To 1.0.0-rc.1 (unreleased)
+
+- **New column `webhook_delivery_attempts.trace_id`** (`char(32)`, nullable,
+  indexed) in the `create_` migration. Recreate the database (pre-1.0
+  policy), or keep beta rows with
+  `$table->char('trace_id', 32)->nullable()->index()` on that table. The
+  package leaves it null for now.
+
 ## From unreleased commits
 
 - Prefer depending on a tagged release once one exists; do not pin `dev-develop`

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `webhook_delivery_attempts.trace_id` (`char(32)`, nullable, indexed) in the
+  `create_` migration: the W3C Trace Context trace id, the same shape as
+  http-basics `idempotency_records.trace_id`. Reserved before 1.0; the
+  package does not fill it yet. Recreate the database (pre-1.0 policy).
+
 ## [0.2.0-beta.4] - 2026-11-27
 
 ### Upgrade notes

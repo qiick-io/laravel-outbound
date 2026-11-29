@@ -37,6 +37,7 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  * @property int|null $response_bytes
  * @property int|null $duration_ms
  * @property string|null $request_id
+ * @property string|null $trace_id W3C Trace Context trace id; reserved, not filled yet
  * @property CarbonImmutable $attempted_at
  * @property CarbonImmutable|null $next_attempt_at
  * @property array<string, mixed>|null $metadata
