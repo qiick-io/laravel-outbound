@@ -14,7 +14,7 @@ final class SystemRandomizer implements JitterSourceContract
     public function intBetween(int $min, int $max): int
     {
         if ($min > $max) {
-            throw new \InvalidArgumentException('JitterSourceContract minimum must not exceed maximum.');
+            throw new \InvalidArgumentException('Randomizer minimum must not exceed maximum.');
         }
 
         return random_int($min, $max);

@@ -8,7 +8,10 @@ use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
+use Qiick\Outbound\Events\WebhookRedeliveryRequestedEvent;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
 use Qiick\Outbound\Models\WebhookEndpoint;
@@ -333,3 +336,30 @@ it('refuses a malformed boolean or integer variable instead of casting it', func
     'an empty boolean' => ['OUTBOUND_HTTPS_ONLY', '', 'outbound.ssrf.https_only must be true or false.'],
     'a zero-padded integer' => ['OUTBOUND_WEBHOOK_TIMEOUT_SECONDS', '030', 'outbound.webhooks.timeout_seconds must be an integer.'],
 ]);
+
+it('unserializes a queued redelivery event written under the old delivery status enum name', function (): void {
+    $event = new WebhookRedeliveryRequestedEvent(
+        endpointPublicId: 'endpoint-public-id',
+        deliveryCount: 2,
+        trigger: WebhookAttemptTriggerEnum::Bulk,
+        triggeredBy: 7,
+        statuses: [WebhookDeliveryStatusEnum::Exhausted, WebhookDeliveryStatusEnum::Failed],
+    );
+
+    // Rewrite each serialized enum case as an older beta wrote it, with its length.
+    $legacyPayload = (string) preg_replace_callback(
+        '/E:\d+:"Qiick\\\\Outbound\\\\Enums\\\\WebhookDeliveryStatusEnum:(\w+)";/',
+        static function (array $match): string {
+            $legacyCase = 'Qiick\\Outbound\\Delivery\\DeliveryStatus:'.$match[1];
+
+            return 'E:'.strlen($legacyCase).':"'.$legacyCase.'";';
+        },
+        serialize($event),
+    );
+
+    expect($legacyPayload)->toContain('Qiick\\Outbound\\Delivery\\DeliveryStatus:Exhausted')
+        ->and(unserialize($legacyPayload)->statuses)->toBe([
+            WebhookDeliveryStatusEnum::Exhausted,
+            WebhookDeliveryStatusEnum::Failed,
+        ]);
+});
