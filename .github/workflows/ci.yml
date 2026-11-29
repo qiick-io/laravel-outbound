@@ -33,7 +33,6 @@ jobs:
       matrix: ${{ fromJSON(needs.package-matrix.outputs.matrix) }}
     steps:
       - name: Checkout
-        # actions/checkout@v4.2.2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -99,7 +98,6 @@ jobs:
     steps:
       - name: Checkout
         if: needs.package-matrix.outputs.docs-only != 'true'
-        # actions/checkout@v4.2.2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -121,7 +119,13 @@ jobs:
           composer require --no-interaction --no-update "illuminate/support:^13.0" "illuminate/http:^13.0" "illuminate/contracts:^13.0" "illuminate/database:^13.0"
           composer require --no-interaction --no-update "guzzlehttp/guzzle:${{ matrix.guzzle }}"
           composer update --no-interaction --prefer-dist --with-all-dependencies
-          composer show guzzlehttp/guzzle
+          # Composer blocks insecure versions while resolving, so a plain
+          # --prefer-lowest would quietly lift an insecure floor and the audit
+          # below would pass. Resolve Guzzle's own stack (psr7, promises, PSR
+          # interfaces) to its real floor with blocking off; the audit decides.
+          composer config audit.block-insecure false
+          composer update --no-interaction --prefer-dist --prefer-lowest --with-all-dependencies guzzlehttp/guzzle
+          composer show 'guzzlehttp/*'
 
       # Fail on an advisory affecting either supported floor or its dependencies.
       - name: Composer audit
@@ -183,7 +187,6 @@ jobs:
     steps:
       - name: Checkout
         if: env.MUTATE_SCOPE == 'all' || env.MUTATE_CLASSES != '[]'
-        # actions/checkout@v4.2.2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -251,7 +254,6 @@ jobs:
     steps:
       - name: Checkout
         if: needs.package-matrix.outputs.docs-only != 'true'
-        # actions/checkout@v4.2.2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
