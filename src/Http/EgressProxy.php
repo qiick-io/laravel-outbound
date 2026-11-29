@@ -10,7 +10,7 @@ use LogicException;
 /**
  * The deployment's egress proxy (`outbound.http.egress_proxy`): a filtering
  * proxy every outbound request goes through, as Standard Webhooks "Server side
- * request forgery (SSRF)" recommends (standards review R3).
+ * request forgery (SSRF)" recommends (the fleet rejects an SSRF proxy).
  *
  * Only `http://` and `https://` proxies: {@see PinnedHttpClient} forces them
  * into tunnel mode, so they receive `CONNECT` to the address the guard

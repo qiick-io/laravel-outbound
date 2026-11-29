@@ -8,9 +8,9 @@ use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\OutboundHttpLimits;
@@ -77,7 +77,7 @@ it('disables the endpoint at once on 410 Gone and fires the event once', functio
     expect($endpoint->is_active)->toBeFalse()
         ->and($endpoint->disabled_reason)->toBe(WebhookEndpointDisabledReasonEnum::GoneHttp410)
         ->and($endpoint->disabled_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
-        ->and(WebhookDelivery::query()->sole()->status)->toBe(DeliveryStatus::Exhausted);
+        ->and(WebhookDelivery::query()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted);
 
     Event::assertDispatchedTimes(WebhookEndpointDisabledEvent::class, 1);
     Event::assertDispatched(WebhookEndpointDisabledEvent::class, fn (WebhookEndpointDisabledEvent $event): bool => $event->endpointPublicId === $endpoint->public_id

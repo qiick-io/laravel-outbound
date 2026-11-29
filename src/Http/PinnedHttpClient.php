@@ -21,7 +21,7 @@ use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Events\OutboundRequestBlockedEvent;
 use Qiick\Outbound\Ssrf\AuthorizedDestination;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use ReflectionObject;
 use RuntimeException;
 
@@ -38,6 +38,23 @@ use RuntimeException;
  */
 final class PinnedHttpClient
 {
+    private const STATUS_MOVED_PERMANENTLY = 301;
+
+    private const STATUS_FOUND = 302;
+
+    private const STATUS_SEE_OTHER = 303;
+
+    private const STATUS_TEMPORARY_REDIRECT = 307;
+
+    private const STATUS_PERMANENT_REDIRECT = 308;
+
+    private const CURL_TIMEOUT_ERRNO = 28;
+
+    private const CURL_DNS_ERRNO = 6;
+
+    /** @var list<int> libcurl errno values for TLS verification or handshake failures. */
+    private const CURLE_TLS_ERRNOS = [35, 51, 58, 59, 60, 77, 91];
+
     /** @var (Closure(): float)|null */
     private ?Closure $clock = null;
 
@@ -92,7 +109,7 @@ final class PinnedHttpClient
      *                                                   the transport; what it
      *                                                   throws stops the send
      *
-     * @throws UnsafeUrl
+     * @throws UnsafeUrlException
      * @throws OutboundHttpException
      * @throws InvalidArgumentException
      */
@@ -125,12 +142,13 @@ final class PinnedHttpClient
 
             try {
                 $destination = $this->guard->authorize($currentUrl, $options->urlOptions);
-            } catch (UnsafeUrl $unsafeUrl) {
+            } catch (UnsafeUrlException $unsafeUrl) {
                 // The host and the reason only: a path or a query can carry a token.
                 $this->events?->dispatch(new OutboundRequestBlockedEvent((string) parse_url($currentUrl, PHP_URL_HOST), $unsafeUrl->getMessage()));
 
                 throw $unsafeUrl;
             }
+
             if ($beforeTransport !== null) {
                 $beforeTransport();
             }
@@ -163,40 +181,63 @@ final class PinnedHttpClient
                 throw new OutboundHttpException('Redirect hop limit exceeded.');
             }
 
-            $status = $response->status();
-            $nextUrl = $this->nextRedirectUrl($currentUrl, $response);
-            $this->assertNoHttpsDowngrade($currentUrl, $nextUrl);
-
-            $crossOrigin = $this->isCrossOrigin($currentUrl, $nextUrl);
-
-            if ($crossOrigin) {
-                if (! $options->allowCrossOriginRedirects) {
-                    throw new OutboundHttpException('Cross-origin redirect is not allowed.');
-                }
-
-                if ($status === 307 || $status === 308) {
-                    throw new OutboundHttpException('Cross-origin 307/308 redirect is not allowed.');
-                }
-
-                $snapshot['headers'] = $this->onlyHeaders($snapshot['headers'], self::crossOriginSafeHeaders());
-                // Cross-origin only allows 301/302/303, which become GET/HEAD below
-                // and drop the body there — Content-Type is then stripped with bodyHeaders().
-            }
-
-            $nextMethod = $this->methodAfterRedirect($currentMethod, $status);
-
-            if ($nextMethod === 'GET' || $nextMethod === 'HEAD') {
-                $includeBody = false;
-            }
-
-            if (! $includeBody) {
-                $snapshot['headers'] = $this->withoutHeaders($snapshot['headers'], self::bodyHeaders());
-                $snapshot['body'] = null;
-            }
-
-            $currentUrl = $nextUrl;
-            $currentMethod = $nextMethod;
+            [$currentUrl, $currentMethod, $snapshot, $includeBody] = $this->nextHop(
+                $currentUrl,
+                $currentMethod,
+                $snapshot,
+                $includeBody,
+                $response,
+                $options,
+            );
         }
+    }
+
+    /**
+     * Validate one redirect and return the state for the next hop. A redirect
+     * that crosses origins drops credentials and body headers, then becomes
+     * GET/HEAD: sending the original body there would leak it to a new host.
+     *
+     * @param  array{headers: array<string, string>, query: array<string, scalar|null>, body: array{type: 'raw', payload: string, contentType: ?string}|array{type: 'json'|'form', payload: array<string, mixed>, contentType: ?string}|array{type: 'multipart', payload: list<array<string, mixed>>, contentType: null}|null}  $snapshot
+     * @return array{string, string, array{headers: array<string, string>, query: array<string, scalar|null>, body: array{type: 'raw', payload: string, contentType: ?string}|array{type: 'json'|'form', payload: array<string, mixed>, contentType: ?string}|array{type: 'multipart', payload: list<array<string, mixed>>, contentType: null}|null}, bool}
+     *
+     * @throws OutboundHttpException
+     */
+    private function nextHop(
+        string $currentUrl,
+        string $currentMethod,
+        array $snapshot,
+        bool $includeBody,
+        Response $response,
+        HttpRequestOptions $options,
+    ): array {
+        $status = $response->status();
+        $nextUrl = $this->nextRedirectUrl($currentUrl, $response);
+        $this->assertNoHttpsDowngrade($currentUrl, $nextUrl);
+
+        if ($this->isCrossOrigin($currentUrl, $nextUrl)) {
+            if (! $options->allowCrossOriginRedirects) {
+                throw new OutboundHttpException('Cross-origin redirect is not allowed.');
+            }
+
+            if ($status === self::STATUS_TEMPORARY_REDIRECT || $status === self::STATUS_PERMANENT_REDIRECT) {
+                throw new OutboundHttpException('Cross-origin 307/308 redirect is not allowed.');
+            }
+
+            $snapshot['headers'] = $this->onlyHeaders($snapshot['headers'], self::crossOriginSafeHeaders());
+        }
+
+        $nextMethod = $this->methodAfterRedirect($currentMethod, $status);
+
+        if ($nextMethod === 'GET' || $nextMethod === 'HEAD') {
+            $includeBody = false;
+        }
+
+        if (! $includeBody) {
+            $snapshot['headers'] = $this->withoutHeaders($snapshot['headers'], self::bodyHeaders());
+            $snapshot['body'] = null;
+        }
+
+        return [$nextUrl, $nextMethod, $snapshot, $includeBody];
     }
 
     /**
@@ -288,12 +329,15 @@ final class PinnedHttpClient
             }
         }
 
+        // SSL connect, peer verification, client certificate, cipher, CA
+        // certificate, CA bundle and certificate status.
+        if (in_array($curlErrno, self::CURLE_TLS_ERRNOS, true)) {
+            return OutboundTransportErrorKindEnum::Tls;
+        }
+
         return match ($curlErrno) {
-            28 => OutboundTransportErrorKindEnum::Timeout,
-            6 => OutboundTransportErrorKindEnum::Dns,
-            // SSL connect, peer verification, client certificate, cipher, CA
-            // certificate, CA bundle, certificate status.
-            35, 51, 58, 59, 60, 77, 91 => OutboundTransportErrorKindEnum::Tls,
+            self::CURL_TIMEOUT_ERRNO => OutboundTransportErrorKindEnum::Timeout,
+            self::CURL_DNS_ERRNO => OutboundTransportErrorKindEnum::Dns,
             default => OutboundTransportErrorKindEnum::Connection,
         };
     }
@@ -658,7 +702,13 @@ final class PinnedHttpClient
      */
     private static function followStatuses(): array
     {
-        return [301, 302, 303, 307, 308];
+        return [
+            self::STATUS_MOVED_PERMANENTLY,
+            self::STATUS_FOUND,
+            self::STATUS_SEE_OTHER,
+            self::STATUS_TEMPORARY_REDIRECT,
+            self::STATUS_PERMANENT_REDIRECT,
+        ];
     }
 
     /**

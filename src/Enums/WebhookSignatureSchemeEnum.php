@@ -9,7 +9,7 @@ namespace Qiick\Outbound\Enums;
  *
  * Only `V1` (symmetric HMAC-SHA256) signs in 1.0. `V2a` (asymmetric) is
  * reserved in the schema so it can ship after 1.0 without a migration
- * (standards review M15, L1). Backing values are stored, so they never change.
+ * (the scheme value is persisted, L1). Backing values are stored, so they never change.
  *
  * @api
  */

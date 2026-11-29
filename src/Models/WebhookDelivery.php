@@ -9,10 +9,10 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use PDOException;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryConcurrencyException;
 use Qiick\Outbound\Delivery\WebhookDeliveryStorageException;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryTriggerEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Models\Concerns\PackageModelTrait;
@@ -42,7 +42,7 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  * @property string $event_type
  * @property CarbonImmutable $occurred_at
  * @property string $payload_version
- * @property DeliveryStatus $status
+ * @property WebhookDeliveryStatusEnum $status
  * @property int $attempts_count
  * @property int $max_attempts
  * @property CarbonImmutable|null $next_attempt_at
@@ -166,7 +166,7 @@ class WebhookDelivery extends Model
     {
         return [
             'occurred_at' => 'immutable_datetime',
-            'status' => DeliveryStatus::class,
+            'status' => WebhookDeliveryStatusEnum::class,
             'next_attempt_at' => 'immutable_datetime',
             'claimed_until' => 'immutable_datetime',
             'exhausted_reason' => WebhookExhaustedReasonEnum::class,

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 
 /**
  * IPv6 surface. Ported from qiick-io/laravel-oidc RemoteUrlGuardIpv6Test
@@ -10,7 +10,7 @@ use Qiick\Outbound\Ssrf\UnsafeUrl;
  */
 it('keeps every spelling of the ipv6 metadata address blocked when private hosts are allowed', function (string $url): void {
     expect(fn () => ssrfGuardResolving(allowPrivate: true)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'canonical' => 'http://[fd00:ec2::254]/latest/meta-data/',
     'uncompressed' => 'http://[FD00:EC2:0:0:0:0:0:254]/latest/meta-data/',
@@ -36,12 +36,12 @@ it('keeps every spelling of the ipv6 metadata address blocked when private hosts
 
 it('keeps the ipv6 metadata address blocked with private hosts off as well', function (): void {
     expect(fn () => ssrfGuardResolving()->authorize('https://[fd00:ec2::254]/latest/'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('refuses each blocked ipv6 range as a bracketed literal, by the guard and not the resolver', function (string $url): void {
     expect(fn () => ssrfGuardThatMustNotResolve()->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'loopback ::1' => 'https://[::1]/token',
     'unspecified ::' => 'https://[::]/token',
@@ -70,7 +70,7 @@ it('lets the admin reach a private ipv6 destination once they opt in, as for ipv
 
 it('refuses a bracketed host that is not an ipv6 literal instead of treating it as a dns name', function (string $url): void {
     expect(fn () => ssrfGuardResolving(allowPrivate: true)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'a zone id, which curl would still connect to' => 'http://[fe80::1%25en0]/token',
     'a raw zone id' => 'http://[fe80::1%en0]/token',
@@ -83,7 +83,7 @@ it('refuses a bracketed host that is not an ipv6 literal instead of treating it 
 
 it('never asks the resolver about a bracketed host at all', function (string $url): void {
     expect(fn () => ssrfGuardThatMustNotResolve()->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'loopback' => 'https://[::1]/token',
     'metadata' => 'https://[fd00:ec2::254]/latest/',
@@ -111,7 +111,7 @@ it('still pins a hostname that resolves to ipv6, brackets and all', function ():
 
 it('refuses a hostname that resolves to a disallowed ipv6 address', function (array $addresses): void {
     expect(fn () => ssrfGuardResolving(false, $addresses)->authorize('https://rebind.example.com/token'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'loopback' => [['::1']],
     'link local' => [['fe80::1']],
@@ -123,7 +123,7 @@ it('refuses a hostname that resolves to a disallowed ipv6 address', function (ar
 
 it('refuses a hostname that resolves to a cloud metadata address when private hosts are allowed', function (array $addresses): void {
     expect(fn () => ssrfGuardResolving(true, $addresses)->authorize('https://rebind.example.com/token'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'alibaba ipv4 mapped' => [['::ffff:100.100.100.200']],
     'alibaba ipv4 mapped in hextets' => [['::ffff:6464:64c8']],

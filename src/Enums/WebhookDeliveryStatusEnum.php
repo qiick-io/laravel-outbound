@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Outbound\Delivery;
+namespace Qiick\Outbound\Enums;
 
 /**
  * Status of a webhook delivery row and outcome of a single attempt.
@@ -18,7 +18,7 @@ namespace Qiick\Outbound\Delivery;
  *
  * @api
  */
-enum DeliveryStatus: string
+enum WebhookDeliveryStatusEnum: string
 {
     case Pending = 'pending';
     case Delivered = 'delivered';

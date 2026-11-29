@@ -14,14 +14,14 @@ use Illuminate\Contracts\Cache\Store;
 use Throwable;
 
 /**
- * Cache-backed {@see SeenWebhookIdStore} with owner-checked Laravel locks.
+ * Cache-backed {@see SeenWebhookIdStoreContract} with owner-checked Laravel locks.
  *
  * Redis and database locks compare ownership and delete in the same storage
  * operation. Array locks are available only for process-local tests.
  *
  * @api
  */
-final class CacheSeenWebhookIdStore implements SeenWebhookIdStore
+final class CacheSeenWebhookIdStore implements SeenWebhookIdStoreContract
 {
     private readonly LockProvider $locks;
 

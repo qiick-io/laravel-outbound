@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use InvalidArgumentException;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -20,7 +21,7 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 /**
  * Reads and writes the delivery tables for {@see WebhookDeliveryCoordinator}.
  *
- * The tables are mandatory package tables (standards review R1), so this is
+ * The tables are mandatory package tables (the tables are owned by this package), so this is
  * the one store: there is no storage interface to swap.
  *
  * Concurrency: a worker leases a delivery by setting `claimed_until`. The
@@ -207,7 +208,7 @@ final class DatabaseDeliveryStore
 
             $leasedCount = WebhookDelivery::query()
                 ->where('endpoint_id', $endpoint->id)
-                ->where('status', DeliveryStatus::Pending->value)
+                ->where('status', WebhookDeliveryStatusEnum::Pending->value)
                 ->where('claimed_until', '>', $now)
                 ->count();
 
@@ -255,7 +256,7 @@ final class DatabaseDeliveryStore
     {
         return WebhookDelivery::query()
             ->whereKey($deliveryId)
-            ->where('status', DeliveryStatus::Pending->value)
+            ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->whereNotNull('payload')
             ->where('payload_expires_at', '>', CarbonImmutable::now('UTC'))
             ->exists();
@@ -288,7 +289,7 @@ final class DatabaseDeliveryStore
 
             // Cancelled while it was sent (the eraser cancels a person's
             // pending deliveries): it stays cancelled, with no attempt row.
-            if ($storedDelivery->status === DeliveryStatus::Cancelled) {
+            if ($storedDelivery->status === WebhookDeliveryStatusEnum::Cancelled) {
                 return false;
             }
 
@@ -312,6 +313,7 @@ final class DatabaseDeliveryStore
                 'claimed_until' => null,
                 'claimed_triggered_by' => null,
             ])->save();
+
             if ($isReceiverOutcome) {
                 $httpStatus = $attemptAttributes['http_status'] ?? null;
                 $this->moveFailureStreak($delivery->endpoint_id, $isSuccess, is_int($httpStatus) ? $httpStatus : null);
@@ -396,13 +398,13 @@ final class DatabaseDeliveryStore
         /** @var int $scheduledCount Laravel 12 types transaction() as mixed. */
         $scheduledCount = WebhookDelivery::query()->getConnection()->transaction(function () use ($deliveriesQuery, $redeliveryRequest): int {
             $pendingCount = $deliveriesQuery->clone()
-                ->where('status', DeliveryStatus::Pending->value)
+                ->where('status', WebhookDeliveryStatusEnum::Pending->value)
                 ->update($redeliveryRequest);
             $settledCount = $deliveriesQuery->clone()
-                ->where('status', '!=', DeliveryStatus::Pending->value)
+                ->where('status', '!=', WebhookDeliveryStatusEnum::Pending->value)
                 ->update([
                     ...$redeliveryRequest,
-                    'status' => DeliveryStatus::Pending->value,
+                    'status' => WebhookDeliveryStatusEnum::Pending->value,
                     'exhausted_reason' => null,
                     'max_attempts' => WebhookDelivery::query()->getQuery()->raw('attempts_count + 1'),
                 ]);
@@ -415,7 +417,7 @@ final class DatabaseDeliveryStore
 
     /**
      * Clear every body whose retention has ended, keeping `payload_hash` and
-     * `payload_bytes` (standards review R5). A delivery a worker is sending
+     * `payload_bytes` (the receiver may send a body larger than the configured cap). A delivery a worker is sending
      * keeps its body until its lease ends. A pending delivery can no longer
      * be signed without its body, so it is exhausted (`payload_expired`).
      * Works in blocks of 500, each its own short transaction, so a large
@@ -433,14 +435,14 @@ final class DatabaseDeliveryStore
                 ->orderBy('id')
                 ->limit(500)
                 ->get(['id', 'status']);
-            $pendingIds = $expiredBlock->filter(static fn (WebhookDelivery $delivery): bool => $delivery->status === DeliveryStatus::Pending)->modelKeys();
-            $settledIds = $expiredBlock->reject(static fn (WebhookDelivery $delivery): bool => $delivery->status === DeliveryStatus::Pending)->modelKeys();
+            $pendingIds = $expiredBlock->filter(static fn (WebhookDelivery $delivery): bool => $delivery->status === WebhookDeliveryStatusEnum::Pending)->modelKeys();
+            $settledIds = $expiredBlock->reject(static fn (WebhookDelivery $delivery): bool => $delivery->status === WebhookDeliveryStatusEnum::Pending)->modelKeys();
 
             WebhookDelivery::query()->getConnection()->transaction(function () use ($pendingIds, $settledIds): void {
                 if ($pendingIds !== []) {
                     WebhookDelivery::query()->whereKey($pendingIds)->update([
                         'payload' => null,
-                        'status' => DeliveryStatus::Exhausted->value,
+                        'status' => WebhookDeliveryStatusEnum::Exhausted->value,
                         'exhausted_reason' => WebhookExhaustedReasonEnum::PayloadExpired->value,
                         'next_attempt_at' => null,
                         'next_attempt_trigger' => null,
@@ -474,7 +476,7 @@ final class DatabaseDeliveryStore
 
         do {
             $expiredIds = $this->expiredDeliveries($now)
-                ->where('status', '!=', DeliveryStatus::Pending->value)
+                ->where('status', '!=', WebhookDeliveryStatusEnum::Pending->value)
                 ->orderBy('id')
                 ->limit(500)
                 ->pluck('id')
@@ -502,7 +504,7 @@ final class DatabaseDeliveryStore
             'payloads' => $this->expiredPayloads($now)->count(),
             'deliveries' => $this->expiredDeliveries($now)
                 ->where(function (Builder $settledQuery) use ($now): void {
-                    $settledQuery->where('status', '!=', DeliveryStatus::Pending->value)
+                    $settledQuery->where('status', '!=', WebhookDeliveryStatusEnum::Pending->value)
                         ->orWhere(fn (Builder $pendingQuery): Builder => self::withoutLease($pendingQuery->whereNotNull('payload'), $now));
                 })
                 ->count(),
@@ -555,14 +557,14 @@ final class DatabaseDeliveryStore
     private function claimable(Builder $deliveriesQuery, CarbonImmutable $now): Builder
     {
         return $deliveriesQuery
-            ->where('status', DeliveryStatus::Pending->value)
+            ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->where('payload_expires_at', '>', $now)
             ->where(fn (Builder $leaseQuery): Builder => self::withoutLease($leaseQuery, $now));
     }
 
     /**
      * The endpoint's concurrency, halved (at least 1) while an overload
-     * answer throttles it, until its next success (standards review S7).
+     * answer throttles it, until its next success (a success ends the failure streak).
      */
     private static function concurrencyOf(WebhookEndpoint $endpoint, int $defaultMaxConcurrency): int
     {

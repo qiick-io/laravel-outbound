@@ -10,7 +10,7 @@ namespace Qiick\Outbound\Ssrf;
  *
  * @api
  */
-interface PortPolicy
+interface PortPolicyContract
 {
     public function allows(int $port, string $scheme): bool;
 }

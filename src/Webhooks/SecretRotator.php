@@ -17,7 +17,7 @@ use Qiick\Outbound\Models\WebhookEndpointSecret;
  * the new key and an old one "for a set period of time", so a consumer can
  * switch over without dropping messages. Here the old primary keeps signing
  * until its `expires_at` (the grace period), and the signing set never grows
- * past `max_secrets` (standards review M3).
+ * past `max_secrets` (only a bounded set of secrets may be tried).
  *
  * Every change runs in a transaction that locks the endpoint row first, so two
  * concurrent rotations cannot both demote the same primary and leave two.
@@ -36,7 +36,7 @@ final class SecretRotator
      */
     /**
      * @throws WebhookException when `$maxSecrets` is outside 1–4: four is the
-     *                          fleet's hard limit (standards review M3)
+     *                          fleet's hard limit (only a bounded set of secrets may be tried)
      *
      * @internal Resolve the production service from the container.
      */

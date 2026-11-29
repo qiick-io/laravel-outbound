@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Ssrf\PortPolicy;
+use Qiick\Outbound\Ssrf\PortPolicyContract;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 use Qiick\Outbound\Testing\FakeHostResolver;
 
@@ -14,7 +14,7 @@ use Qiick\Outbound\Testing\FakeHostResolver;
  */
 it('blocks NAT64, 6to4 and Teredo even when private hosts are allowed', function (string $url): void {
     expect(fn () => ssrfGuardThatMustNotResolve(allowPrivate: true)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'nat64' => 'http://[64:ff9b::93.184.216.34]/',
     'nat64 hextets' => 'http://[64:ff9b::5db8:d822]/',
@@ -26,7 +26,7 @@ it('blocks NAT64, 6to4 and Teredo even when private hosts are allowed', function
 
 it('blocks link-local, ULA, CGNAT and unspecified when private is off', function (string $url): void {
     expect(fn () => ssrfGuardThatMustNotResolve()->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     '0.0.0.0' => 'http://0.0.0.0/',
     'cgnat' => 'http://100.64.0.1/',
@@ -48,7 +48,7 @@ it('canonicalises IDN to punycode before DNS', function (): void {
 
 it('rejects empty and whitespace-only URLs with the required reason', function (string $url): void {
     expect(fn () => ssrfGuardResolving()->authorize($url))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL is required.'));
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL is required.'));
 })->with([
     'empty' => '',
     'spaces' => '   ',
@@ -56,7 +56,7 @@ it('rejects empty and whitespace-only URLs with the required reason', function (
 
 it('rejects userinfo, overlong, and non-http schemes with a distinct reason', function (string $url, string $reason): void {
     expect(fn () => ssrfGuardResolving()->authorize($url))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe($reason));
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe($reason));
 })->with([
     'userinfo' => ['https://u:p@example.test/', 'URL must not contain credentials.'],
     'user-only' => ['https://u@example.test/', 'URL must not contain credentials.'],
@@ -78,11 +78,11 @@ it('refuses at the exact max length boundary', function (): void {
 
     expect(strlen($ok))->toBe(2048)
         ->and(ssrfGuardResolving()->authorize($ok)->pinnedAddress)->toBe('93.184.216.34')
-        ->and(fn () => ssrfGuardResolving()->authorize($over))->toThrow(UnsafeUrl::class);
+        ->and(fn () => ssrfGuardResolving()->authorize($over))->toThrow(UnsafeUrlException::class);
 });
 
-it('enforces PortPolicy and host allowlist', function (): void {
-    $policy = new class implements PortPolicy
+it('enforces PortPolicyContract and host allowlist', function (): void {
+    $policy = new class implements PortPolicyContract
     {
         public function allows(int $port, string $scheme): bool
         {
@@ -105,33 +105,33 @@ it('honours httpsOnly for authorize and browser checks', function (): void {
     $guard->assertBrowserUrlIsSafe('https://login.example.com/authorize');
 
     expect(fn () => $guard->assertBrowserUrlIsSafe('http://login.example.com/authorize'))
-        ->toThrow(UnsafeUrl::class)
+        ->toThrow(UnsafeUrlException::class)
         ->and(fn () => $guard->assertBrowserUrlIsSafe('javascript:alert(1)'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('checks browser urls for credentials, empty and overlong', function (): void {
     expect(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe('https://u:p@login.example.com/'))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL must not contain credentials.'))
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL must not contain credentials.'))
         ->and(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe('https://user@login.example.com/'))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL must not contain credentials.'))
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL must not contain credentials.'))
         ->and(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe('https://:secret@login.example.com/'))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL must not contain credentials.'))
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL must not contain credentials.'))
         ->and(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe(''))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL is required.'))
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL is required.'))
         ->and(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe('   '))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL is required.'))
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL is required.'))
         ->and(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe('https://example.test/'.str_repeat('a', 3000)))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL is too long.'));
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL is too long.'));
 });
 
 it('allows http and https browser targets when httpsOnly is off', function (): void {
     $guard = ssrfGuardResolving(httpsOnly: false);
 
     expect(fn () => $guard->assertBrowserUrlIsSafe('http://login.example.com/authorize'))
-        ->not->toThrow(UnsafeUrl::class)
+        ->not->toThrow(UnsafeUrlException::class)
         ->and(fn () => $guard->assertBrowserUrlIsSafe('https://login.example.com/authorize'))
-        ->not->toThrow(UnsafeUrl::class);
+        ->not->toThrow(UnsafeUrlException::class);
 });
 
 it('lowercases schemes so HTTPS is accepted when httpsOnly is on', function (): void {
@@ -190,12 +190,12 @@ it('refuses browser urls at the exact max length boundary', function (): void {
     ssrfGuardResolving()->assertBrowserUrlIsSafe($ok);
 
     expect(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe($over))
-        ->toThrow(fn (UnsafeUrl $e) => expect($e->reason())->toBe('URL is too long.'));
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL is too long.'));
 });
 
 it('blocks representative private IPv4 ranges when private is off', function (string $host): void {
     expect(fn () => ssrfGuardThatMustNotResolve()->authorize("http://{$host}/"))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     '10' => '10.1.2.3',
     '172.16' => '172.16.0.1',

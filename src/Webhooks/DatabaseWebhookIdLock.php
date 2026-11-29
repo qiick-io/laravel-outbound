@@ -19,6 +19,7 @@ final class DatabaseWebhookIdLock extends DatabaseLock
     public static function acquireClaim(DatabaseLock $lock): bool
     {
         $connection = $lock->connection;
+
         if ($connection->transactionLevel() === 0) {
             return $lock->get() === true;
         }
@@ -43,6 +44,7 @@ final class DatabaseWebhookIdLock extends DatabaseLock
         }
 
         $lottery = $lock->lottery ?? [];
+
         if (count($lottery) === 2 && Lottery::odds(...$lottery)->choose() === true) {
             $connection->table($lock->table)->where('expiration', '<=', $lock->currentTime())->delete();
         }

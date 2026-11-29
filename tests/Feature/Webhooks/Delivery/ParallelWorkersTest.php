@@ -5,8 +5,8 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\DB;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -65,6 +65,7 @@ it('sends every delivery exactly once when two workers run in parallel', functio
 
     // The workers are other processes: they only see committed rows.
     $connection = DB::connection();
+
     while ($connection->transactionLevel() > 0) {
         $connection->commit();
     }
@@ -104,7 +105,7 @@ it('sends every delivery exactly once when two workers run in parallel', functio
             ->and(array_unique(array_map('count', array_values($sendsByHost))))->toBe([2])
             ->and($overlappingHosts)->toBe([])
             ->and(WebhookDeliveryAttempt::query()->count())->toBe(12)
-            ->and(WebhookDelivery::query()->where('status', DeliveryStatus::Delivered->value)->count())->toBe(12);
+            ->and(WebhookDelivery::query()->where('status', WebhookDeliveryStatusEnum::Delivered->value)->count())->toBe(12);
     } finally {
         @unlink($sendLog);
         WebhookDeliveryAttempt::query()->delete();

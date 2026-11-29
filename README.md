@@ -240,13 +240,13 @@ atomically `claim`s `(scope, webhook-id)` until `timestamp + tolerance + 1`
 seen-id store supports Laravel **database and Redis** owner-checked locks.
 With the database driver, apply Laravel's cache and cache-lock migrations.
 Array locks are available in tests. `outbound:check` reports an unsupported
-driver. Resolving the default `SeenWebhookIdStore` with that driver throws
+driver. Resolving the default `SeenWebhookIdStoreContract` with that driver throws
 `UnsupportedWebhookIdCacheStoreException`. Catch the typed duplicate,
 storage and invalid-signature exceptions in the receiver.
 
 `verify()` requires a dedupe store and returns the `WebhookIdClaim` it won. A
 consumer whose processing fails after that gives it back with
-`SeenWebhookIdStore::release($claim)`, so the sender's retry or redelivery
+`SeenWebhookIdStoreContract::release($claim)`, so the sender's retry or redelivery
 (same `webhook-id`) is processed instead of being dropped as a duplicate.
 Release compares the owner token and deletes in one storage operation.
 A replacement owner keeps its lock if the previous owner releases after
@@ -268,7 +268,7 @@ alerting on attempts to reach internal addresses.
 Both are dispatched synchronously, before the refusal is thrown or the
 signature returned, so their listeners must not throw: make them
 `ShouldQueue` or catch inside. A listener that throws replaces the
-`UnsafeUrl` or `WebhookException` a direct caller expects (the request still
+`UnsafeUrlException` or `WebhookException` a direct caller expects (the request still
 fails closed and nothing is sent), and in the delivery coordinator the
 attempt is recorded as `internal_error` instead of its real outcome. The
 host in `OutboundRequestBlockedEvent` comes from `parse_url()`, not from the
@@ -293,7 +293,7 @@ primary per endpoint, under a row lock on the endpoint:
 
 ```php
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\WebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 $rotator = app(SecretRotator::class);
 
@@ -304,7 +304,7 @@ $rotator->revoke($oldSecret);                     // a grace secret stops now
 
 $secret->secret; // the whsec_ string: show it once, never again
 
-$signingSet = app(WebhookSecretResolver::class)->signingSetFor($endpoint);
+$signingSet = app(WebhookSecretResolverContract::class)->signingSetFor($endpoint);
 $signer->sign($msgId, $unixSeconds, $rawBody, $signingSet->secrets());
 $signingSet->secretPublicIds(); // record which secrets signed, never their bytes
 ```
@@ -319,7 +319,7 @@ so a daylight-saving change never stretches or cuts one. The resolver fails clos
 primary or more than one. Only `v1` rows sign; `v2a` rows are reserved. A row
 flagged `is_legacy_raw` may hold a non-`whsec_` secret only while
 `outbound.webhooks.allow_raw_legacy_secret` is on. A product that keeps its
-secrets elsewhere binds its own `WebhookSecretResolver`.
+secrets elsewhere binds its own `WebhookSecretResolverContract`.
 
 ### Webhook delivery
 
@@ -501,7 +501,7 @@ superset body). Register each profile by name in
 $coordinator = app(WebhookDeliveryCoordinator::class);
 
 $coordinator->redeliver($delivery, triggeredBy: auth()->id());
-$coordinator->redeliverRange($endpoint, $from, $until, [DeliveryStatus::Exhausted], auth()->id()); // "Redeliver failed since…"
+$coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnum::Exhausted], auth()->id()); // "Redeliver failed since…"
 ```
 
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
@@ -510,7 +510,7 @@ signatures (standards review R7; Standard Webhooks "Webhook metadata" keeps the
 id across retries). A consumer that already processed it deduplicates it. A
 consumer that verifies with this package and fails after claiming the id
 drops the redelivery as a duplicate until the claim expires;
-unless it gives the claim back with `SeenWebhookIdStore::release()` (review
+unless it gives the claim back with `SeenWebhookIdStoreContract::release()` (review
 M14). The attempt records `trigger = manual|bulk` and `triggered_by`.
 
 - A settled delivery (delivered, exhausted, refused, cancelled) gets exactly
@@ -628,7 +628,7 @@ only the hash: pass it for every event about a person.
 
 ```php
 use Qiick\Outbound\Delivery\DeliveryAttempt;
-use Qiick\Outbound\Delivery\DeliveryStatus;
+use Qiick\Outbound\Delivery\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Retry\SystemRandomizer;
 
@@ -647,7 +647,7 @@ $attempt = new DeliveryAttempt(
     eventId: $msgId,
     eventType: 'order.created',
     attempt: 1,
-    status: DeliveryStatus::Failed,
+    status: WebhookDeliveryStatusEnum::Failed,
     httpStatus: 503,
     errorMessage: 'upstream unavailable',
     at: new DateTimeImmutable,

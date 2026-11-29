@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Ssrf\DnsHostResolver;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 use Qiick\Outbound\Testing\FakeHostResolver;
 
@@ -19,12 +19,12 @@ it('refuses full-width IPv6 metadata that IDN would otherwise mint into a pin', 
     $host = "\u{ff46}\u{ff44}\u{ff10}\u{ff10}\u{ff1a}\u{ff45}\u{ff43}\u{ff12}\u{ff1a}\u{ff10}\u{ff1a}\u{ff1a}\u{ff12}\u{ff15}\u{ff14}";
 
     expect(fn () => ssrfGuardThatMustNotResolve(allowPrivate: true)->authorize("http://{$host}/"))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('refuses full-width and mixed ASCII/full-width IPv4 metadata spellings', function (string $host): void {
     expect(fn () => ssrfGuardThatMustNotResolve(allowPrivate: true)->authorize("http://{$host}/"))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'full-width dotted metadata' => "\u{ff11}\u{ff16}\u{ff19}.\u{ff12}\u{ff15}\u{ff14}.\u{ff11}\u{ff16}\u{ff19}.\u{ff12}\u{ff15}\u{ff14}",
     'mixed full-width last octet' => "169.254.169.\u{ff12}\u{ff15}\u{ff14}",
@@ -35,14 +35,14 @@ it('refuses full-width private IPv4 with private hosts on (kills BooleanOr on ID
     $host = "\u{ff11}\u{ff10}.\u{ff10}.\u{ff10}.\u{ff11}";
 
     expect(fn () => ssrfGuardThatMustNotResolve(allowPrivate: true)->authorize("http://{$host}/"))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('refuses IDN output that is IP-like via colon or a public IPv6 (kills BooleanOrToBooleanAnd)', function (string $host): void {
     // A&&B||C would accept "a:b.example" (strpbrk only); (A||B)&&C would accept a
     // public IPv6 string and pin it. Both must stay refused.
     expect(fn () => ssrfGuardResolving()->authorize("https://{$host}/"))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'full-width colon in a label' => "a\u{ff1a}b.example",
     'full-width public IPv6' => "\u{ff12}\u{ff16}\u{ff10}\u{ff16}\u{ff1a}\u{ff14}\u{ff17}\u{ff10}\u{ff10}\u{ff1a}\u{ff1a}\u{ff11}",
@@ -52,7 +52,7 @@ it('strips an ideographic full stop after IDN and still blocks localhost', funct
     // U+FF61 survives parse_url (U+3002 is mangled by PHP's parser on some builds)
     // and IDN-maps to a trailing ASCII dot that normalizeHost must strip.
     expect(fn () => ssrfGuardResolving()->authorize("http://localhost\u{ff61}/"))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('takes the guard private-host setting as a ceiling a call can only narrow', function (): void {
@@ -78,7 +78,7 @@ it('takes the guard private-host setting as a ceiling a call can only narrow', f
 
 it('blocks the expanded always-on cloud metadata addresses with private on', function (string $url): void {
     expect(fn () => ssrfGuardThatMustNotResolve(allowPrivate: true)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'ecs' => 'http://169.254.170.2/',
     'eks-v4' => 'http://169.254.170.23/',
@@ -89,12 +89,12 @@ it('blocks the expanded always-on cloud metadata addresses with private on', fun
 
 it('blocks site-local when private is off', function (): void {
     expect(fn () => ssrfGuardThatMustNotResolve()->authorize('http://[fec0::1]/'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('blocks local-use NAT64 even with private hosts on', function (): void {
     expect(fn () => ssrfGuardThatMustNotResolve(allowPrivate: true)->authorize('http://[64:ff9b:1::93.184.216.34]/'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('DnsHostResolver uses the DNS seam and never needs the network', function (): void {
@@ -106,7 +106,7 @@ it('DnsHostResolver uses the DNS seam and never needs the network', function ():
         getHostByNameL: fn (string $host): never => throw new RuntimeException('fallback must not run'),
     );
 
-    expect($resolver)->toBeInstanceOf(HostResolver::class)
+    expect($resolver)->toBeInstanceOf(HostResolverContract::class)
         ->and($resolver->resolve('example.test'))->toBe([
             '93.184.216.34',
             '2606:2800:220:1:248:1893:25c8:1946',
@@ -134,7 +134,7 @@ it('refuses max uint32 curl-IPv4 spellings as non-dotted (kills GreaterToGreater
     // "spelling must equal dotted decimal" check. If the 0xFFFFFFFF bound
     // becomes >=, they become DNS names and the resolving guard would pin.
     expect(fn () => ssrfGuardResolving()->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'hex max uint32' => 'https://0xffffffff/token',
     'octal max uint32 (11 significant digits)' => 'https://017777777777/token',
@@ -145,7 +145,7 @@ it('refuses a last part exactly at the remaining-bytes ceiling as a name path', 
     expect(ssrfGuardResolving()->authorize('https://1.16777216/token')->pinnedAddress)
         ->toBe('93.184.216.34')
         ->and(fn () => ssrfGuardResolving()->authorize('https://1.16777215/token'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('strips a trailing DNS dot before resolve (FakeHostResolver key)', function (): void {
@@ -159,7 +159,7 @@ it('strips a trailing DNS dot before resolve (FakeHostResolver key)', function (
 
 it('refuses a lone bracket as a broken IPv6 literal, not a DNS name', function (string $url): void {
     expect(fn () => ssrfGuardThatMustNotResolve()->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'closing only' => 'http://foo]/',
     'opening only' => 'http://[foo/',

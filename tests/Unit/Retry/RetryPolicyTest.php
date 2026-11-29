@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
-use Qiick\Outbound\Retry\Randomizer;
+use Qiick\Outbound\Retry\JitterSourceContract;
 use Qiick\Outbound\Retry\RetryDecision;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Retry\RetrySchedule;
@@ -119,7 +119,7 @@ it('refuses an empty schedule', function (): void {
 })->throws(InvalidArgumentException::class, 'A retry schedule needs at least one delay.');
 
 it('defaults to 30 s jitter, honours Retry-After and caps it at 24 h', function (): void {
-    $recordingRandom = new class implements Randomizer
+    $recordingRandom = new class implements JitterSourceContract
     {
         /** @var list<array{int, int}> */
         public array $ranges = [];

@@ -20,7 +20,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUuids;
  * - A new instance starts with the table's column defaults, so it reads like
  *   a stored row before it is saved or refreshed.
  * - Every date is stored and read as UTC, whatever `app.timezone` says
- *   (standards review, "Package schema"). The columns carry no time zone, so
+ *   (the package owns the schema). The columns carry no time zone, so
  *   a local wall clock would move a grace period or a retry by an hour at
  *   each daylight-saving change.
  *

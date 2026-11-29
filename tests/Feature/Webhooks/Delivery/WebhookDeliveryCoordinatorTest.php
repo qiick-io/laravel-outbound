@@ -12,14 +12,14 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
 use Qiick\Outbound\Erasure\OutboundEraser;
@@ -41,7 +41,7 @@ use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
-use Qiick\Outbound\Webhooks\WebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 /*
  * Standards review M9 (the coordinator over the package tables), R4/R9 (retry
@@ -133,10 +133,10 @@ it('creates one pending delivery per active endpoint subscribed to the type or t
         ->and($delivery?->payload_version)->toBe('1')
         ->and($delivery?->payload)->toBe($message->toPayloadJson())
         ->and($delivery?->payload_hash)->toBe(hash('sha256', $message->toPayloadJson()))
-        ->and($delivery?->status)->toBe(DeliveryStatus::Pending)
+        ->and($delivery?->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivery?->max_attempts)->toBe(10)
         ->and($delivery?->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
-        ->and($delivery?->fresh()?->status)->toBe(DeliveryStatus::Pending);
+        ->and($delivery?->fresh()?->status)->toBe(WebhookDeliveryStatusEnum::Pending);
 });
 
 it('snapshots max attempts from the endpoint, its preset, or the configured preset', function (): void {
@@ -250,7 +250,7 @@ it('records a delivered attempt and resets the endpoint failure streak', functio
     $attempt = WebhookDeliveryAttempt::query()->sole();
     $endpoint->refresh();
 
-    expect($delivery->status)->toBe(DeliveryStatus::Delivered)
+    expect($delivery->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and($delivery->attempts_count)->toBe(1)
         ->and($delivery->delivered_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
         ->and($delivery->last_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
@@ -312,7 +312,7 @@ it('schedules a failed attempt on the Standard Webhooks delays and counts the fa
     $attempts = WebhookDeliveryAttempt::query()->orderBy('attempt')->get();
     $endpoint->refresh();
 
-    expect($afterFirst->status)->toBe(DeliveryStatus::Pending)
+    expect($afterFirst->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($afterFirst->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:05')
         ->and($afterFirst->last_http_status)->toBe(500)
         ->and($afterFirst->last_error)->toBe('HTTP 500')
@@ -362,7 +362,7 @@ it('stops automatic retries when Retry-After exceeds the cap, and on 410 Gone', 
     coordinator()->work(50);
     $delivery = onlyDelivery();
 
-    expect($delivery->status)->toBe(DeliveryStatus::Exhausted)
+    expect($delivery->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         ->and($delivery->exhausted_reason)->toBe($reason)
         ->and($delivery->next_attempt_at)->toBeNull()
         ->and($delivery->claimed_until)->toBeNull()
@@ -381,7 +381,7 @@ it('stops after the last attempt', function (): void {
 
     coordinator()->work(50);
 
-    expect(onlyDelivery()->status)->toBe(DeliveryStatus::Exhausted)
+    expect(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         ->and(onlyDelivery()->exhausted_reason)->toBe(WebhookExhaustedReasonEnum::MaxAttempts)
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(2);
 });
@@ -394,7 +394,7 @@ it('never follows a redirect: a 3xx is a failure', function (): void {
     coordinator()->work(50);
 
     expect($this->transfer->requests)->toHaveCount(1)
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Pending)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and(WebhookDeliveryAttempt::query()->sole()->http_status)->toBe(302);
 });
 
@@ -427,7 +427,7 @@ it('refuses an attempt the guard or the signer stops, sends nothing, and retries
         ->and($attempt->error_code)->toBe($errorCode)
         ->and($attempt->error_message)->toBe($errorMessage)
         ->and($attempt->secret_public_ids)->toBe($hasSecret ? [$endpoint->secrets()->sole()->public_id] : null)
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Pending)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:05')
         // A refusal on the package's side is not the receiver's failure.
         ->and($endpoint->refresh()->consecutive_failures)->toBe(0)
@@ -477,6 +477,7 @@ it('applies the endpoint https override to the guard', function (): void {
 it('keeps each endpoint within its concurrency, counting deliveries other workers hold', function (): void {
     $single = deliveryEndpoint(['max_concurrency' => 1]);
     $default = deliveryEndpoint(['url' => 'https://other.example.com/receive']);
+
     foreach (['msg_1', 'msg_2', 'msg_3'] as $messageId) {
         coordinator()->dispatch(invoicePaidMessage($messageId));
     }
@@ -501,7 +502,7 @@ it('takes a delivery back once a crashed worker\'s lease expires', function (): 
     CarbonImmutable::setTestNow('2026-11-23 10:01:30');
 
     expect(coordinator()->work(50))->toBe(1)
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Delivered);
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 it('holds a lease of the chain deadline plus a minute while it sends', function (): void {
@@ -537,8 +538,8 @@ it('claims at most the given number of due deliveries, oldest first', function (
     WebhookDelivery::query()->where('event_id', 'msg_late')->update(['next_attempt_at' => '2026-11-23 09:58:00']);
 
     expect(coordinator()->work(limit: 1))->toBe(1)
-        ->and(WebhookDelivery::query()->where('event_id', 'msg_late')->sole()->status)->toBe(DeliveryStatus::Delivered)
-        ->and(WebhookDelivery::query()->where('event_id', 'msg_now')->sole()->status)->toBe(DeliveryStatus::Pending);
+        ->and(WebhookDelivery::query()->where('event_id', 'msg_late')->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and(WebhookDelivery::query()->where('event_id', 'msg_now')->sole()->status)->toBe(WebhookDeliveryStatusEnum::Pending);
 });
 
 it('skips deliveries of endpoints that are disabled or deleted, and settled deliveries', function (): void {
@@ -601,7 +602,7 @@ it('measures the attempt duration in whole milliseconds on a monotonic clock', f
     $readings = [5_000_000_000, 5_087_999_999, 6_000_000_000, 6_088_000_000];
     $coordinator = new WebhookDeliveryCoordinator(
         app(DatabaseDeliveryStore::class),
-        app(WebhookSecretResolver::class),
+        app(WebhookSecretResolverContract::class),
         app(StandardWebhookSigner::class),
         app(PinnedHttpClient::class),
         app(RetryPolicy::class),
@@ -643,7 +644,7 @@ it('drops its result when another worker recorded this attempt after the lease r
 
     expect(coordinator()->work(50))->toBe(1)
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(0)
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Pending)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and(onlyDelivery()->claimed_until)->not->toBeNull()
         ->and(WebhookEndpoint::query()->sole()->last_success_at)->toBeNull();
 });
@@ -678,6 +679,7 @@ it('refuses a work limit below one', function (): void {
 
 it('claims nothing for an endpoint already over its concurrency', function (): void {
     $endpoint = deliveryEndpoint(['max_concurrency' => 1]);
+
     foreach (['msg_1', 'msg_2', 'msg_3'] as $messageId) {
         coordinator()->dispatch(invoicePaidMessage($messageId));
     }
@@ -719,7 +721,7 @@ it('keeps a delivery cancelled while it was being sent cancelled, with no attemp
         $this->clock,
         function ($request, array $options) {
             // The eraser cancels the person's pending delivery after the claim.
-            WebhookDelivery::query()->update(['status' => DeliveryStatus::Cancelled->value, 'payload' => null]);
+            WebhookDelivery::query()->update(['status' => WebhookDeliveryStatusEnum::Cancelled->value, 'payload' => null]);
 
             return ($this->transfer)($request, $options);
         },
@@ -728,7 +730,7 @@ it('keeps a delivery cancelled while it was being sent cancelled, with no attemp
 
     coordinator()->work(50);
 
-    expect(onlyDelivery()->status)->toBe(DeliveryStatus::Cancelled)
+    expect(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
         ->and(onlyDelivery()->delivered_at)->toBeNull()
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
     Event::assertNotDispatched(WebhookDeliveredEvent::class);
@@ -739,25 +741,25 @@ it('never sends a claimed delivery that is cancelled before its transport starts
     coordinator()->dispatch(invoicePaidMessage());
     // The eraser commits its cancel between this worker's claim and its send.
     Event::listen(WebhookSignedEvent::class, function (): void {
-        WebhookDelivery::query()->update(['status' => DeliveryStatus::Cancelled->value, 'payload' => null]);
+        WebhookDelivery::query()->update(['status' => WebhookDeliveryStatusEnum::Cancelled->value, 'payload' => null]);
     });
 
     coordinator()->work(50);
 
     expect($this->transfer->requests)->toBe([])
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Cancelled)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
 });
 
 it('never sends a delivery cancelled while its host was being resolved', function (): void {
     deliveryEndpoint();
     coordinator()->dispatch(invoicePaidMessage());
-    $resolver = new class implements HostResolver
+    $resolver = new class implements HostResolverContract
     {
         public function resolve(string $host): array
         {
             // The eraser commits its cancel while DNS answers.
-            WebhookDelivery::query()->update(['status' => DeliveryStatus::Cancelled->value, 'payload' => null]);
+            WebhookDelivery::query()->update(['status' => WebhookDeliveryStatusEnum::Cancelled->value, 'payload' => null]);
 
             return ['93.184.216.34'];
         }
@@ -774,7 +776,7 @@ it('never sends a delivery cancelled while its host was being resolved', functio
     coordinator()->work(50);
 
     expect($this->transfer->requests)->toBe([])
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Cancelled)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
 });
 
@@ -836,7 +838,7 @@ it('does not attribute an attempt to an asker erased while it was being sent', f
     expect(WebhookDeliveryAttempt::query()->sole())
         ->triggered_by->toBeNull()
         ->trigger->toBe(WebhookAttemptTriggerEnum::Manual)
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Delivered);
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 it('never writes back an asker the eraser unlinked, even when a new redelivery is asked while it is sent', function (): void {
@@ -895,7 +897,7 @@ it('sends to a plain-http URL when neither the endpoint nor the config asks for 
     coordinator()->work(50);
 
     expect((string) $this->transfer->requests[0]->getUri())->toBe('http://hooks.example.com/plain')
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Delivered);
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 /*
@@ -936,7 +938,7 @@ it('keeps a 2xx delivered when the full attempt row cannot be stored', function 
     });
 
     expect(coordinator()->work(50))->toBe(1)
-        ->and(onlyDelivery()->status)->toBe(DeliveryStatus::Delivered)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and(onlyDelivery()->attempts_count)->toBe(1)
         ->and(WebhookDeliveryAttempt::query()->sole()->status)->toBe(WebhookAttemptStatusEnum::Delivered)
         ->and(WebhookDeliveryAttempt::query()->sole()->http_status)->toBe(204)
@@ -958,12 +960,13 @@ it('records an unexpected error as a refused attempt and carries on with the bat
         ->and($brokenAttempt->error_message)->toBe('The attempt could not be prepared.')
         ->and($brokenDelivery->attempts_count)->toBe(1)
         ->and($brokenDelivery->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:05')
-        ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(DeliveryStatus::Delivered);
+        ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 it('never sends a delivery twice when a second worker starts while the first is still sending', function (): void {
     $endpointNames = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     $resolverAnswers = [];
+
     foreach ($endpointNames as $endpointName) {
         $resolverAnswers["{$endpointName}.example.com"] = ['93.184.216.34'];
     }
@@ -988,6 +991,7 @@ it('never sends a delivery twice when a second worker starts while the first is 
         },
     ));
     $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+
     foreach ($endpointNames as $endpointName) {
         deliveryEndpoint(['url' => "https://{$endpointName}.example.com/receive"]);
     }
@@ -1003,6 +1007,7 @@ it('never sends a delivery twice when a second worker starts while the first is 
 it('gives every endpoint its turn when another has a large backlog', function (): void {
     $busy = deliveryEndpoint();
     $quiet = deliveryEndpoint(['url' => 'https://other.example.com/receive'], ['invoice.voided']);
+
     foreach (range(1, 60) as $messageNumber) {
         coordinator()->dispatch(invoicePaidMessage("msg_{$messageNumber}"));
     }
@@ -1010,7 +1015,7 @@ it('gives every endpoint its turn when another has a large backlog', function ()
     coordinator()->dispatch(new WebhookMessage('msg_quiet', 'invoice.voided', new DateTimeImmutable('2026-11-23 09:59:00'), []));
 
     expect(coordinator()->work(50))->toBe(3)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $quiet->id)->sole()->status)->toBe(DeliveryStatus::Delivered)
+        ->and(WebhookDelivery::query()->where('endpoint_id', $quiet->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and(WebhookDelivery::query()->where('endpoint_id', $busy->id)->where('status', 'delivered')->count())->toBe(2);
 });
 
@@ -1033,7 +1038,7 @@ it('does not send to an endpoint disabled after the batch was selected', functio
 
     expect(coordinator()->work(50))->toBe(1)
         ->and($this->transfer->requests)->toHaveCount(1)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $first->id)->sole()->status)->toBe(DeliveryStatus::Delivered);
+        ->and(WebhookDelivery::query()->where('endpoint_id', $first->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 it('reaches private hosts only for an endpoint set to, under a global setting that allows them', function (bool $isAllowedGlobally, ?bool $endpointSetting, ?string $errorCode): void {
@@ -1132,7 +1137,7 @@ it('reports a delivery whose attempt cannot be stored at all, and carries on wit
     expect(coordinator()->work(50))->toBe(2)
         ->and($spy->reported)->toHaveCount(1)
         ->and($spy->reported[0]->getMessage())->toBe('The database is gone.')
-        ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(DeliveryStatus::Delivered);
+        ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 it('reports nothing for a delivery deleted while it was being sent', function (): void {
@@ -1413,7 +1418,7 @@ function coordinatorOnAClockThatTicksPerRead(?array $readings = null): WebhookDe
 
     return new WebhookDeliveryCoordinator(
         app(DatabaseDeliveryStore::class),
-        app(WebhookSecretResolver::class),
+        app(WebhookSecretResolverContract::class),
         app(StandardWebhookSigner::class),
         app(PinnedHttpClient::class),
         app(RetryPolicy::class),
@@ -1435,6 +1440,7 @@ function coordinatorOnAClockThatTicksPerRead(?array $readings = null): WebhookDe
 
 it('starts an attempt a nanosecond before the budget ends, and none at its end', function (): void {
     deliveryEndpoint(['max_concurrency' => 10]);
+
     foreach (range(1, 3) as $number) {
         coordinator()->dispatch(invoicePaidMessage("msg_{$number}"));
     }
@@ -1445,6 +1451,7 @@ it('starts an attempt a nanosecond before the budget ends, and none at its end',
 
 it('starts no new attempt once the time budget is spent', function (?int $maxSeconds, int $expectedAttempts): void {
     deliveryEndpoint(['max_concurrency' => 10]);
+
     foreach (range(1, 5) as $number) {
         coordinator()->dispatch(invoicePaidMessage("msg_{$number}"));
     }

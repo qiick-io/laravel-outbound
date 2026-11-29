@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 use Qiick\Outbound\Delivery\DeliveryAttempt;
-use Qiick\Outbound\Delivery\DeliveryStatus;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 
 it('stores a delivered attempt with http status and no next attempt', function (): void {
     $at = new DateTimeImmutable('@1700000000');
@@ -11,7 +11,7 @@ it('stores a delivered attempt with http status and no next attempt', function (
         eventId: 'evt_1',
         eventType: 'order.created',
         attempt: 1,
-        status: DeliveryStatus::Delivered,
+        status: WebhookDeliveryStatusEnum::Delivered,
         httpStatus: 200,
         errorMessage: null,
         at: $at,
@@ -21,7 +21,7 @@ it('stores a delivered attempt with http status and no next attempt', function (
     expect($attempt->eventId)->toBe('evt_1')
         ->and($attempt->eventType)->toBe('order.created')
         ->and($attempt->attempt)->toBe(1)
-        ->and($attempt->status)->toBe(DeliveryStatus::Delivered)
+        ->and($attempt->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and($attempt->httpStatus)->toBe(200)
         ->and($attempt->errorMessage)->toBeNull()
         ->and($attempt->at)->toBe($at)
@@ -35,14 +35,14 @@ it('stores a failed attempt with nextAttemptAt', function (): void {
         'evt_2',
         'invoice.paid',
         2,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         503,
         'upstream unavailable',
         $at,
         $next,
     );
 
-    expect($attempt->status)->toBe(DeliveryStatus::Failed)
+    expect($attempt->status)->toBe(WebhookDeliveryStatusEnum::Failed)
         ->and($attempt->nextAttemptAt)->toBe($next)
         ->and($attempt->errorMessage)->toBe('upstream unavailable');
 });
@@ -52,14 +52,14 @@ it('stores a refused attempt without http status', function (): void {
         'evt_3',
         'ping',
         1,
-        DeliveryStatus::Refused,
+        WebhookDeliveryStatusEnum::Refused,
         null,
         'ssrf blocked',
         new DateTimeImmutable('@1'),
         null,
     );
 
-    expect($attempt->status)->toBe(DeliveryStatus::Refused)
+    expect($attempt->status)->toBe(WebhookDeliveryStatusEnum::Refused)
         ->and($attempt->httpStatus)->toBeNull();
 });
 
@@ -68,7 +68,7 @@ it('refuses empty event id and event type', function (string $eventId, string $e
         $eventId,
         $eventType,
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         null,
         null,
         new DateTimeImmutable('@1'),
@@ -84,7 +84,7 @@ it('refuses non-positive attempt numbers', function (int $attempt): void {
         'evt',
         'type',
         $attempt,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         null,
         null,
         new DateTimeImmutable('@1'),
@@ -93,9 +93,9 @@ it('refuses non-positive attempt numbers', function (int $attempt): void {
 })->with([0, -1]);
 
 it('exposes backed enum values for storage', function (): void {
-    expect(DeliveryStatus::Delivered->value)->toBe('delivered')
-        ->and(DeliveryStatus::Failed->value)->toBe('failed')
-        ->and(DeliveryStatus::Refused->value)->toBe('refused');
+    expect(WebhookDeliveryStatusEnum::Delivered->value)->toBe('delivered')
+        ->and(WebhookDeliveryStatusEnum::Failed->value)->toBe('failed')
+        ->and(WebhookDeliveryStatusEnum::Refused->value)->toBe('refused');
 });
 
 it('refuses http statuses outside 100–599', function (int $status): void {
@@ -103,7 +103,7 @@ it('refuses http statuses outside 100–599', function (int $status): void {
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         $status,
         null,
         new DateTimeImmutable('@1'),
@@ -119,7 +119,7 @@ it('refuses nextAttemptAt before at', function (): void {
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         503,
         'upstream',
         $at,
@@ -133,7 +133,7 @@ it('strips C0 controls and caps errorMessage length on a byte boundary', functio
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         500,
         "boom\n\tok\x00".$long,
         new DateTimeImmutable('@1'),
@@ -155,7 +155,7 @@ it('caps with mb_strcut so a multi-byte character is never split', function (): 
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         500,
         $prefix.$euro.$euro,
         new DateTimeImmutable('@1'),
@@ -174,7 +174,7 @@ it('strips U+2028 and U+2029 line/paragraph separators', function (): void {
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         500,
         "a\u{2028}b\u{2029}c",
         new DateTimeImmutable('@1'),
@@ -189,7 +189,7 @@ it('strips C1 controls U+0080–U+009F', function (): void {
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         500,
         "x\u{0085}y\u{009F}z",
         new DateTimeImmutable('@1'),
@@ -204,7 +204,7 @@ it('strips bidi control characters', function (): void {
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         500,
         "a\u{202E}b\u{2066}c\u{2069}d",
         new DateTimeImmutable('@1'),
@@ -220,7 +220,7 @@ it('scrubs invalid UTF-8 instead of returning an empty string', function (): voi
         'evt',
         'type',
         1,
-        DeliveryStatus::Failed,
+        WebhookDeliveryStatusEnum::Failed,
         500,
         $invalid,
         new DateTimeImmutable('@1'),
@@ -236,7 +236,7 @@ it('scrubs invalid UTF-8 instead of returning an empty string', function (): voi
 
 it('accepts the boundary http statuses 100 and 599, and a next attempt at the same moment', function (int $status): void {
     $at = new DateTimeImmutable('@100');
-    $attempt = new DeliveryAttempt('evt', 'type', 1, DeliveryStatus::Failed, $status, null, $at, $at);
+    $attempt = new DeliveryAttempt('evt', 'type', 1, WebhookDeliveryStatusEnum::Failed, $status, null, $at, $at);
 
     expect($attempt->httpStatus)->toBe($status)
         ->and($attempt->nextAttemptAt)->toBe($at);
@@ -246,6 +246,6 @@ it('keeps an error message of exactly the column width whole, and caps one byte 
     $width = DeliveryAttempt::maxErrorMessageBytes();
 
     expect($width)->toBe(500)
-        ->and(DeliveryAttempt::sanitiseErrorMessage(str_repeat('a', 500)))->toBe(str_repeat('a', 500))
-        ->and(DeliveryAttempt::sanitiseErrorMessage(str_repeat('a', 501)))->toBe(str_repeat('a', 500));
+        ->and(DeliveryAttempt::sanitizeErrorMessage(str_repeat('a', 500)))->toBe(str_repeat('a', 500))
+        ->and(DeliveryAttempt::sanitizeErrorMessage(str_repeat('a', 501)))->toBe(str_repeat('a', 500));
 });

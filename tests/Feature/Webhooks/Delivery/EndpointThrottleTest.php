@@ -146,6 +146,7 @@ it('throttles an endpoint on 429, 502, 503 and 504, never on another failure, an
 it('leaves an endpoint whose window is full out of the batch, so the others still go out', function (): void {
     $limited = throttledEndpoint(['max_concurrency' => 50, 'rate_limit_per_minute' => 1, 'rate_window_started_at' => '2026-11-23 10:00:00', 'rate_window_attempts' => 1]);
     $other = throttledEndpoint(['url' => 'https://hooks.example.com/other']);
+
     foreach (range(1, 20) as $number) {
         app(WebhookDeliveryCoordinator::class)->dispatch(new WebhookMessage("msg_{$number}", 'invoice.paid', new DateTimeImmutable('2026-11-23 09:59:00'), ['n' => $number]));
     }

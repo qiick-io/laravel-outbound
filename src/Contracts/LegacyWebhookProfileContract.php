@@ -10,8 +10,8 @@ use Qiick\Outbound\Webhooks\WebhookSecret;
 
 /**
  * A product's older webhook format, kept for an endpoint whose
- * `legacy_profile` names it while its consumers migrate (standards review
- * S8): externa 1.6 sends its `X-Externa-*` headers and a superset body next
+ * `legacy_profile` names it while its consumers migrate: externa 1.6 sends
+ * its `X-Externa-*` headers and a superset body next
  * to Standard Webhooks. Registered by name in
  * `outbound.webhooks.legacy_profiles`.
  *

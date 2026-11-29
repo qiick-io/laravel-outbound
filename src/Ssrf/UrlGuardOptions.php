@@ -22,6 +22,6 @@ final readonly class UrlGuardOptions
         public ?bool $allowPrivateHosts = null,
         public bool $enforceHostAllowlist = false,
         public array $hostAllowlist = [],
-        public ?PortPolicy $portPolicy = null,
+        public ?PortPolicyContract $portPolicy = null,
     ) {}
 }
