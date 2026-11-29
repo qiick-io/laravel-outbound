@@ -166,17 +166,18 @@ jobs:
 
   # A test-only PR still runs Pest and the server databases. With no
   # changed source file, its mutation gate succeeds without generating mutants.
-  # Split over three jobs: one serial run outgrew 45 minutes. The required
+  # Split over four jobs: one serial run outgrew 45 minutes, and three shards
+  # outgrew it again on 2026-11-28. The required
   # check is the `mutate` job below, which passes only if every shard did.
   mutate-shard:
-    name: Mutation shard ${{ matrix.shard }}/3
+    name: Mutation shard ${{ matrix.shard }}/4
     needs: package-matrix
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       MUTATE_SCOPE: ${{ needs.package-matrix.outputs.mutate-scope }}
       MUTATE_CLASSES: ${{ needs.package-matrix.outputs.mutate-classes }}
@@ -208,7 +209,7 @@ jobs:
       - name: Pest mutate per class
         if: env.MUTATE_SCOPE == 'all' || env.MUTATE_CLASSES != '[]'
         env:
-          MUTATE_SHARD: ${{ matrix.shard }}/3
+          MUTATE_SHARD: ${{ matrix.shard }}/4
         run: bash scripts/mutate-per-class.sh
 
   mutate:
