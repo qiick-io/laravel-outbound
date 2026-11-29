@@ -36,6 +36,23 @@ if [[ "$scope" == all && -z "$paths" ]]; then
   exit 1
 fi
 
+# Round-robin over plain alphabetical order put the slowest files on one
+# shard, which then outgrew its 45 minutes (nightly #113). Deal the files that
+# take minutes first, slowest first, so each lands on a different shard; the
+# rest follow alphabetically. Timings are from the nightly run of 2026-11-28.
+heavy_paths='src/Laravel/OutboundServiceProvider.php
+src/Delivery/WebhookDeliveryCoordinator.php
+src/Ssrf/RemoteUrlGuard.php
+src/Delivery/DatabaseDeliveryStore.php
+src/Http/PinnedHttpClient.php
+src/Models/WebhookDelivery.php
+src/Models/WebhookEndpointSecret.php
+src/Models/WebhookEndpoint.php'
+paths="$(
+  printf '%s\n' "$heavy_paths" | grep -Fxf <(printf '%s\n' "$paths") || true
+  printf '%s\n' "$paths" | grep -Fvxf <(printf '%s\n' "$heavy_paths") || true
+)"
+
 status=0
 position=0
 files_run=0
