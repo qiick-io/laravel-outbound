@@ -33,6 +33,12 @@ from `develop`.
   mime components, `league/commonmark`), have published advisories and no
   longer install alongside the package. Run
   `composer update laravel/framework --with-all-dependencies`.
+- **The beta command names are gone.** `outbound:webhooks:work` and
+  `outbound:webhooks:prune` no longer exist: schedule
+  `outbound:work-deliveries` and, only with `OUTBOUND_WEBHOOK_SCHEDULE=false`,
+  `outbound:prune-deliveries`. Run `outbound:check` before the deploy: it
+  names any schedule entry that still uses an old name, and the replacement.
+  Keep any product-specific post-prune hook on the new command.
 
 ## From unreleased commits
 

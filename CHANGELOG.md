@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- The hidden beta command aliases `outbound:webhooks:work` and
+  `outbound:webhooks:prune` and their deprecation warnings. Use
+  `outbound:work-deliveries` and `outbound:prune-deliveries`;
+  `outbound:check` still names a schedule entry that uses an old name.
+
 ### Security
 
 - **Framework floors raised to `^12.71.0 || ^13.40.0`** for every

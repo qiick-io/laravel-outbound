@@ -10,6 +10,7 @@ use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -127,6 +128,13 @@ it('fails deploy checks on a scheduled deprecated outbound command', function (s
     'work' => ['outbound:webhooks:work', 'outbound:work-deliveries'],
     'prune' => ['outbound:webhooks:prune', 'outbound:prune-deliveries'],
 ]);
+
+it('no longer registers the beta command names', function (): void {
+    expect(Artisan::all())
+        ->toHaveKeys(['outbound:work-deliveries', 'outbound:prune-deliveries'])
+        ->not->toHaveKey('outbound:webhooks:work')
+        ->not->toHaveKey('outbound:webhooks:prune');
+});
 
 it('fails on a product prune schedule while the package owns the schedule', function (string $command): void {
     app(Schedule::class)->command($command);
