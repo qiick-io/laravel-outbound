@@ -60,9 +60,11 @@ final class CheckOutboundCommand extends Command
     /** @return list<string> */
     private function scheduleProblems(Schedule $schedule): array
     {
+        // The beta names are gone since 1.0.0-rc.1, so a schedule still using
+        // one fails on every run: name the replacement at deploy time.
         $replacements = [
-            WorkWebhookDeliveriesCommand::LEGACY_NAME => 'outbound:work-deliveries',
-            PruneWebhookPayloadsCommand::LEGACY_NAME => 'outbound:prune-deliveries',
+            'outbound:webhooks:work' => 'outbound:work-deliveries',
+            'outbound:webhooks:prune' => 'outbound:prune-deliveries',
         ];
         $doesPackageSchedulePrune = config('outbound.webhooks.schedule') === true;
         $problems = [];
@@ -76,7 +78,7 @@ final class CheckOutboundCommand extends Command
 
             $command = $matches[1];
 
-            if ($doesPackageSchedulePrune && in_array($command, [PruneWebhookPayloadsCommand::LEGACY_NAME, 'outbound:prune-deliveries'], true)) {
+            if ($doesPackageSchedulePrune && in_array($command, ['outbound:webhooks:prune', 'outbound:prune-deliveries'], true)) {
                 $problems[] = "schedule: remove {$command}; the package schedules outbound:prune-deliveries.";
             } elseif (isset($replacements[$command])) {
                 $problems[] = "schedule: replace {$command} with {$replacements[$command]}.";

@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   http-basics `idempotency_records.trace_id`. Reserved before 1.0; the
   package does not fill it yet. Recreate the database (pre-1.0 policy).
 
+### Removed
+
+- The hidden beta command aliases `outbound:webhooks:work` and
+  `outbound:webhooks:prune` and their deprecation warnings. Use
+  `outbound:work-deliveries` and `outbound:prune-deliveries`;
+  `outbound:check` still names a schedule entry that uses an old name.
+
 ## [0.2.0-beta.4] - 2026-11-27
 
 ### Upgrade notes
