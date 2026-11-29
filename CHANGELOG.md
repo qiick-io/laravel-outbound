@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `outbound:check` fails on a webhook schema kept from an older beta: a
+  missing `subject_public_id`, `claimed_triggered_by` or `trace_id`, a
+  non-null `payload_hash`, or a leftover `response_excerpt`, each with the
+  reset or upgrade instruction.
 - `webhook_delivery_attempts.trace_id` (`char(32)`, nullable, indexed) in the
   `create_` migration: the W3C Trace Context trace id, the same shape as
   http-basics `idempotency_records.trace_id`. Reserved before 1.0; the

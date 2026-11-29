@@ -144,9 +144,15 @@ final class CheckOutboundCommand extends Command
         ];
 
         foreach ($models as $model) {
-            if (! Schema::connection($model->getConnectionName())->hasTable($model->getTable())) {
+            $schema = Schema::connection($model->getConnectionName());
+
+            if (! $schema->hasTable($model->getTable())) {
                 $problems[] = "database: table {$model->getTable()} is missing (run the migrations).";
+
+                continue;
             }
+
+            array_push($problems, ...$this->schemaDriftProblems($model->getTable(), $schema->getColumns($model->getTable())));
         }
 
         $usersTable = $this->laravel->make('config')->get('outbound.webhooks.users_table');
@@ -154,6 +160,44 @@ final class CheckOutboundCommand extends Command
         // Null or empty: the migrations create no users foreign keys.
         if (is_string($usersTable) && $usersTable !== '' && ! Schema::connection($endpoint->getConnectionName())->hasTable($usersTable)) {
             $problems[] = "outbound.webhooks.users_table: table {$usersTable} is missing.";
+        }
+
+        return $problems;
+    }
+
+    /**
+     * Pre-1.0 the `create_` migrations change in place, so a product that
+     * kept an older beta schema has every table yet misses columns the code
+     * writes: the first delivery would fail at runtime, not at deploy.
+     *
+     * @param  list<array{name: string, nullable: bool}>  $columns
+     * @return list<string>
+     */
+    private function schemaDriftProblems(string $table, array $columns): array
+    {
+        $isNullableByColumn = array_column($columns, 'nullable', 'name');
+        $fix = 'recreate the database (migrate:fresh) or apply the column changes in UPGRADING.md.';
+        $problems = [];
+
+        // Columns added to the `create_` migrations in 0.2.0-beta.4 and later.
+        $requiredColumns = match ($table) {
+            'webhook_deliveries' => ['subject_public_id', 'claimed_triggered_by'],
+            'webhook_delivery_attempts' => ['trace_id'],
+            default => [],
+        };
+
+        foreach ($requiredColumns as $column) {
+            if (! array_key_exists($column, $isNullableByColumn)) {
+                $problems[] = "database: column {$table}.{$column} is missing; {$fix}";
+            }
+        }
+
+        if ($table === 'webhook_deliveries' && ($isNullableByColumn['payload_hash'] ?? true) === false) {
+            $problems[] = "database: column webhook_deliveries.payload_hash must be nullable; {$fix}";
+        }
+
+        if ($table === 'webhook_delivery_attempts' && array_key_exists('response_excerpt', $isNullableByColumn)) {
+            $problems[] = "database: column webhook_delivery_attempts.response_excerpt was dropped; {$fix}";
         }
 
         return $problems;
