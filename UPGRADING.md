@@ -27,6 +27,13 @@ from `develop`.
   `StandardWebhookVerifier::verify()`. When using the claim store directly,
   keep the winning `WebhookIdClaim` for release if processing must be retried.
 
+## To 0.2.0-beta.5
+
+- This beta already ships every change listed under "To 1.0.0-rc.1" below:
+  apply that rename table (classes, the attempt column, the dedupe cache
+  prefix, the removed command and enum aliases) now, recreate the database,
+  and run `outbound:check`. Nothing else changes between this beta and RC.
+
 ## To 1.0.0-rc.1 (unreleased)
 
 - **Renamed public classes.** Import the new names; nothing else changed:

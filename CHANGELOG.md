@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0-beta.5] - 2026-11-30
+
+### Upgrade notes
+
+- This beta carries the pre-RC freeze: public class renames, schema changes
+  in the `create_` migrations and removed beta aliases. Follow the rename
+  table in `UPGRADING.md` ("To 1.0.0-rc.1") and recreate the database
+  (pre-1.0 policy). Queued payloads serialized under
+  `Qiick\Outbound\Delivery\DeliveryStatus` must drain before upgrading.
+
 ### Changed
 
 - **Public class names follow the qiick suffixes** before 1.0. Interfaces are
@@ -544,7 +554,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...HEAD
+[0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.2...v0.2.0-beta.3
 [0.2.0-beta.2]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.1...v0.2.0-beta.2
