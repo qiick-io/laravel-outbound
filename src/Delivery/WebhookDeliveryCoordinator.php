@@ -457,10 +457,17 @@ final class WebhookDeliveryCoordinator
             return null;
         }
 
+        $connection = (new WebhookDelivery)->getConnection();
         $usersTable = config('outbound.webhooks.users_table');
         $usersTable = is_string($usersTable) ? $usersTable : 'users';
-        $publicId = (new WebhookDelivery)->getConnection()
-            ->table($usersTable)
+
+        // A product may point at a users table that has no public id. Skipping
+        // the query keeps a missing column from failing the redelivery itself.
+        if (! $connection->getSchemaBuilder()->hasColumn($usersTable, 'public_id')) {
+            return null;
+        }
+
+        $publicId = $connection->table($usersTable)
             ->where('id', $triggeredBy)
             ->value('public_id');
 

@@ -218,6 +218,29 @@ it('reports no trigger rather than an internal id when the user has no public id
     Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === null);
 });
 
+it('still redelivers when the configured users table has no public id column', function (): void {
+    Schema::dropIfExists('redelivery_operators');
+    Schema::create('redelivery_operators', function (Blueprint $operatorsTable): void {
+        $operatorsTable->id();
+        $operatorsTable->string('name');
+    });
+    // The delivery's foreign key still points at the real users table; only
+    // the event's public-id lookup follows the configured table.
+    $operatorId = redeliveryUserId();
+    config()->set('outbound.webhooks.users_table', 'redelivery_operators');
+
+    try {
+        $endpoint = redeliveryEndpoint();
+        $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'exhausted']);
+
+        expect(app(WebhookDeliveryCoordinator::class)->redeliver($delivery, $operatorId))->toBeTrue();
+        Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === null);
+    } finally {
+        config()->set('outbound.webhooks.users_table', 'users');
+        Schema::dropIfExists('redelivery_operators');
+    }
+});
+
 it('redelivers every delivery of an endpoint in a time range with the given statuses', function (): void {
     $endpoint = redeliveryEndpoint();
     $other = redeliveryEndpoint(['url' => 'https://other.example.com/receive']);

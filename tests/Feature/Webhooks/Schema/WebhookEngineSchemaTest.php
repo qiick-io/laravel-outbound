@@ -48,7 +48,11 @@ it('uses a no-pad binary collation for case-exact identifiers on MySQL and Maria
         return;
     }
 
-    $isMariaDatabase = str_contains(strtolower((string) $connection->getServerVersion()), 'mariadb');
+    // Laravel strips the `-MariaDB` suffix from getServerVersion(), so the
+    // driver name is the reliable signal; the version string still helps a
+    // mysql connection pointed at a MariaDB server.
+    $isMariaDatabase = $connection->getDriverName() === 'mariadb'
+        || str_contains(strtolower((string) $connection->getServerVersion()), 'mariadb');
     $expectedCollation = $isMariaDatabase ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
     $caseExactColumns = [
         ['webhook_subscriptions', 'event_type'],
@@ -93,8 +97,10 @@ it('uses engine date-time storage instead of MySQL TIMESTAMP in every package ta
         $isMysqlFamily = in_array($driverName, ['mysql', 'mariadb'], true);
         $schemaCondition = $isMysqlFamily ? 'table_schema = database()' : 'table_schema = current_schema()';
         $placeholders = implode(', ', array_fill(0, count($packageTables), '?'));
+        // Laravel's MySQL driver upper-cases unaliased catalogue columns; an
+        // explicit alias keeps the row keys identical on every engine.
         $catalogueRows = DB::select(
-            "select table_name, column_name, data_type from information_schema.columns where {$schemaCondition} and table_name in ({$placeholders})",
+            "select table_name as table_name, column_name as column_name, data_type as data_type from information_schema.columns where {$schemaCondition} and table_name in ({$placeholders})",
             $packageTables,
         );
 

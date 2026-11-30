@@ -115,7 +115,7 @@ it('exports the person’s deliveries, decrypting only bodies about them', funct
         ->and($aboutRow['attempts_count'])->toBe(1)
         ->and($aboutRow['occurred_at'])->toBe('2026-11-30T12:00:00+00:00')
         ->and($aboutRow['payload_expires_at'])->toBe('2026-12-01T12:00:00+00:00')
-        ->and($aboutRow['metadata'])->toBe('{"source":"crm"}')
+        ->and(exportDecodedJson($aboutRow['metadata']))->toBe(['source' => 'crm'])
         ->and($aboutRow)->not->toHaveKey('id')
         ->and($aboutRow)->not->toHaveKey('endpoint_id')
         ->and($aboutRow)->not->toHaveKey('payload_hash')
@@ -303,29 +303,32 @@ it('exports the full public row shape with scalar-normalised values', function (
     ]);
 
     // The exporter must cast integer columns even when a driver hands them
-    // back as text; the suffix keeps SQLite from coercing them to integers.
+    // back as text. SQLite keeps a suffixed string as text in an integer
+    // column; strict engines coerce non-numeric text, so they get numeric
+    // strings and still exercise the same normalised export path.
+    $textSuffix = DB::connection()->getDriverName() === 'sqlite' ? 'x' : '';
     DB::table('webhook_endpoints')->where('id', $endpoint->id)->update([
-        'consecutive_failures' => '0x',
-        'timeout_seconds' => '10x',
-        'max_concurrency' => '4x',
-        'rate_limit_per_minute' => '60x',
-        'rate_window_attempts' => '3x',
-        'max_attempts' => '4x',
+        'consecutive_failures' => '0'.$textSuffix,
+        'timeout_seconds' => '10'.$textSuffix,
+        'max_concurrency' => '4'.$textSuffix,
+        'rate_limit_per_minute' => '60'.$textSuffix,
+        'rate_window_attempts' => '3'.$textSuffix,
+        'max_attempts' => '4'.$textSuffix,
     ]);
     DB::table('webhook_deliveries')->where('id', $delivery->id)->update([
-        'attempts_count' => '1x',
-        'max_attempts' => '4x',
-        'redelivery_requests' => '2x',
-        'last_http_status' => '500x',
-        'payload_bytes' => '7x',
+        'attempts_count' => '1'.$textSuffix,
+        'max_attempts' => '4'.$textSuffix,
+        'redelivery_requests' => '2'.$textSuffix,
+        'last_http_status' => '500'.$textSuffix,
+        'payload_bytes' => '7'.$textSuffix,
     ]);
     DB::table('webhook_delivery_attempts')->where('id', $attempt->id)->update([
-        'attempt' => '1x',
-        'webhook_timestamp' => '1795702800x',
-        'http_status' => '200x',
-        'retry_after_seconds' => '30x',
-        'response_bytes' => '12x',
-        'duration_ms' => '34x',
+        'attempt' => '1'.$textSuffix,
+        'webhook_timestamp' => '1795702800'.$textSuffix,
+        'http_status' => '200'.$textSuffix,
+        'retry_after_seconds' => '30'.$textSuffix,
+        'response_bytes' => '12'.$textSuffix,
+        'duration_ms' => '34'.$textSuffix,
     ]);
 
     $result = $this->exporter->export($person->userId, $person->userPublicId);
@@ -338,7 +341,9 @@ it('exports the full public row shape with scalar-normalised values', function (
         'action' => 'created',
         'at' => '2026-11-30T12:00:00+00:00',
     ]);
-    expect($result['webhook_deliveries']['rows'][0])->toBe([
+    $deliveryRow = $result['webhook_deliveries']['rows'][0];
+    $deliveryRow['metadata'] = exportDecodedJson($deliveryRow['metadata']);
+    expect($deliveryRow)->toBe([
         'public_id' => $delivery->public_id,
         'event_id' => $delivery->event_id,
         'event_type' => 'order.created',
@@ -361,19 +366,22 @@ it('exports the full public row shape with scalar-normalised values', function (
         'payload_expires_at' => '2026-12-01T12:00:00+00:00',
         'trigger' => 'event',
         'subject_public_id' => strtolower($person->userPublicId),
-        'metadata' => '{"source":"crm"}',
+        'metadata' => ['source' => 'crm'],
         'created_at' => '2026-11-30T12:00:00+00:00',
         'updated_at' => '2026-11-30T12:00:00+00:00',
     ]);
     $attemptRows = $result['webhook_delivery_attempts']['rows'];
-    expect(exportFullRows($attemptRows)[0])->toBe([
+    $attemptRow = exportFullRows($attemptRows)[0];
+    $attemptRow['metadata'] = exportDecodedJson($attemptRow['metadata']);
+    $attemptRow['secret_public_ids'] = exportDecodedJson($attemptRow['secret_public_ids']);
+    expect($attemptRow)->toBe([
         'public_id' => $attempt->public_id,
         'attempt' => 1,
         'trigger' => 'schedule',
         'status' => 'delivered',
         'webhook_timestamp' => 1_795_702_800,
         'signature_schemes' => 'v1',
-        'secret_public_ids' => '["sec_1"]',
+        'secret_public_ids' => ['sec_1'],
         'pinned_address' => '203.0.113.10',
         'http_status' => 200,
         'error_code' => 'timeout',
@@ -385,7 +393,7 @@ it('exports the full public row shape with scalar-normalised values', function (
         'trace_id' => str_repeat('a', 32),
         'attempted_at' => '2026-11-30T12:00:01+00:00',
         'next_attempt_at' => '2026-11-30T12:00:05+00:00',
-        'metadata' => '{"region":"eu"}',
+        'metadata' => ['region' => 'eu'],
         'created_at' => '2026-11-30T12:00:01+00:00',
     ]);
 });
@@ -719,6 +727,19 @@ function exportRowsOfType(array $rows, string $type): array
 function exportFullRows(array $rows): array
 {
     return array_values(array_filter($rows, fn (array $row): bool => ! array_key_exists('type', $row)));
+}
+
+/**
+ * JSON columns come back as text with engine-specific spacing. Assertions
+ * compare the value they carry, not the database's formatting of it.
+ */
+function exportDecodedJson(mixed $value): mixed
+{
+    if (! is_string($value)) {
+        return $value;
+    }
+
+    return json_decode($value, true, 512, JSON_THROW_ON_ERROR);
 }
 
 /**

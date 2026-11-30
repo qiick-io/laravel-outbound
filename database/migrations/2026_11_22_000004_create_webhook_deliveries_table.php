@@ -48,7 +48,11 @@ return new class extends Migration
         $caseExactCollation = null;
 
         if (in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)) {
-            $isMariaDatabase = str_contains(strtolower((string) $connection->getServerVersion()), 'mariadb');
+            // Laravel strips the `-MariaDB` suffix from getServerVersion(), so
+            // the driver name is the reliable signal; the version string still
+            // helps a mysql connection pointed at a MariaDB server.
+            $isMariaDatabase = $connection->getDriverName() === 'mariadb'
+                || str_contains(strtolower((string) $connection->getServerVersion()), 'mariadb');
             $caseExactCollation = $isMariaDatabase ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
         }
 
