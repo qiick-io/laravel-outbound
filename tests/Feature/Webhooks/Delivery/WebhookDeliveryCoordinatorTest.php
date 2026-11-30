@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
@@ -615,6 +616,7 @@ it('measures the attempt duration in whole milliseconds on a monotonic clock', f
         exceptionHandler: app(ExceptionHandler::class),
         disablePolicy: app(EndpointDisablePolicy::class),
         events: app(Dispatcher::class),
+        userPublicIdResolver: app(UserPublicIdResolverContract::class),
         nanosecondClock: function () use (&$readings): int {
             return (int) array_shift($readings);
         },
@@ -1433,6 +1435,7 @@ function coordinatorOnAClockThatTicksPerRead(?array $readings = null): WebhookDe
         exceptionHandler: app(ExceptionHandler::class),
         disablePolicy: app(EndpointDisablePolicy::class),
         events: app(Dispatcher::class),
+        userPublicIdResolver: app(UserPublicIdResolverContract::class),
         // One second per read: the run's start, each budget check, and an attempt's start and end.
         nanosecondClock: function () use (&$seconds, &$readings): int {
             return $readings === null ? $seconds++ * 1_000_000_000 : (int) array_shift($readings);

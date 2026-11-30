@@ -19,8 +19,10 @@ use Qiick\Outbound\Console\Commands\WorkWebhookDeliveriesCommand;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
+use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
@@ -204,6 +206,8 @@ final class OutboundServiceProvider extends ServiceProvider
             );
         });
 
+        $this->app->singleton(UserPublicIdResolverContract::class, DatabaseUserPublicIdResolver::class);
+
         $this->app->singleton(WebhookDeliveryCoordinator::class, function (Application $app): WebhookDeliveryCoordinator {
             $config = $app->make(ConfigRepository::class);
 
@@ -222,6 +226,7 @@ final class OutboundServiceProvider extends ServiceProvider
                 exceptionHandler: $app->make(ExceptionHandler::class),
                 disablePolicy: $app->make(EndpointDisablePolicy::class),
                 events: $app->make(EventDispatcher::class),
+                userPublicIdResolver: $app->make(UserPublicIdResolverContract::class),
                 legacyProfiles: $this->legacyProfiles($app, $config),
             );
         });

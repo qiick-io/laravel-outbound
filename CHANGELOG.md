@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `UserPublicIdResolverContract`: a product-supplied seam for the public id in
+  `WebhookRedeliveryRequestedEvent::$triggeredBy`. The package's database
+  default checks once per process whether the configured users table has a
+  `public_id` column; a product with another user store binds its own resolver.
 - `outbound:check` fails on a webhook schema kept from an older beta: a
   missing `subject_public_id`, `claimed_triggered_by` or `trace_id`, a
   non-null `payload_hash`, or a leftover `response_excerpt`, each with the

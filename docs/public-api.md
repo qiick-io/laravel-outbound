@@ -34,9 +34,10 @@ expose their tables, columns, casts, relations and scopes.
 - `HostResolverContract` (interface)
 - `LegacyWebhookProfileContract` (interface)
 - `MetadataPolicyContract` (interface)
+- `UserPublicIdResolverContract` (interface)
 - `WebhookEndpointNoticeRecipientsContract` (interface)
 
-All four are app-implemented seams: a product binds or registers its own class. `WebhookEndpointNoticeRecipientsContract` is bound to the endpoint's creator by the package only while the owner notice is on.
+All five are app-implemented seams: a product binds or registers its own class. The package binds `UserPublicIdResolverContract` to a database default that reads `outbound.webhooks.users_table`, checking for the column once per process; a product with another user store binds its own resolver. `WebhookEndpointNoticeRecipientsContract` is bound to the endpoint's creator by the package only while the owner notice is on.
 
 ### `Qiick\Outbound\Delivery`
 
@@ -215,7 +216,7 @@ All in `Qiick\Outbound\Events`, dispatched synchronously (listeners must not thr
 | `WebhookRedeliveryRequestedEvent` | `endpointPublicId`, `deliveryCount`, `trigger` (`WebhookAttemptTriggerEnum`), `triggeredBy`, `deliveryPublicId`, `from`, `until`, `statuses` (`list<WebhookDeliveryStatusEnum>`) |
 | `WebhookSignedEvent` | `webhookId`, `webhookTimestamp`, `signatureCount`, `payloadBytes` |
 
-They carry public ids, never a secret, body or internal user id. `WebhookRedeliveryRequestedEvent::$triggeredBy` is `?string`: the asking user's public id, or null. The coordinator's `redeliver()` argument remains the internal user id, which stays in the delivery and attempt columns.
+They carry public ids, never a secret, body or internal user id. `WebhookRedeliveryRequestedEvent::$triggeredBy` is `?string`: the asking user's public id, or null when the product has no public id for them. The coordinator asks `UserPublicIdResolverContract` and accepts only a UUID; the `redeliver()` argument remains the internal user id, which stays in the delivery and attempt columns.
 
 ## Tables
 
