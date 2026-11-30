@@ -12,8 +12,9 @@ from `develop`.
   the chosen Outbound tag. OIDC `1.0.0-beta.8` allows Outbound `0.1` or
   `0.2`.
 - Recreate the prerelease webhook schema on a disposable database and verify
-  the five package tables. If preserving beta deliveries, apply the column
-  and index changes in the upgrade notes below before starting a worker on the new code.
+  the five package tables. For `1.0.0-rc.1`, start with `migrate:fresh`: the
+  package edits its `create_` migrations before 1.0 and ships no alter
+  migrations, so a beta database must not be carried forward.
 - Schedule `outbound:work-deliveries`. Keep the package's daily prune, or
   turn it off with `OUTBOUND_WEBHOOK_SCHEDULE=false` and schedule
   `outbound:prune-deliveries` yourself if the product needs its own timing
@@ -42,11 +43,50 @@ from `develop`.
   is now `sanitizeErrorMessage()`. The enum's backing values, exception
   reasons, bindings, wire format and the `outbound:prune-deliveries` command
   name stay the same. Containers resolving the old interface names must be
-  updated when the package is upgraded. The one deprecated alias is
-  `Qiick\Outbound\Delivery\DeliveryStatus`, so a queued listener of
-  `WebhookRedeliveryRequestedEvent` written by an older beta still runs after
-  the deploy; it is removed in the next major release, so drain those queues
-  and import the new name.
+  updated when the package is upgraded. The deprecated
+  `Qiick\Outbound\Delivery\DeliveryStatus` alias is removed before RC: queued
+  payloads serialized under the old class name must drain before the upgrade,
+  and 1.0 ships no compatibility alias.
+- **Renamed attempt column.** `webhook_delivery_attempts.request_id` is now
+  `receiver_request_id` (`string(128)`). It holds the receiver's `X-Request-Id`,
+  sanitised to the token alphabet, then stored whole or null, never silently
+  truncated; the old name is gone.
+  Recreate the database.
+- **No generic `schema_version` column.** `webhook_endpoints.payload_version`,
+  `webhook_deliveries.payload_version` and `webhook_endpoint_secrets.scheme`
+  are the version fields. No consumer reads a generic row-format column, so
+  none is added.
+- **Every date column is `dateTime`**, including `created_at`, `updated_at`,
+  `deleted_at` and `attempted_at` (milliseconds). PHP writes UTC. `created_at`
+  and `updated_at` are explicit non-null columns with no database default;
+  `deleted_at` stays nullable for soft deletes. Recreate the database: pre-1.0
+  migrations are edited in place, and no alter migrations ship.
+- **Versioned dedupe cache prefix.** `outbound:whid:` is now
+  `outbound:whid:v1:`. Products that inspect or clear webhook-id claim keys
+  directly must use the new prefix; old beta records are outside it.
+- `WebhookRedeliveryRequestedEvent::$triggeredBy` is `?string`, the asking
+  user's public id or null, never the internal bigint. Listeners that logged
+  the integer must read the public id. The `redeliver()` and `redeliverRange()`
+  arguments stay internal user ids for the delivery and attempt columns.
+- **`OutboundExporter` is public.** Add it to the product's export orchestrator
+  next to `OutboundEraser`: it is read-only, mirrors the eraser's stores and
+  selection and returns a JSON-encodable array keyed by store with the
+  conservative `observed` basis and `rows`. A mixed store adds a scalar
+  row-level `basis` (`provided` or `observed`) that overrides it: endpoint
+  references are `observed`, person-configured headers and webhook secrets are
+  `provided`. Rows about the person as subject are full; records they only
+  created or acted on for somebody else carry `type`, `public_id`, `action` and
+  `at`. Person-configured secrets carry `value: null` and `secret: true`, never
+  values; internal signing material and receiver response headers are absent.
+  The export reads no cache and has no cleanup side effects. See
+  `docs/public-api.md`.
+- **Contract method sets are frozen at RC.** Every Contract in
+  `docs/public-api.md` is app-implemented; adding a method requires a major
+  release. Within 1.x, add a separate optional interface instead. Products
+  implementing `HostResolverContract`, `MetadataPolicyContract`,
+  `PortPolicyContract`, `JitterSourceContract`, `LegacyWebhookProfileContract`,
+  `WebhookEndpointNoticeRecipientsContract`, `WebhookSecretResolverContract` or
+  `SeenWebhookIdStoreContract` must match the RC signatures.
 
 - `outbound:check` now fails when a webhook table still has an older beta's
   columns. Run it after migrating: it names each column to add, relax or drop.
@@ -56,10 +96,8 @@ from `develop`.
   longer install alongside the package. Run
   `composer update laravel/framework --with-all-dependencies`.
 - **New column `webhook_delivery_attempts.trace_id`** (`char(32)`, nullable,
-  indexed) in the `create_` migration. Recreate the database (pre-1.0
-  policy), or keep beta rows with
-  `$table->char('trace_id', 32)->nullable()->index()` on that table. The
-  package leaves it null for now.
+  indexed) in the `create_` migration. Recreate the database; the package
+  leaves it null for now.
 - **The beta command names are gone.** `outbound:webhooks:work` and
   `outbound:webhooks:prune` no longer exist: schedule
   `outbound:work-deliveries` and, only with `OUTBOUND_WEBHOOK_SCHEDULE=false`,

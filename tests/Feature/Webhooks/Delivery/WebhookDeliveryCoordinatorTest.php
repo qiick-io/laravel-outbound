@@ -274,7 +274,7 @@ it('records a delivered attempt and resets the endpoint failure streak', functio
             'x-request-id' => 'req-'.str_repeat('r', 76),
             'date' => 'Mon, 23 Nov 2026 10:00:00 GMT',
         ])
-        ->and($attempt->request_id)->toBe('req-'.str_repeat('r', 60))
+        ->and($attempt->receiver_request_id)->toBe('req-'.str_repeat('r', 76))
         ->and($attempt->response_bytes)->toBe(6)
         ->and($attempt->duration_ms)->toBeGreaterThanOrEqual(0)
         ->and($attempt->attempted_at->toDateTimeString())->toBe('2026-11-23 10:00:00')
@@ -589,7 +589,7 @@ it('cuts kept response header values at 255 characters and keeps none when there
 
     expect($attempts[0]->response_headers)->toBe(['content-type' => str_repeat('a', 255)])
         ->and($attempts[1]->response_headers)->toBe([])
-        ->and($attempts[1]->request_id)->toBeNull()
+        ->and($attempts[1]->receiver_request_id)->toBeNull()
         ->and($attempts[1]->response_bytes)->toBe(0)
         ->and($attempts[1]->retry_after_seconds)->toBeNull();
 });
@@ -914,7 +914,7 @@ it('stores a receiver\'s request id and header values as valid, bounded text', f
     $attempt = WebhookDeliveryAttempt::query()->sole();
     $contentType = (string) ($attempt->response_headers['content-type'] ?? '');
 
-    expect($attempt->request_id)->toBe($expectedRequestId)
+    expect($attempt->receiver_request_id)->toBe($expectedRequestId)
         ->and(mb_check_encoding($contentType, 'UTF-8'))->toBeTrue()
         ->and(mb_strlen($contentType))->toBe(255)
         ->and($contentType)->toBe(str_repeat('é', 254).'?')
@@ -922,6 +922,8 @@ it('stores a receiver\'s request id and header values as valid, bounded text', f
         ->and(onlyDelivery()->attempts_count)->toBe(1);
 })->with([
     'cut inside a two-byte character' => [str_repeat('a', 63).'é', str_repeat('a', 63)],
+    'keeps a full 128-character id' => [str_repeat('a', 128), str_repeat('a', 128)],
+    'omits an overlong id instead of truncating it' => [str_repeat('a', 129), null],
     'invalid bytes' => ["req-\xff\xfe-1", 'req--1'],
     'markup' => ['<script>alert(1)</script>', 'scriptalert1script'],
     'nothing usable' => ['é', null],
@@ -932,8 +934,8 @@ it('keeps a 2xx delivered when the full attempt row cannot be stored', function 
     $this->transfer->respond(204, ['X-Request-Id' => 'req-1']);
     coordinator()->dispatch(invoicePaidMessage());
     WebhookDeliveryAttempt::creating(function (WebhookDeliveryAttempt $attempt): void {
-        if ($attempt->request_id !== null) {
-            throw new RuntimeException('Incorrect string value for column request_id');
+        if ($attempt->receiver_request_id !== null) {
+            throw new RuntimeException('Incorrect string value for column receiver_request_id');
         }
     });
 

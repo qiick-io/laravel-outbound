@@ -288,7 +288,7 @@ it('scrubs the receiver diagnostics of every attempt of a delivery about the per
     erasureEndpoint();
     $aboutThePerson = erasureDelivery('msg_1', $userPublicId);
     $someoneElses = erasureDelivery('msg_2', (string) Str::uuid());
-    $diagnostics = ['response_headers' => ['x-request-id' => 'customer-4711'], 'request_id' => 'customer-4711'];
+    $diagnostics = ['response_headers' => ['x-request-id' => 'customer-4711'], 'receiver_request_id' => 'customer-4711'];
 
     foreach ([$aboutThePerson, $someoneElses] as $delivery) {
         $delivery->attempts()->make()->forceFill([
@@ -299,9 +299,9 @@ it('scrubs the receiver diagnostics of every attempt of a delivery about the per
 
     $report = eraseSubject('100001', $userPublicId);
 
-    expect($aboutThePerson->attempts()->sole()->only(['response_headers', 'request_id']))
-        ->toBe(['response_headers' => null, 'request_id' => null])
-        ->and($someoneElses->attempts()->sole()->only(['response_headers', 'request_id']))->toBe($diagnostics)
+    expect($aboutThePerson->attempts()->sole()->only(['response_headers', 'receiver_request_id']))
+        ->toBe(['response_headers' => null, 'receiver_request_id' => null])
+        ->and($someoneElses->attempts()->sole()->only(['response_headers', 'receiver_request_id']))->toBe($diagnostics)
         ->and($report->stores['webhook_delivery_attempts']['anonymised'])->toBe(1);
 });
 
@@ -363,7 +363,7 @@ it('locks the deliveries about the person before it scrubs their attempts', func
     $delivery = erasureDelivery('msg_1', $userPublicId);
     $delivery->attempts()->make()->forceFill([
         'attempt' => 1, 'status' => 'failed', 'webhook_timestamp' => 1, 'signature_schemes' => 'v1',
-        'attempted_at' => CarbonImmutable::now(), 'request_id' => 'customer-4711',
+        'attempted_at' => CarbonImmutable::now(), 'receiver_request_id' => 'customer-4711',
     ])->save();
     $statements = [];
     DB::listen(function ($query) use (&$statements): void {

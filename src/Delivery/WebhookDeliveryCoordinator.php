@@ -307,7 +307,7 @@ final class WebhookDeliveryCoordinator
             'response_headers' => $response === null ? null : $this->keptResponseHeaders($response),
             'response_bytes' => $response === null ? null : strlen($response->body()),
             'duration_ms' => $durationMilliseconds,
-            'request_id' => $response === null ? null : $this->requestIdOf($response),
+            'receiver_request_id' => $response === null ? null : $this->receiverRequestIdOf($response),
             'attempted_at' => $attemptedAt,
             'next_attempt_at' => $statusChanges['next_attempt_at'],
         ];
@@ -325,7 +325,7 @@ final class WebhookDeliveryCoordinator
         try {
             return $this->store->recordAttempt($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome);
         } catch (Throwable) {
-            return $this->store->recordAttempt($delivery, [...$attemptAttributes, 'response_headers' => null, 'request_id' => null], $deliveryChanges, $isSuccess, $isReceiverOutcome);
+            return $this->store->recordAttempt($delivery, [...$attemptAttributes, 'response_headers' => null, 'receiver_request_id' => null], $deliveryChanges, $isSuccess, $isReceiverOutcome);
         }
     }
 
@@ -339,7 +339,8 @@ final class WebhookDeliveryCoordinator
      *
      * Side effect: fires {@see WebhookRedeliveryRequestedEvent}.
      *
-     * @param  int|null  $triggeredBy  the user who asked, recorded on the attempt
+     * @param  int|null  $triggeredBy  the user who asked, recorded on the attempt;
+     *                                 only their public id reaches the event
      * @return bool false when the delivery no longer exists
      *
      * @throws WebhookException when the endpoint is disabled or deleted, or
@@ -376,7 +377,7 @@ final class WebhookDeliveryCoordinator
             $delivery->endpoint->public_id,
             $scheduledCount,
             WebhookAttemptTriggerEnum::Manual,
-            $triggeredBy,
+            triggeredBy: $this->triggeredByPublicId($triggeredBy),
             deliveryPublicId: $delivery->public_id,
         ));
 
@@ -394,6 +395,8 @@ final class WebhookDeliveryCoordinator
      * delivery was scheduled.
      *
      * @param  list<WebhookDeliveryStatusEnum>  $statuses
+     * @param  int|null  $triggeredBy  the user who asked, recorded on the attempts;
+     *                                 only their public id reaches the event
      * @return int the deliveries scheduled
      *
      * @throws WebhookException when the endpoint is disabled or deleted, the
@@ -432,7 +435,7 @@ final class WebhookDeliveryCoordinator
                 $endpoint->public_id,
                 $scheduledCount,
                 WebhookAttemptTriggerEnum::Bulk,
-                $triggeredBy,
+                triggeredBy: $this->triggeredByPublicId($triggeredBy),
                 from: $from,
                 until: $until,
                 statuses: $statuses,
@@ -440,6 +443,28 @@ final class WebhookDeliveryCoordinator
         }
 
         return $scheduledCount;
+    }
+
+    /**
+     * The public id an audit listener may keep. The database records the
+     * numeric user key on the attempts, but no internal id may leave this
+     * package in an event. A user without a public id is reported as no
+     * trigger rather than with an internal id.
+     */
+    private function triggeredByPublicId(?int $triggeredBy): ?string
+    {
+        if ($triggeredBy === null) {
+            return null;
+        }
+
+        $usersTable = config('outbound.webhooks.users_table');
+        $usersTable = is_string($usersTable) ? $usersTable : 'users';
+        $publicId = (new WebhookDelivery)->getConnection()
+            ->table($usersTable)
+            ->where('id', $triggeredBy)
+            ->value('public_id');
+
+        return is_string($publicId) ? $publicId : null;
     }
 
     /**
@@ -730,12 +755,19 @@ final class WebhookDeliveryCoordinator
 
     /**
      * The receiver's `X-Request-Id`, reduced to a token (letters, digits and
-     * `._:-`, at most 64): it ends up in product views and in a `string(64)`.
+     * `._:-`) for a `string(128)` column. An id that does not fit is stored as
+     * null, never cut: a truncated id could join an attempt to a different
+     * receiver request.
      */
-    private function requestIdOf(Response $response): ?string
+    private function receiverRequestIdOf(Response $response): ?string
     {
-        // @phpstan-ignore argument.type (a fixed byte pattern: preg_replace cannot fail)
-        return substr(preg_replace('/[^A-Za-z0-9._:-]/', '', $this->firstHeaderValue($response, 'X-Request-Id')), 0, 64) ?: null;
+        $receiverRequestId = (string) preg_replace('/[^A-Za-z0-9._:-]/', '', $this->firstHeaderValue($response, 'X-Request-Id'));
+
+        if ($receiverRequestId === '' || strlen($receiverRequestId) > 128) {
+            return null;
+        }
+
+        return $receiverRequestId;
     }
 
     /**

@@ -27,7 +27,7 @@ it('claims atomically with the array store when allowed for tests', function ():
         ->and($store->claim(WebhookIdClaim::generate('scope-b', 'msg_1'), 60))->toBeTrue();
 });
 
-it('keeps an unexpired beta replay record without releasing it through the lock API', function (): void {
+it('ignores an unversioned beta replay record and claims the v1 key', function (): void {
     $cache = new Repository(new ArrayStore);
     $store = new CacheSeenWebhookIdStore($cache, allowArrayStore: true);
     $claim = WebhookIdClaim::generate('fixture', 'msg_1');
@@ -37,7 +37,18 @@ it('keeps an unexpired beta replay record without releasing it through the lock 
     $store->release($claim);
 
     expect($cache->get($legacyKey))->toBe($claim->token)
+        ->and($store->claim(WebhookIdClaim::generate('fixture', 'msg_1'), 300))->toBeTrue()
         ->and($store->claim(WebhookIdClaim::generate('fixture', 'msg_1'), 300))->toBeFalse();
+});
+
+it('refuses a live v1 replay record without taking the lock', function (): void {
+    $cache = new Repository(new ArrayStore);
+    $store = new CacheSeenWebhookIdStore($cache, keyPrefix: 't:', allowArrayStore: true);
+    $claim = WebhookIdClaim::generate('scope', 'msg_1');
+    $cache->put('t:'.hash('sha256', "scope\0msg_1"), $claim->token, 60);
+
+    expect($store->claim($claim, 60))->toBeFalse()
+        ->and($cache->getStore()->locks)->toBe([]);
 });
 
 it('floors claim TTL at one second', function (): void {

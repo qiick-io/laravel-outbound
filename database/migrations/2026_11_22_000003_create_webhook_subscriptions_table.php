@@ -12,10 +12,12 @@ use Illuminate\Support\Facades\Schema;
  * producing side, so an endpoint never receives an event it did not choose.
  *
  * Event types are case-sensitive names (`invoice.paid` is not `Invoice.Paid`).
- * The usual collations of the MySQL family compare case-insensitively, which
- * would let the unique key refuse a distinct type and the lookup match the
- * wrong one, so on MySQL and MariaDB `event_type` uses utf8mb4_bin. A
- * collation, not a binary type: VARBINARY becomes `bytea` on PostgreSQL.
+ * The usual collations of the MySQL family compare case-insensitively and pad
+ * trailing spaces, which would let the unique key refuse a distinct type and
+ * the lookup match the wrong one, so on MySQL and MariaDB `event_type` uses a
+ * NO PAD binary collation: `utf8mb4_0900_bin` on MySQL and
+ * `utf8mb4_nopad_bin` on MariaDB. A collation, not a binary type: VARBINARY
+ * becomes `bytea` on PostgreSQL.
  *
  * The `event_type` index is not redundant with the (`endpoint_id`,
  * `event_type`) unique key: that key leads with the endpoint, while fan-out
@@ -27,20 +29,27 @@ return new class extends Migration
 {
     public function up(): void
     {
-        $isMysqlFamily = in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true);
+        $connection = Schema::getConnection();
+        $caseExactCollation = null;
 
-        Schema::create('webhook_subscriptions', function (Blueprint $table) use ($isMysqlFamily): void {
+        if (in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)) {
+            $isMariaDatabase = str_contains(strtolower((string) $connection->getServerVersion()), 'mariadb');
+            $caseExactCollation = $isMariaDatabase ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
+        }
+
+        Schema::create('webhook_subscriptions', function (Blueprint $table) use ($caseExactCollation): void {
             $table->id();
             $table->uuid('public_id')->unique();
             $table->foreignId('endpoint_id')->constrained('webhook_endpoints')->cascadeOnDelete();
             $eventType = $table->string('event_type', 191)->index();
 
-            if ($isMysqlFamily) {
-                $eventType->charset('utf8mb4')->collation('utf8mb4_bin');
+            if (is_string($caseExactCollation)) {
+                $eventType->charset('utf8mb4')->collation($caseExactCollation);
             }
 
             $table->json('filter')->nullable();
-            $table->timestamps();
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
 
             $table->unique(['endpoint_id', 'event_type']);
         });

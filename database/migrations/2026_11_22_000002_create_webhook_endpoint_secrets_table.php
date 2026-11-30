@@ -39,9 +39,10 @@ return new class extends Migration
             $table->string('key_ref', 191)->nullable();
             $table->boolean('is_primary')->default(false);
             $table->dateTime('expires_at')->nullable();
-            $table->timestamp('revoked_at')->nullable();
+            $table->dateTime('revoked_at')->nullable();
             $table->json('metadata')->nullable();
-            $table->timestamps();
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
 
             $table->index(['endpoint_id', 'revoked_at']);
         });

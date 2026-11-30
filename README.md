@@ -12,14 +12,14 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Status:** `0.2.0-beta.3`. Pre-1.0: minor versions may break. Prefer a tagged release
+> **Status:** `0.2.0-beta.4`. Pre-1.0: minor versions may break. Prefer a tagged release
 > over `dev-develop`. See [CHANGELOG](./CHANGELOG.md) Upgrade notes.
 
 SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.
 
 ## Status
 
-Released as **`0.2.0-beta.3`** against the approved design
+Released as **`0.2.0-beta.4`** against the approved design
 (`projects/qiick/packages/laravel-outbound-design.md` in the qiick knowledge
 base). Public APIs, evaluation order and security properties follow SemVer;
 before `1.0.0`, a minor may break.
@@ -236,7 +236,8 @@ directions), oversize payloads, too many signatures/secrets, and uses
 alone is **not** replay protection: after a signature match the verifier
 atomically `claim`s `(scope, webhook-id)` until `timestamp + tolerance + 1`
 (covers sender skew and holds through the last accepted second). The
-seen-id store supports Laravel **database and Redis** owner-checked locks.
+seen-id store supports Laravel **database and Redis** owner-checked locks,
+with keys under the versioned prefix `outbound:whid:v1:`.
 With the database driver, apply Laravel's cache and cache-lock migrations.
 Array locks are available in tests. `outbound:check` reports an unsupported
 driver. Resolving the default `SeenWebhookIdStoreContract` with that driver throws
@@ -393,8 +394,11 @@ schedule above, and a retry 24 h away survives a queue loss.
   `internal_error`), sanitised message, the secrets that
   signed, duration, `Retry-After`, and only the `content-type`,
   `retry-after`, `x-request-id` and `date` response headers, as valid UTF-8
-  without control characters, at most 255 characters each; `request_id` keeps
-  only `A-Z a-z 0-9 . _ : -`, at most 64. The response body is never stored.
+  without control characters, at most 255 characters each. The receiver's
+  `X-Request-Id` is stored in `receiver_request_id` (`string(128)`, token
+  characters `A-Z a-z 0-9 . _ : -` only): it is sanitised to that alphabet,
+  then stored whole or null; it is never silently truncated. The response body
+  is never stored.
   If the database still refuses the receiver's text, the attempt is stored
   without it: a delivered webhook is never sent again because of it. The
   endpoint's failure streak (`consecutive_failures`, `failing_since`,
@@ -462,13 +466,14 @@ without an attempt and without the event.
 is reported through the exception handler after the attempt is stored, and
 the run carries on; on `WebhookSignedEvent` and `OutboundRequestBlockedEvent`
 see above. Events carry public ids, never a secret or a body;
-`WebhookRedeliveryRequestedEvent` also carries the asking user's local id.
+`WebhookRedeliveryRequestedEvent::$triggeredBy` is the asking user's public id
+(or null), never the internal bigint left in the delivery columns.
 
-An attempt records the status, duration, transport error kind, request ID
-and allowlisted response headers, each capped at 255 characters. Receiver
-bodies and excerpts are excluded from the attempt record because they may
-contain receiver or customer data, and relaying a raw response would
-turn a blind SSRF into a readable one.
+An attempt records the status, duration, transport error kind,
+`receiver_request_id` (128 characters at most) and allowlisted response headers
+(each capped at 255 characters). Receiver bodies and excerpts are excluded from
+the attempt record because they may contain receiver or customer data, and
+relaying a raw response would turn a blind SSRF into a readable one.
 
 ### Legacy profiles
 
@@ -504,6 +509,9 @@ $coordinator->redeliver($delivery, triggeredBy: auth()->id());
 $coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnum::Exhausted], auth()->id()); // "Redeliver failed since…"
 ```
 
+The methods still take the user's internal id for the delivery and attempt
+columns; the event publishes their public id instead.
+
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
 `webhook-id`** (the delivery's event id), a fresh `webhook-timestamp` and fresh
 signatures (Standard Webhooks "Webhook metadata" keeps the id across
@@ -523,7 +531,7 @@ unless it gives the claim back with `SeenWebhookIdStoreContract::release()`. The
   differs: `redeliver()` refuses its one delivery, while `redeliverRange()`
   skips pruned deliveries and schedules the rest, so one old delivery does not
   block a range. Both fire `WebhookRedeliveryRequestedEvent` (endpoint public
-  id, count, trigger, user) for a product's audit log.
+  id, count, trigger, asking user's public id) for a product's audit log.
 - Asking twice before the worker runs sends the delivery once, for the latest
   request. A request made while the delivery is being sent is kept, even from
   the same user (each request is counted): that attempt is recorded as it
@@ -596,7 +604,7 @@ organisation's, so nothing is deleted. In one transaction it:
   stores it), and drops the payload, its hash and the reference of every
   delivery about them, delivered ones included (the erasure report is the
   evidence that remains);
-- clears receiver diagnostics (`response_headers` and `request_id`)
+- clears receiver diagnostics (`response_headers` and `receiver_request_id`)
   on every attempt of those deliveries, whoever
   triggered it;
 - nulls `created_by`, `next_attempt_triggered_by` and `triggered_by` where
@@ -622,6 +630,33 @@ A delivery is attributable only if the product passed `subjectPublicId` to
 `dispatch()`. A delivery queued without it keeps its encrypted payload for
 the payload retention only (30 days at most, whatever its retry plan), then
 only the hash: pass it for every event about a person.
+
+Personal-data export uses `OutboundExporter`, the read-only counterpart of the
+eraser:
+
+```php
+use Qiick\Outbound\Export\OutboundExporter;
+
+$export = app(OutboundExporter::class)->export(
+    userId: (string) $user->id,
+    userPublicId: $user->public_id,
+    publicIds: $principalAndApiKeyPublicIds,
+    organisationId: $organisation?->public_id,
+);
+```
+
+It mirrors the eraser's stores and selection and returns a JSON-encodable array
+keyed by store with the conservative `basis: 'observed'` and `rows`. A mixed
+store adds a scalar row-level `basis` (`provided` or `observed`) that overrides
+the store floor: `webhook_endpoints` marks the endpoint reference `observed`
+and person-configured headers and webhook secrets `provided`. A row about the
+person as subject is exported in full. A record they only created or acted on
+for somebody else is reference-only: `type`, `public_id`, `action` and `at`,
+with no other person's data. Person-configured secrets appear only as presence
+rows with `value: null` and `secret: true`; internal signing material and
+receiver response headers are omitted, and no secret value is exported. The
+export reads no cache and has no cleanup side effects. A product calls it from
+its export orchestrator next to the eraser.
 
 ### Retry schedule and delivery records
 
@@ -728,9 +763,18 @@ it in the product's own code (`$endpoint->forceFill(['project_id' => $project->i
 never from request input. Null (the default) means one instance-wide scope. A product may add other
 columns the same way; the package reads only the scope column.
 
+The tables have no generic `schema_version` column: `payload_version` on
+endpoints and deliveries, and `scheme` on secrets, are the version fields, and
+no consumer reads a generic row-format value. Every date column is `dateTime`
+(including `created_at`, `updated_at` and `deleted_at`), written in UTC;
+`created_at` and `updated_at` are explicit non-null columns with no database
+default, `deleted_at` stays nullable for soft deletes, and `attempted_at`
+keeps milliseconds.
+
 Before `1.0.0` a schema change edits the package's `create_` migrations
-instead of adding new ones: recreate the database (`migrate:fresh`) after an
-upgrade. From `1.0.0` the migrations are frozen and change only additively.
+instead of adding new ones, and no alter migrations ship: recreate the database
+(`migrate:fresh`) after an upgrade. From `1.0.0` the migrations are frozen and
+change only additively.
 
 ## Configuration
 
