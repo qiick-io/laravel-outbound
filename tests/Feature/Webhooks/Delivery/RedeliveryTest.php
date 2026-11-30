@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
@@ -239,6 +240,47 @@ it('still redelivers when the configured users table has no public id column', f
         config()->set('outbound.webhooks.users_table', 'users');
         Schema::dropIfExists('redelivery_operators');
     }
+});
+
+it('uses the product public id resolver for the redelivery event', function (): void {
+    $publicId = (string) Str::uuid7();
+    $this->app->instance(UserPublicIdResolverContract::class, new class($publicId) implements UserPublicIdResolverContract
+    {
+        public function __construct(private readonly string $publicId) {}
+
+        public function publicId(int $userId): ?string
+        {
+            return $this->publicId;
+        }
+    });
+    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+
+    $endpoint = redeliveryEndpoint();
+    $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'exhausted']);
+    $operatorId = redeliveryUserId();
+
+    app(WebhookDeliveryCoordinator::class)->redeliver($delivery, $operatorId);
+
+    Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === $publicId);
+});
+
+it('never publishes an internal id a resolver returns', function (): void {
+    $this->app->instance(UserPublicIdResolverContract::class, new class implements UserPublicIdResolverContract
+    {
+        public function publicId(int $userId): ?string
+        {
+            return (string) $userId;
+        }
+    });
+    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+
+    $endpoint = redeliveryEndpoint();
+    $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'exhausted']);
+    $operatorId = redeliveryUserId();
+
+    app(WebhookDeliveryCoordinator::class)->redeliver($delivery, $operatorId);
+
+    Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === null);
 });
 
 it('redelivers every delivery of an endpoint in a time range with the given statuses', function (): void {

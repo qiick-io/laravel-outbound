@@ -510,7 +510,10 @@ $coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnu
 ```
 
 The methods still take the user's internal id for the delivery and attempt
-columns; the event publishes their public id instead.
+columns; the event publishes their public id instead. The package reads
+`public_id` from `outbound.webhooks.users_table`, checking for the column once
+per process; bind `UserPublicIdResolverContract` when a product keeps public
+ids somewhere else.
 
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
 `webhook-id`** (the delivery's event id), a fresh `webhook-timestamp` and fresh

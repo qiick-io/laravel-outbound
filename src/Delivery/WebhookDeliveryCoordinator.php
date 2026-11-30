@@ -14,6 +14,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Data\DeliveryOutcomeData;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
@@ -78,6 +79,7 @@ final class WebhookDeliveryCoordinator
      * @param  int  $timeoutSeconds  `outbound.webhooks.timeout_seconds` (15)
      * @param  int  $connectTimeoutSeconds  `outbound.http.connect_timeout_seconds`
      * @param  int|null  $maxResponseBytes  `outbound.http.max_response_bytes`
+     * @param  UserPublicIdResolverContract  $userPublicIdResolver  resolves the asking user's public id
      * @param  (Closure(): int)|null  $nanosecondClock  monotonic clock for `duration_ms`
      * @param  array<string, LegacyWebhookProfileContract>  $legacyProfiles  `outbound.webhooks.legacy_profiles`, by name
      *
@@ -99,6 +101,7 @@ final class WebhookDeliveryCoordinator
         private readonly ExceptionHandler $exceptionHandler,
         private readonly EndpointDisablePolicy $disablePolicy,
         private readonly EventDispatcher $events,
+        private readonly UserPublicIdResolverContract $userPublicIdResolver,
         private readonly ?Closure $nanosecondClock = null,
         private readonly array $legacyProfiles = [],
     ) {}
@@ -448,8 +451,8 @@ final class WebhookDeliveryCoordinator
     /**
      * The public id an audit listener may keep. The database records the
      * numeric user key on the attempts, but no internal id may leave this
-     * package in an event. A user without a public id is reported as no
-     * trigger rather than with an internal id.
+     * package in an event. The product's resolver knows where its users keep
+     * their public id; the coordinator checks the shape before publishing it.
      */
     private function triggeredByPublicId(?int $triggeredBy): ?string
     {
@@ -457,21 +460,9 @@ final class WebhookDeliveryCoordinator
             return null;
         }
 
-        $connection = (new WebhookDelivery)->getConnection();
-        $usersTable = config('outbound.webhooks.users_table');
-        $usersTable = is_string($usersTable) ? $usersTable : 'users';
+        $publicId = $this->userPublicIdResolver->publicId($triggeredBy);
 
-        // A product may point at a users table that has no public id. Skipping
-        // the query keeps a missing column from failing the redelivery itself.
-        if (! $connection->getSchemaBuilder()->hasColumn($usersTable, 'public_id')) {
-            return null;
-        }
-
-        $publicId = $connection->table($usersTable)
-            ->where('id', $triggeredBy)
-            ->value('public_id');
-
-        return is_string($publicId) ? $publicId : null;
+        return is_string($publicId) && Str::isUuid($publicId) ? strtolower($publicId) : null;
     }
 
     /**
