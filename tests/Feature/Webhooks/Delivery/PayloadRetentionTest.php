@@ -231,6 +231,7 @@ it('prunes in blocks, so a large backlog never takes one long transaction', func
             'payload_bytes' => 2,
             'payload_expires_at' => '2026-11-22 10:00:00',
             'created_at' => '2026-11-01 10:00:00',
+            'updated_at' => '2026-11-01 10:00:00',
         ];
     }
 

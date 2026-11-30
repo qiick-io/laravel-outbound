@@ -1,0 +1,639 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Qiick\Outbound\Export;
+
+use DateTimeImmutable;
+use DateTimeInterface;
+use DateTimeZone;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use JsonException;
+use PDOException;
+use Qiick\Outbound\Erasure\OrganisationScopeUnsupportedException;
+use Qiick\Outbound\Erasure\OutboundEraser;
+use Qiick\Outbound\Models\WebhookDelivery;
+use RuntimeException;
+use SensitiveParameter;
+use stdClass;
+use Throwable;
+
+/**
+ * @api GDPR Art. 15 / 20 export of one person's data held by this package.
+ *
+ * It mirrors {@see OutboundEraser}: the same arguments,
+ * the same numeric user key and lower-cased subject UUIDs, and the same three
+ * store names and row selections. Every store is `observed`: endpoint settings
+ * belong to the organisation, and deliveries and attempts are records the
+ * package made while serving it, not data the person handed to this package.
+ *
+ * A row about the person as subject is exported in full. A record the person
+ * only created or acted on for somebody else is reference-only: `type`,
+ * `public_id`, `action` and `at`, so the export proves the person's connection
+ * without carrying another person's data. Every store keeps the conservative
+ * `observed` basis; the mixed endpoint store marks each row with a scalar
+ * `basis` that overrides it. Person-configured endpoint headers and webhook
+ * secrets are presence rows with `value: null` and `secret: true`. Internal
+ * signing material (`public_key`, `key_ref`) and receiver response headers are
+ * omitted entirely, and no secret value is ever exported.
+ *
+ * Only query builders read the stores, so nothing is written, no model event
+ * is dispatched, no cache key is read or cleaned and no log record is made.
+ * The raw delivery body is decrypted only for a delivery about the person.
+ * Dates are RFC 3339 UTC strings, JSON columns keep their JSON text, and
+ * booleans and integers stay scalar.
+ *
+ * @phpstan-type ExportRow array<string, scalar|null>
+ * @phpstan-type ExportStore array{basis: 'provided'|'observed', rows: list<ExportRow>}
+ * @phpstan-type EndpointDefinition array{basis: 'provided'|'observed', columns: list<string>}
+ * @phpstan-type StoreDefinition array{basis: 'provided'|'observed', columns: list<string>, integers: list<string>, instants: list<string>}
+ */
+final readonly class OutboundExporter
+{
+    /** Portable data the person supplied; outbound holds none of its own. */
+    public const string PROVIDED = 'provided';
+
+    /** Access-only data the package observed about the person. */
+    public const string OBSERVED = 'observed';
+
+    /**
+     * Columns and scalar kinds of the three stores of `ErasureReport`.
+     *
+     * A method, not a class constant: the schema is part of the read path, so
+     * every export exercises the shape it returns.
+     *
+     * @return array{
+     *     webhook_endpoints: EndpointDefinition,
+     *     webhook_deliveries: StoreDefinition,
+     *     webhook_delivery_attempts: StoreDefinition
+     * }
+     */
+    private function storeDefinitions(): array
+    {
+        return [
+            'webhook_endpoints' => [
+                'basis' => self::OBSERVED,
+                // The endpoint row is reference-only, but its id joins secrets
+                // and its headers and creation time are needed for the export.
+                'columns' => ['id', 'public_id', 'created_at', 'headers'],
+            ],
+            'webhook_deliveries' => [
+                'basis' => self::OBSERVED,
+                'columns' => [
+                    'public_id', 'event_id', 'event_type', 'occurred_at', 'payload_version', 'status',
+                    'attempts_count', 'max_attempts', 'next_attempt_at', 'claimed_until', 'exhausted_reason',
+                    'next_attempt_trigger', 'redelivery_requests', 'last_attempt_at', 'delivered_at',
+                    'last_http_status', 'last_error', 'payload', 'payload_bytes', 'payload_expires_at', 'trigger',
+                    'subject_public_id', 'metadata', 'created_at', 'updated_at',
+                    // Selected to attribute a reference row, never exported.
+                    'next_attempt_triggered_by', 'claimed_triggered_by',
+                ],
+                'integers' => ['attempts_count', 'max_attempts', 'redelivery_requests', 'last_http_status', 'payload_bytes'],
+                'instants' => [
+                    'occurred_at', 'next_attempt_at', 'claimed_until', 'last_attempt_at', 'delivered_at',
+                    'payload_expires_at', 'created_at', 'updated_at',
+                ],
+            ],
+            'webhook_delivery_attempts' => [
+                'basis' => self::OBSERVED,
+                'columns' => [
+                    'public_id', 'attempt', 'trigger', 'status', 'webhook_timestamp', 'signature_schemes',
+                    'secret_public_ids', 'pinned_address', 'http_status', 'error_code', 'error_message',
+                    'retry_after_seconds', 'response_bytes', 'duration_ms',
+                    'receiver_request_id', 'trace_id', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at',
+                    // Selected to attribute a reference row, never exported.
+                    'triggered_by',
+                ],
+                'integers' => ['attempt', 'webhook_timestamp', 'http_status', 'retry_after_seconds', 'response_bytes', 'duration_ms'],
+                'instants' => ['attempted_at', 'next_attempt_at', 'created_at'],
+            ],
+        ];
+    }
+
+    /**
+     * @param  list<string>  $publicIds  the person's principal and API key public ids, as for the eraser
+     * @return array{webhook_endpoints: ExportStore, webhook_deliveries: ExportStore, webhook_delivery_attempts: ExportStore}
+     *
+     * @throws InvalidArgumentException when a public id is not a UUID
+     * @throws OrganisationScopeUnsupportedException when an organisation is named: outbound has no package organisation column
+     * @throws RuntimeException when a store or a delivery body cannot be read; the message carries no personal value
+     */
+    public function export(
+        #[SensitiveParameter] string $userId,
+        #[SensitiveParameter] string $userPublicId,
+        #[SensitiveParameter] array $publicIds = [],
+        #[SensitiveParameter] ?string $organisationId = null,
+    ): array {
+        $this->validate($userPublicId, $publicIds);
+
+        if ($organisationId !== null) {
+            throw new OrganisationScopeUnsupportedException('Outbound export is global: endpoints have no organisation.');
+        }
+
+        $userKey = $this->numericUserKey($userId);
+        $subjectPublicIds = array_map(strtolower(...), [$userPublicId, ...$publicIds]);
+        $stores = $this->storeDefinitions();
+        $connection = (new WebhookDelivery)->getConnection();
+
+        try {
+            $endpoints = $this->endpoints($connection, $userKey, $stores['webhook_endpoints']);
+            $secretRows = $this->endpointSecretRows($connection, $endpoints);
+            $deliverySubjects = $this->deliverySubjects($connection, $subjectPublicIds);
+            $deliveries = $this->deliveries($connection, $userKey, $subjectPublicIds, $stores['webhook_deliveries']);
+            $attempts = $this->attempts($connection, $userKey, array_keys($deliverySubjects), $stores['webhook_delivery_attempts']);
+        } catch (PDOException) {
+            // Laravel errors interpolate every binding, which includes the
+            // subject's ids. A failed read leaves no partial export behind.
+            throw new RuntimeException('Outbound export database operation failed.');
+        }
+
+        return [
+            'webhook_endpoints' => $this->store($stores['webhook_endpoints'], [...$this->endpointRows($endpoints), ...$secretRows]),
+            'webhook_deliveries' => $this->store($stores['webhook_deliveries'], $this->deliveryRows($deliveries, $userKey, $subjectPublicIds, $stores['webhook_deliveries'])),
+            'webhook_delivery_attempts' => $this->store($stores['webhook_delivery_attempts'], $this->attemptRows($attempts, $userKey, $deliverySubjects, $subjectPublicIds, $stores['webhook_delivery_attempts'])),
+        ];
+    }
+
+    /**
+     * @param  EndpointDefinition|StoreDefinition  $store
+     * @param  list<ExportRow>  $rows
+     * @return ExportStore
+     */
+    private function store(array $store, array $rows): array
+    {
+        return ['basis' => $store['basis'], 'rows' => $rows];
+    }
+
+    /**
+     * @param  array<mixed>  $publicIds
+     */
+    private function validate(
+        #[SensitiveParameter] string $userPublicId,
+        #[SensitiveParameter] array $publicIds,
+    ): void {
+        foreach ([$userPublicId, ...$publicIds] as $publicId) {
+            if (! is_string($publicId) || ! Str::isUuid($publicId)) {
+                throw new InvalidArgumentException('Outbound export public ids must be UUIDs.');
+            }
+        }
+    }
+
+    /**
+     * The user columns are bigint foreign keys: a textual key matches no row,
+     * and comparing it would let MySQL coerce it to another user's id.
+     */
+    private function numericUserKey(#[SensitiveParameter] string $userId): ?int
+    {
+        return ctype_digit($userId) && (string) (int) $userId === $userId ? (int) $userId : null;
+    }
+
+    /**
+     * @param  EndpointDefinition  $store
+     * @return list<stdClass> the endpoints the person created, soft-deleted ones included
+     */
+    private function endpoints(ConnectionInterface $connection, ?int $userKey, array $store): array
+    {
+        if ($userKey === null) {
+            return [];
+        }
+
+        /** @var list<stdClass> $endpoints */
+        $endpoints = $connection->table('webhook_endpoints')
+            ->select($store['columns'])
+            ->where('created_by', $userKey)
+            ->get()
+            ->all();
+
+        return $endpoints;
+    }
+
+    /**
+     * Only the endpoints the person created are in scope, so a secret row of
+     * somebody else's endpoint is never selected. The person-configured
+     * headers and webhook secret get a presence row; public-key halves and KMS
+     * references are internal signing material and are not read at all.
+     *
+     * @param  list<stdClass>  $endpoints
+     * @return list<ExportRow> presence-only rows; no secret value is read into the export
+     */
+    private function endpointSecretRows(ConnectionInterface $connection, array $endpoints): array
+    {
+        $rows = [];
+        $endpointIds = [];
+
+        foreach ($endpoints as $endpoint) {
+            $endpointIds[] = $this->recordId($endpoint);
+
+            if ($this->hasValue($endpoint->headers ?? null)) {
+                $rows[] = [
+                    'basis' => self::PROVIDED,
+                    'type' => 'webhook_endpoint_headers',
+                    'public_id' => $this->identifier($endpoint->public_id ?? null),
+                    'field' => 'headers',
+                    'value' => null,
+                    'secret' => true,
+                ];
+            }
+        }
+
+        /** @var list<stdClass> $secrets */
+        $secrets = $connection->table('webhook_endpoint_secrets')
+            ->select(['public_id', 'secret'])
+            ->whereIn('endpoint_id', $endpointIds)
+            ->get()
+            ->all();
+
+        foreach ($secrets as $secret) {
+            if (! $this->hasValue($secret->secret ?? null)) {
+                continue;
+            }
+
+            $rows[] = [
+                'basis' => self::PROVIDED,
+                'type' => 'webhook_endpoint_secret',
+                'public_id' => $this->identifier($secret->public_id ?? null),
+                'field' => 'secret',
+                'value' => null,
+                'secret' => true,
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  list<stdClass>  $endpoints
+     * @return list<ExportRow>
+     */
+    private function endpointRows(array $endpoints): array
+    {
+        $rows = [];
+
+        foreach ($endpoints as $endpoint) {
+            // An endpoint belongs to the organisation, not to the person who
+            // created it: only the authorship reference is theirs.
+            $createdAt = $endpoint->created_at ?? null;
+            $rows[] = [
+                'basis' => self::OBSERVED,
+                'type' => 'webhook_endpoint',
+                'public_id' => $this->identifier($endpoint->public_id ?? null),
+                'action' => 'created',
+                'at' => $this->actionAt($createdAt, $createdAt),
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Delivery id => lower-cased subject public id. The eraser uses the same
+     * set to decide which deliveries and attempts belong to the person.
+     *
+     * @param  list<string>  $subjectPublicIds
+     * @return array<int|string, string|null>
+     */
+    private function deliverySubjects(ConnectionInterface $connection, array $subjectPublicIds): array
+    {
+        /** @var array<int|string, string|null> $subjects */
+        $subjects = $connection->table('webhook_deliveries')
+            ->whereIn('subject_public_id', $subjectPublicIds)
+            ->pluck('subject_public_id', 'id')
+            ->all();
+
+        return $subjects;
+    }
+
+    /**
+     * The subject's deliveries plus the ones they asked to redeliver, whoever
+     * the delivery is about.
+     *
+     * @param  list<string>  $subjectPublicIds
+     * @param  StoreDefinition  $store
+     * @return list<stdClass>
+     */
+    private function deliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, array $store): array
+    {
+        $deliveriesQuery = $connection->table('webhook_deliveries')
+            ->select($store['columns'])
+            ->whereIn('subject_public_id', $subjectPublicIds);
+
+        if ($userKey !== null) {
+            $deliveriesQuery->orWhere(fn (Builder $query): Builder => $query
+                ->where('next_attempt_triggered_by', $userKey)
+                ->orWhere('claimed_triggered_by', $userKey));
+        }
+
+        /** @var list<stdClass> $deliveries */
+        $deliveries = $deliveriesQuery->get()->all();
+
+        return $deliveries;
+    }
+
+    /**
+     * The attempts the person triggered and every attempt of a delivery about
+     * them, whoever triggered it: exactly the rows the eraser scrubs.
+     *
+     * @param  list<int|string>  $deliveryIdsAboutThePerson
+     * @param  StoreDefinition  $store
+     * @return list<stdClass>
+     */
+    private function attempts(ConnectionInterface $connection, ?int $userKey, array $deliveryIdsAboutThePerson, array $store): array
+    {
+        $attemptsQuery = $connection->table('webhook_delivery_attempts')
+            ->select([...$store['columns'], 'delivery_id'])
+            ->whereIn('delivery_id', $deliveryIdsAboutThePerson);
+
+        if ($userKey !== null) {
+            $attemptsQuery->orWhere('triggered_by', $userKey);
+        }
+
+        /** @var list<stdClass> $attempts */
+        $attempts = $attemptsQuery->get()->all();
+
+        return $attempts;
+    }
+
+    /**
+     * @param  list<stdClass>  $deliveries
+     * @param  list<string>  $subjectPublicIds
+     * @param  StoreDefinition  $store
+     * @return list<ExportRow>
+     */
+    private function deliveryRows(array $deliveries, ?int $userKey, array $subjectPublicIds, array $store): array
+    {
+        $rows = [];
+
+        foreach ($deliveries as $delivery) {
+            if (! $this->isAboutSubject($delivery, $subjectPublicIds)) {
+                // The body belongs to somebody else, so the person's only
+                // connection is the redelivery request or claim they made.
+                if ($this->matchesUserKey($delivery->next_attempt_triggered_by ?? null, $userKey)) {
+                    $rows[] = $this->referenceRow('webhook_delivery', $delivery, 'requested_redelivery', $delivery->updated_at ?? null, $delivery->created_at ?? null);
+                }
+
+                if ($this->matchesUserKey($delivery->claimed_triggered_by ?? null, $userKey)) {
+                    $rows[] = $this->referenceRow('webhook_delivery', $delivery, 'claimed_redelivery', $delivery->updated_at ?? null, $delivery->created_at ?? null);
+                }
+
+                continue;
+            }
+
+            $row = $this->row($delivery, $store);
+            unset($row['next_attempt_triggered_by'], $row['claimed_triggered_by']);
+            $row['subject_public_id'] = strtolower($this->identifier($delivery->subject_public_id ?? null));
+            $row['payload'] = $this->decryptPayload($delivery->payload ?? null);
+            $rows[] = $row;
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  list<stdClass>  $attempts
+     * @param  array<int|string, string|null>  $deliverySubjects
+     * @param  list<string>  $subjectPublicIds
+     * @param  StoreDefinition  $store
+     * @return list<ExportRow>
+     */
+    private function attemptRows(array $attempts, ?int $userKey, array $deliverySubjects, array $subjectPublicIds, array $store): array
+    {
+        $rows = [];
+
+        foreach ($attempts as $attempt) {
+            $deliveryId = $this->recordId($attempt, 'delivery_id');
+            $storedSubject = $deliverySubjects[$deliveryId] ?? null;
+            $isAboutThePerson = is_string($storedSubject) && in_array(strtolower($storedSubject), $subjectPublicIds, true);
+
+            if (! $isAboutThePerson) {
+                if ($this->matchesUserKey($attempt->triggered_by ?? null, $userKey)) {
+                    $rows[] = $this->referenceRow('webhook_delivery_attempt', $attempt, 'triggered_attempt', $attempt->attempted_at ?? null, $attempt->created_at ?? null);
+                }
+
+                continue;
+            }
+
+            // Receiver response headers can echo a credential or a customer
+            // reference. They are neither person-provided nor exportable, so
+            // the column is omitted from the store definition entirely; the
+            // eraser still clears it.
+            $row = $this->row($attempt, $store);
+            unset($row['triggered_by']);
+            $rows[] = $row;
+        }
+
+        return $rows;
+    }
+
+    /**
+     * @param  StoreDefinition  $store
+     * @return ExportRow
+     */
+    private function row(stdClass $record, array $store): array
+    {
+        $row = [];
+
+        foreach ($store['columns'] as $column) {
+            $row[$column] = $this->value($record, $column, $store);
+        }
+
+        return $row;
+    }
+
+    /**
+     * @param  StoreDefinition  $store
+     */
+    private function value(stdClass $record, string $column, array $store): int|float|string|bool|null
+    {
+        /** @var mixed $value */
+        $value = $record->{$column} ?? null;
+
+        if ($value === null) {
+            return null;
+        }
+
+        if (in_array($column, $store['instants'], true)) {
+            return $this->instant($value);
+        }
+
+        if (in_array($column, $store['integers'], true)) {
+            return $this->integer($value);
+        }
+
+        return $this->scalar($value);
+    }
+
+    /**
+     * Database drivers return integer columns as ints or as text. Text is read
+     * with PHP's integer semantics, as the export's scalar normalisation does
+     * for every other driver-specific representation.
+     *
+     * @throws RuntimeException when the column is neither an int nor text; the message carries no value
+     */
+    private function integer(mixed $value): int
+    {
+        if (is_int($value)) {
+            return $value;
+        }
+
+        if (is_string($value)) {
+            return (int) $value;
+        }
+
+        throw new RuntimeException('Outbound export found a non-integer value.');
+    }
+
+    /**
+     * @return ExportRow
+     */
+    private function referenceRow(string $type, stdClass $record, string $action, mixed $at, mixed $fallback): array
+    {
+        return [
+            'type' => $type,
+            'public_id' => $this->identifier($record->public_id ?? null),
+            'action' => $action,
+            'at' => $this->actionAt($at, $fallback),
+        ];
+    }
+
+    /**
+     * @param  list<string>  $subjectPublicIds
+     */
+    private function isAboutSubject(stdClass $record, array $subjectPublicIds): bool
+    {
+        $subjectPublicId = $record->subject_public_id ?? null;
+
+        return is_string($subjectPublicId) && in_array(strtolower($subjectPublicId), $subjectPublicIds, true);
+    }
+
+    private function matchesUserKey(mixed $storedUserKey, ?int $userKey): bool
+    {
+        if ($userKey === null || (! is_int($storedUserKey) && ! is_string($storedUserKey))) {
+            return false;
+        }
+
+        return (string) $storedUserKey === (string) $userKey;
+    }
+
+    private function hasValue(mixed $value): bool
+    {
+        return is_string($value) ? trim($value) !== '' : $value !== null;
+    }
+
+    /**
+     * @throws RuntimeException when the stored id is not text; the message carries no value
+     */
+    private function identifier(mixed $value): string
+    {
+        if (! is_string($value) || $value === '') {
+            throw new RuntimeException('Outbound export found a malformed public id.');
+        }
+
+        return $value;
+    }
+
+    /**
+     * @throws RuntimeException when the stored id is not usable; the message carries no value
+     */
+    private function recordId(stdClass $record, string $column = 'id'): int|string
+    {
+        /** @var mixed $value */
+        $value = $record->{$column} ?? null;
+
+        if (is_int($value) || (is_string($value) && $value !== '')) {
+            return $value;
+        }
+
+        throw new RuntimeException('Outbound export found a malformed row id.');
+    }
+
+    /**
+     * @throws RuntimeException when no time names the action; the message carries no value
+     */
+    private function actionAt(mixed $value, mixed $fallback): string
+    {
+        $selected = $value ?? $fallback;
+
+        if ($selected === null) {
+            throw new RuntimeException('Outbound export found an action without a timestamp.');
+        }
+
+        return $this->instant($selected);
+    }
+
+    /**
+     * @throws RuntimeException when the stored body is not encrypted text or cannot be decrypted;
+     *                          the message carries no body or ciphertext
+     */
+    private function decryptPayload(mixed $ciphertext): ?string
+    {
+        if ($ciphertext === null) {
+            return null;
+        }
+
+        if (! is_string($ciphertext)) {
+            throw new RuntimeException('Outbound export could not decrypt a delivery payload.');
+        }
+
+        try {
+            // Laravel's `encrypted` cast uses the same encrypter without serialisation.
+            $body = Crypt::decrypt($ciphertext, false);
+        } catch (Throwable) {
+            // The framework's message can quote the stored value.
+            throw new RuntimeException('Outbound export could not decrypt a delivery payload.');
+        }
+
+        if (! is_string($body)) {
+            throw new RuntimeException('Outbound export could not decrypt a delivery payload.');
+        }
+
+        return $body;
+    }
+
+    /**
+     * @throws RuntimeException when the stored value is not a readable timestamp;
+     *                          the message carries no value
+     */
+    private function instant(mixed $value): string
+    {
+        if ($value instanceof DateTimeInterface) {
+            return $value->format(DateTimeInterface::RFC3339);
+        }
+
+        if (! is_string($value)) {
+            throw new RuntimeException('Outbound export found a malformed timestamp.');
+        }
+
+        try {
+            // A dateTime column has no zone: PHP writes UTC, so PHP reads it
+            // back in UTC whatever the product's app.timezone happens to be.
+            return (new DateTimeImmutable($value, new DateTimeZone('UTC')))->format(DateTimeInterface::RFC3339);
+        } catch (Throwable) {
+            // A parser's message quotes the malformed value.
+            throw new RuntimeException('Outbound export found a malformed timestamp.');
+        }
+    }
+
+    private function scalar(mixed $value): int|float|string|bool
+    {
+        if (is_scalar($value)) {
+            return $value;
+        }
+
+        return $this->json($value);
+    }
+
+    private function json(mixed $value): string
+    {
+        try {
+            // Query builders return JSON columns as their stored text; a
+            // decoded value from a custom driver becomes that same JSON text.
+            return json_encode($value, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            throw new RuntimeException('Outbound export found a value that is not JSON encodable.');
+        }
+    }
+}

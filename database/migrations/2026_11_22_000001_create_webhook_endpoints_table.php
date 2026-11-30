@@ -25,6 +25,17 @@ use Illuminate\Support\Facades\Schema;
  * `Authorization` token or an API key, so it is `text` under Laravel's
  * `encrypted:array` cast rather than `json`: ciphertext is not valid JSON.
  *
+ * There is no generic `schema_version` column: `payload_version` here and on a
+ * delivery, and `scheme` on a secret, are the version fields. No consumer reads
+ * a row-level version, so adding one would be an unused column (decision 3 of
+ * the pre-1.0 schema review).
+ *
+ * Every date column is a `dateTime`, including the Laravel timestamps, so no
+ * engine creates a MySQL `TIMESTAMP` with its 2038 limit and session-time-zone
+ * conversion. PHP writes the values in UTC. The Laravel timestamps are
+ * explicit non-null columns with no database default; `deleted_at` stays
+ * nullable for soft deletes.
+ *
  * Until the package's 1.0.0, schema changes edit this create migration
  * (2026-11-22 package-migrations-before-stable decision).
  */
@@ -41,12 +52,12 @@ return new class extends Migration
             $table->string('description', 500)->nullable();
             $table->string('url', 2048);
             $table->boolean('is_active')->default(true)->index();
-            $table->timestamp('disabled_at')->nullable();
+            $table->dateTime('disabled_at')->nullable();
             $table->string('disabled_reason', 32)->nullable();
-            $table->timestamp('failing_since')->nullable();
+            $table->dateTime('failing_since')->nullable();
             $table->unsignedInteger('consecutive_failures')->default(0);
-            $table->timestamp('last_success_at')->nullable();
-            $table->timestamp('last_failure_at')->nullable();
+            $table->dateTime('last_success_at')->nullable();
+            $table->dateTime('last_failure_at')->nullable();
             $table->string('payload_version', 32)->default('1');
             $table->string('legacy_profile', 64)->nullable();
             $table->boolean('https_only')->nullable();
@@ -59,13 +70,13 @@ return new class extends Migration
             // The throttle's state (standards review S7): the minute window the
             // claim counts attempts in, and since when an overload answer
             // (429, 502, 503, 504) has halved the concurrency.
-            $table->timestamp('rate_window_started_at')->nullable();
+            $table->dateTime('rate_window_started_at')->nullable();
             $table->unsignedInteger('rate_window_attempts')->default(0);
-            $table->timestamp('throttled_at')->nullable();
+            $table->dateTime('throttled_at')->nullable();
             $table->string('retry_preset', 32)->nullable();
             $table->unsignedTinyInteger('max_attempts')->nullable();
             $table->boolean('auto_disable')->nullable();
-            $table->timestamp('verified_at')->nullable();
+            $table->dateTime('verified_at')->nullable();
             // JSON columns carry no literal default: MySQL and MariaDB reject one.
             $table->text('headers')->nullable();
             $table->json('metadata')->nullable();
@@ -77,8 +88,9 @@ return new class extends Migration
                 $createdBy->constrained($usersTable)->nullOnDelete();
             }
 
-            $table->timestamps();
-            $table->softDeletes();
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
+            $table->dateTime('deleted_at')->nullable();
         });
     }
 

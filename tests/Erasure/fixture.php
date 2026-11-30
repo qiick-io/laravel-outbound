@@ -82,7 +82,7 @@ return new class implements ErasureFixture
                 'triggered_by' => 'personal',
                 // What the receiver answered can name the person the delivery is about.
                 'response_headers' => 'personal',
-                'request_id' => 'personal',
+                'receiver_request_id' => 'personal',
             ],
         ];
     }
@@ -144,7 +144,7 @@ return new class implements ErasureFixture
             'signature_schemes' => 'v1',
             'http_status' => 422,
             'response_headers' => ['x-request-id' => $email],
-            'request_id' => $username,
+            'receiver_request_id' => $username,
             'attempted_at' => CarbonImmutable::now(),
         ])->save();
         $delivered->attempts()->make()->forceFill([

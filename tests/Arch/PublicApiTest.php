@@ -14,6 +14,7 @@ use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
 use Qiick\Outbound\Enums\WebhookSignatureSchemeEnum;
+use Qiick\Outbound\Export\OutboundExporter;
 use Qiick\Outbound\Http\OutboundHttpStackData;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Ssrf\AuthorizedDestination;
@@ -174,6 +175,7 @@ it('keeps the named parameters and return types used by downstream packages', fu
     'try authorize' => [RemoteUrlGuard::class, 'tryAuthorize', ['url', 'options'], 1, 'array'],
     'browser URL' => [RemoteUrlGuard::class, 'assertBrowserUrlIsSafe', ['url', 'options'], 1, 'void'],
     'isolated outbound stack' => [OutboundHttpStackData::class, 'make', ['hostResolver', 'allowPrivateHosts', 'httpsOnly', 'limits', 'httpFactory'], 1, OutboundHttpStackData::class],
+    'personal data export' => [OutboundExporter::class, 'export', ['userId', 'userPublicId', 'publicIds', 'organisationId'], 2, 'array'],
     'claim' => [SeenWebhookIdStoreContract::class, 'claim', ['claim', 'ttlSeconds'], 2, 'bool'],
     'release' => [SeenWebhookIdStoreContract::class, 'release', ['claim'], 1, 'void'],
     'verify' => [StandardWebhookVerifier::class, 'verify', ['rawBody', 'webhookId', 'webhookTimestamp', 'webhookSignatureHeader', 'secrets', 'now', 'dedupeScope'], 7, WebhookIdClaim::class],

@@ -12,10 +12,10 @@ use Illuminate\Support\Facades\Schema;
  *
  * `event_id` is sent as `webhook-id` on every attempt, a manual redelivery
  * included (review R7), so it is unique per endpoint and compares byte for
- * byte: on MySQL and MariaDB it uses utf8mb4_bin, for the same reason as
- * `webhook_subscriptions.event_type`. Its own index serves a lookup by
- * `webhook-id` across endpoints (a consumer's support request), which the
- * (`endpoint_id`, `event_id`) unique key, led by the endpoint, cannot.
+ * byte: on MySQL and MariaDB it, like `event_type`, uses the NO PAD binary
+ * collation described in the subscriptions migration. Its own index serves a
+ * lookup by `webhook-id` across endpoints (a consumer's support request), which
+ * the (`endpoint_id`, `event_id`) unique key, led by the endpoint, cannot.
  *
  * `payload` is the exact raw body under Laravel's `encrypted` cast, kept until
  * `payload_expires_at` (the retention, 30 days at most; for a delivery about
@@ -44,21 +44,37 @@ return new class extends Migration
 {
     public function up(): void
     {
-        $isMysqlFamily = in_array(Schema::getConnection()->getDriverName(), ['mysql', 'mariadb'], true);
+        $connection = Schema::getConnection();
+        $caseExactCollation = null;
+
+        if (in_array($connection->getDriverName(), ['mysql', 'mariadb'], true)) {
+            // Laravel strips the `-MariaDB` suffix from getServerVersion(), so
+            // the driver name is the reliable signal; the version string still
+            // helps a mysql connection pointed at a MariaDB server.
+            $isMariaDatabase = $connection->getDriverName() === 'mariadb'
+                || str_contains(strtolower((string) $connection->getServerVersion()), 'mariadb');
+            $caseExactCollation = $isMariaDatabase ? 'utf8mb4_nopad_bin' : 'utf8mb4_0900_bin';
+        }
+
         $usersTable = config('outbound.webhooks.users_table');
 
-        Schema::create('webhook_deliveries', function (Blueprint $table) use ($isMysqlFamily, $usersTable): void {
+        Schema::create('webhook_deliveries', function (Blueprint $table) use ($caseExactCollation, $usersTable): void {
             $table->id();
             $table->uuid('public_id')->unique();
             $table->foreignId('endpoint_id')->constrained('webhook_endpoints')->restrictOnDelete();
             $eventId = $table->string('event_id', 191)->index();
 
-            if ($isMysqlFamily) {
-                $eventId->charset('utf8mb4')->collation('utf8mb4_bin');
+            if (is_string($caseExactCollation)) {
+                $eventId->charset('utf8mb4')->collation($caseExactCollation);
             }
 
-            $table->string('event_type', 191);
-            $table->timestamp('occurred_at');
+            $eventType = $table->string('event_type', 191);
+
+            if (is_string($caseExactCollation)) {
+                $eventType->charset('utf8mb4')->collation($caseExactCollation);
+            }
+
+            $table->dateTime('occurred_at');
             $table->string('payload_version', 32);
             $table->string('status', 16)->default('pending');
             $table->unsignedSmallInteger('attempts_count')->default(0);
@@ -84,8 +100,8 @@ return new class extends Migration
 
             $table->unsignedInteger('redelivery_requests')->default(0);
 
-            $table->timestamp('last_attempt_at')->nullable();
-            $table->timestamp('delivered_at')->nullable();
+            $table->dateTime('last_attempt_at')->nullable();
+            $table->dateTime('delivered_at')->nullable();
             $table->unsignedSmallInteger('last_http_status')->nullable();
             $table->string('last_error', 500)->nullable();
             $table->longText('payload')->nullable();
@@ -99,7 +115,8 @@ return new class extends Migration
             // their payloads. A pseudonymous reference, never sent.
             $table->uuid('subject_public_id')->nullable()->index();
             $table->json('metadata')->nullable();
-            $table->timestamps();
+            $table->dateTime('created_at');
+            $table->dateTime('updated_at');
 
             $table->unique(['endpoint_id', 'event_id']);
             $table->index(['endpoint_id', 'created_at']);

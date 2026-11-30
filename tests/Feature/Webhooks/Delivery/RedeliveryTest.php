@@ -3,9 +3,12 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
@@ -32,6 +35,14 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 
 beforeEach(function (): void {
     CarbonImmutable::setTestNow('2026-11-23 10:00:00');
+
+    // Testbench's users table has no public id; a product's does, and the
+    // redelivery event must carry that instead of the internal user key.
+    if (! Schema::hasColumn('users', 'public_id')) {
+        Schema::table('users', function (Blueprint $usersTable): void {
+            $usersTable->uuid('public_id')->nullable();
+        });
+    }
     config()->set('outbound.webhooks.retry_jitter_seconds', 0);
     Event::fake([WebhookRedeliveryRequestedEvent::class]);
     $this->transfer = new RecordingTransferHandler;
@@ -79,9 +90,14 @@ function settledDelivery(WebhookEndpoint $endpoint, string $messageId, array $at
     return $delivery->refresh();
 }
 
-function redeliveryUserId(): int
+function redeliveryUserId(?string $publicId = null): int
 {
-    return (int) DB::table('users')->insertGetId(['name' => 'Operator', 'email' => 'op-'.bin2hex(random_bytes(4)).'@example.com', 'password' => 'x']);
+    return (int) DB::table('users')->insertGetId([
+        'name' => 'Operator',
+        'email' => 'op-'.bin2hex(random_bytes(4)).'@example.com',
+        'password' => 'x',
+        'public_id' => $publicId,
+    ]);
 }
 
 it('redelivers an exhausted delivery with the same webhook-id, a fresh timestamp and its own attempt', function (): void {
@@ -181,14 +197,48 @@ it('refuses to redeliver to a deleted endpoint', function (): void {
 it('announces a single redelivery', function (): void {
     $endpoint = redeliveryEndpoint();
     $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'exhausted']);
-    $operatorId = redeliveryUserId();
+    $operatorPublicId = (string) Str::uuid7();
+    $operatorId = redeliveryUserId($operatorPublicId);
 
     app(WebhookDeliveryCoordinator::class)->redeliver($delivery, $operatorId);
 
     Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->endpointPublicId === $endpoint->public_id
         && $event->deliveryCount === 1
         && $event->trigger === WebhookAttemptTriggerEnum::Manual
-        && $event->triggeredBy === $operatorId);
+        && $event->triggeredBy === $operatorPublicId);
+});
+
+it('reports no trigger rather than an internal id when the user has no public id', function (): void {
+    $endpoint = redeliveryEndpoint();
+    $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'exhausted']);
+    $operatorId = redeliveryUserId();
+
+    app(WebhookDeliveryCoordinator::class)->redeliver($delivery, $operatorId);
+
+    Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === null);
+});
+
+it('still redelivers when the configured users table has no public id column', function (): void {
+    Schema::dropIfExists('redelivery_operators');
+    Schema::create('redelivery_operators', function (Blueprint $operatorsTable): void {
+        $operatorsTable->id();
+        $operatorsTable->string('name');
+    });
+    // The delivery's foreign key still points at the real users table; only
+    // the event's public-id lookup follows the configured table.
+    $operatorId = redeliveryUserId();
+    config()->set('outbound.webhooks.users_table', 'redelivery_operators');
+
+    try {
+        $endpoint = redeliveryEndpoint();
+        $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'exhausted']);
+
+        expect(app(WebhookDeliveryCoordinator::class)->redeliver($delivery, $operatorId))->toBeTrue();
+        Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === null);
+    } finally {
+        config()->set('outbound.webhooks.users_table', 'users');
+        Schema::dropIfExists('redelivery_operators');
+    }
 });
 
 it('redelivers every delivery of an endpoint in a time range with the given statuses', function (): void {
@@ -201,7 +251,8 @@ it('redelivers every delivery of an endpoint in a time range with the given stat
     $pruned = settledDelivery($endpoint, 'msg_pruned', ['status' => 'exhausted', 'created_at' => '2026-11-22 12:00:00', 'payload' => null]);
     $otherEndpoint = WebhookDelivery::query()->where('endpoint_id', $other->id)->where('event_id', 'msg_in')->sole();
     $otherEndpoint->forceFill(['status' => 'exhausted', 'next_attempt_at' => null])->save();
-    $operatorId = redeliveryUserId();
+    $operatorPublicId = (string) Str::uuid7();
+    $operatorId = redeliveryUserId($operatorPublicId);
 
     $count = app(WebhookDeliveryCoordinator::class)->redeliverRange(
         $endpoint,
@@ -226,7 +277,7 @@ it('redelivers every delivery of an endpoint in a time range with the given stat
 
     Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->deliveryCount === 1
         && $event->trigger === WebhookAttemptTriggerEnum::Bulk
-        && $event->triggeredBy === $operatorId);
+        && $event->triggeredBy === $operatorPublicId);
 });
 
 it('redelivers pending deliveries in a range now, keeping their schedule', function (): void {
