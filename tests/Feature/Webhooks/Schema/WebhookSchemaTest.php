@@ -18,6 +18,8 @@ function insertEndpointRow(array $overrides = []): int
     return (int) DB::table('webhook_endpoints')->insertGetId([
         'public_id' => (string) Str::uuid7(),
         'url' => 'https://hooks.example.com/receive',
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
         ...$overrides,
     ]);
 }
@@ -35,6 +37,8 @@ function insertDeliveryRow(int $endpointId, string $eventId = 'msg_1'): int
         'payload_hash' => str_repeat('a', 64),
         'payload_bytes' => 2,
         'payload_expires_at' => '2026-12-22 10:00:00',
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
     ]);
 }
 
@@ -48,6 +52,7 @@ function insertAttemptRow(int $deliveryId, int $attempt = 1): int
         'webhook_timestamp' => 1_763_800_000,
         'signature_schemes' => 'v1',
         'attempted_at' => '2026-11-22 10:00:00.123',
+        'created_at' => '2026-11-22 10:00:00.123',
     ]);
 }
 
@@ -80,9 +85,13 @@ it('creates the five tables with the standard fixed names and every column of th
         'id', 'public_id', 'delivery_id', 'attempt', 'trigger', 'triggered_by', 'status', 'webhook_timestamp',
         'signature_schemes', 'secret_public_ids', 'pinned_address', 'http_status', 'error_code', 'error_message',
         'retry_after_seconds', 'response_headers', 'response_bytes', 'duration_ms',
-        'request_id', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at',
+        'receiver_request_id', 'trace_id', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at',
     ]],
 ]);
+
+it('indexes the attempt trace id, so a trace finds its attempts', function (): void {
+    expect(Schema::hasIndex('webhook_delivery_attempts', ['trace_id']))->toBeTrue();
+});
 
 it('omits response bodies and excerpts from the attempt schema', function (): void {
     expect(Schema::hasColumn('webhook_delivery_attempts', 'response_excerpt'))->toBeFalse();
@@ -92,7 +101,12 @@ it('applies the documented column defaults', function (): void {
     $endpointId = insertEndpointRow();
     $deliveryId = insertDeliveryRow($endpointId);
     insertAttemptRow($deliveryId);
-    DB::table('webhook_endpoint_secrets')->insert(['public_id' => (string) Str::uuid7(), 'endpoint_id' => $endpointId]);
+    DB::table('webhook_endpoint_secrets')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'endpoint_id' => $endpointId,
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
+    ]);
 
     $endpoint = DB::table('webhook_endpoints')->first();
     $secret = DB::table('webhook_endpoint_secrets')->first();
@@ -113,6 +127,39 @@ it('applies the documented column defaults', function (): void {
         ->and($attempt->trigger)->toBe('schedule');
 });
 
+it('refuses null creation and update timestamps in every table', function (string $table, string $column): void {
+    $endpointId = insertEndpointRow();
+    $deliveryId = insertDeliveryRow($endpointId);
+    insertAttemptRow($deliveryId);
+    DB::table('webhook_endpoint_secrets')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'endpoint_id' => $endpointId,
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
+    ]);
+    DB::table('webhook_subscriptions')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'endpoint_id' => $endpointId,
+        'event_type' => '*',
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
+    ]);
+
+    $rowId = (int) DB::table($table)->value('id');
+
+    expect(fn () => DB::table($table)->where('id', $rowId)->update([$column => null]))->toThrow(QueryException::class);
+})->with([
+    'endpoints created_at' => ['webhook_endpoints', 'created_at'],
+    'endpoints updated_at' => ['webhook_endpoints', 'updated_at'],
+    'secrets created_at' => ['webhook_endpoint_secrets', 'created_at'],
+    'secrets updated_at' => ['webhook_endpoint_secrets', 'updated_at'],
+    'subscriptions created_at' => ['webhook_subscriptions', 'created_at'],
+    'subscriptions updated_at' => ['webhook_subscriptions', 'updated_at'],
+    'deliveries created_at' => ['webhook_deliveries', 'created_at'],
+    'deliveries updated_at' => ['webhook_deliveries', 'updated_at'],
+    'attempts created_at' => ['webhook_delivery_attempts', 'created_at'],
+]);
+
 it('requires a body expiry on every delivery, so the prune can always delete the row', function (): void {
     $endpointId = insertEndpointRow();
 
@@ -126,6 +173,8 @@ it('requires a body expiry on every delivery, so the prune can always delete the
         'max_attempts' => 10,
         'payload_hash' => str_repeat('a', 64),
         'payload_bytes' => 2,
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
     ]))->toThrow(QueryException::class);
 });
 
@@ -142,6 +191,8 @@ it('keeps one subscription per endpoint and event type, compared case-sensitivel
         'public_id' => (string) Str::uuid7(),
         'endpoint_id' => $endpointId,
         'event_type' => $eventType,
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
     ]);
 
     $subscribe('invoice.paid');
@@ -180,7 +231,12 @@ it('refuses a duplicate public id in every table', function (): void {
 
 it('refuses to delete an endpoint that still has secrets', function (): void {
     $endpointId = insertEndpointRow();
-    DB::table('webhook_endpoint_secrets')->insert(['public_id' => (string) Str::uuid7(), 'endpoint_id' => $endpointId]);
+    DB::table('webhook_endpoint_secrets')->insert([
+        'public_id' => (string) Str::uuid7(),
+        'endpoint_id' => $endpointId,
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
+    ]);
 
     expect(fn () => DB::table('webhook_endpoints')->delete($endpointId))->toThrow(QueryException::class);
 });
@@ -198,6 +254,8 @@ it('removes subscriptions with their endpoint and attempts with their delivery',
         'public_id' => (string) Str::uuid7(),
         'endpoint_id' => $endpointId,
         'event_type' => '*',
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
     ]);
     $deliveryId = insertDeliveryRow(insertEndpointRow());
     insertAttemptRow($deliveryId);

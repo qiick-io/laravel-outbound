@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Testing\FakeHostResolver;
 
 /**
@@ -60,27 +60,27 @@ dataset('cloud metadata ipv4 spellings', [
 
 it('refuses every spelling of the ipv4 metadata address, whatever the setting', function (string $url, bool $allowPrivate): void {
     expect(fn () => ssrfGuardResolving($allowPrivate)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with('metadata ipv4 spellings')->with('private host setting');
 
 it('reads an ipv4 spelling as the address it is, and never looks it up as a name', function (string $url, bool $allowPrivate): void {
     expect(fn () => ssrfGuardThatMustNotResolve($allowPrivate)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with('metadata ipv4 spellings')->with('private host setting');
 
 it('refuses every spelling of the alibaba and oracle metadata addresses, whatever the setting', function (string $url, bool $allowPrivate): void {
     expect(fn () => ssrfGuardResolving($allowPrivate)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with('cloud metadata ipv4 spellings')->with('private host setting');
 
 it('reads an alibaba or oracle metadata spelling as the address it is, and never looks it up as a name', function (string $url, bool $allowPrivate): void {
     expect(fn () => ssrfGuardThatMustNotResolve($allowPrivate)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with('cloud metadata ipv4 spellings')->with('private host setting');
 
 it('refuses an ipv4 address that is not written in dotted decimal, whatever the setting', function (string $url, bool $allowPrivate): void {
     expect(fn () => ssrfGuardThatMustNotResolve($allowPrivate)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'short form, link local (169.254.255.254)' => 'https://169.254.65534/token',
     'short form, public (1.0.0.1)' => 'https://1.1/token',
@@ -108,12 +108,12 @@ it('still treats a name that only looks numeric as a name', function (string $ur
 it('refuses a host idn_to_ascii cannot canonicalise (empty DNS label)', function (): void {
     // Design: reject when IDN conversion fails. `1..2` is not curl-IPv4 either.
     expect(fn () => ssrfGuardResolving()->authorize('https://1..2/token'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('refuses a hostname that resolves to the metadata address, whatever the setting', function (array $addresses, bool $allowPrivate): void {
     expect(fn () => ssrfGuardResolving($allowPrivate, $addresses)->authorize('https://metadata.attacker.example/latest/meta-data/'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'ec2 ipv4' => [['169.254.169.254']],
     'ec2 ipv6' => [['fd00:ec2::254']],
@@ -125,7 +125,7 @@ it('refuses a hostname that resolves to the metadata address, whatever the setti
 
 it('refuses a hostname that resolves to an alibaba or oracle metadata address, whatever the setting', function (array $addresses, bool $allowPrivate): void {
     expect(fn () => ssrfGuardResolving($allowPrivate, $addresses)->authorize('https://metadata.attacker.example/latest/meta-data/'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'alibaba ipv4' => [['100.100.100.200']],
     'alibaba ipv4 mapped' => [['::ffff:100.100.100.200']],
@@ -143,7 +143,7 @@ it('refuses a hostname that resolves to an alibaba or oracle metadata address, w
 
 it('keeps the metadata names blocked with a trailing dot', function (string $url, bool $allowPrivate): void {
     expect(fn () => ssrfGuardResolving($allowPrivate)->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'gce metadata name' => 'https://metadata.google.internal./computeMetadata/v1/',
     'bare metadata name' => 'https://metadata./computeMetadata/v1/',
@@ -151,7 +151,7 @@ it('keeps the metadata names blocked with a trailing dot', function (string $url
 
 it('keeps the blocked names blocked with a trailing dot', function (string $url): void {
     expect(fn () => ssrfGuardResolving()->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'localhost' => 'https://localhost./token',
     'an internal name' => 'https://redis.internal./token',
@@ -161,7 +161,7 @@ it('keeps the blocked names blocked with a trailing dot', function (string $url)
 it('blocks every blocked hostname form without relying on DNS failure', function (string $url): void {
     // Resolver would authorise: refusal must come from isBlockedHostName.
     expect(fn () => ssrfGuardResolving()->authorize($url))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with([
     'localhost' => 'https://localhost/token',
     'localhost.localdomain' => 'https://localhost.localdomain/token',
@@ -197,17 +197,17 @@ it('pins every destination it authorises to exactly one checked address', functi
 
 it('refuses a host that is nothing but the root dot', function (): void {
     expect(fn () => ssrfGuardThatMustNotResolve()->authorize('https://./token'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('refuses a host that does not resolve, whatever the setting, because there is nothing to pin', function (bool $allowPrivate): void {
     expect(fn () => ssrfGuardResolving($allowPrivate, [])->authorize('https://nxdomain.example.com/token'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 })->with('private host setting');
 
 it('never pins a resolver answer that is not an address', function (bool $allowPrivate): void {
     expect(fn () => ssrfGuardResolving($allowPrivate, ['metadata.google.internal'])->authorize('https://cname.example.com/token'))
-        ->toThrow(UnsafeUrl::class)
+        ->toThrow(UnsafeUrlException::class)
         ->and(ssrfGuardResolving($allowPrivate, ['metadata.google.internal', '93.184.216.34'])->authorize('https://cname.example.com/token')->pinnedAddress)
         ->toBe('93.184.216.34');
 })->with('private host setting');
@@ -218,7 +218,7 @@ it('checks every record of a hostname, and pins one of them, ipv4 first', functi
     expect(ssrfGuardResolving(false, $addresses)->authorize('https://many.example.com/token')->pinnedAddress)
         ->toBe('93.184.216.34')
         ->and(fn () => ssrfGuardResolving(false, [...$addresses, '10.0.0.5'])->authorize('https://many.example.com/token'))
-        ->toThrow(UnsafeUrl::class);
+        ->toThrow(UnsafeUrlException::class);
 });
 
 it('pins default scheme ports as :443 and :80 in CONNECT_TO', function (): void {
@@ -234,7 +234,7 @@ it('pins default scheme ports as :443 and :80 in CONNECT_TO', function (): void 
 it('resolves once per authorize and returns CONNECT_TO for the checked address', function (): void {
     // One-element array as a mutable box (PHP cannot capture int by ref in ctor).
     $box = [0];
-    $resolver = new class($box) implements HostResolver
+    $resolver = new class($box) implements HostResolverContract
     {
         /** @param  array{0: int}  $box */
         public function __construct(private array &$box) {}
@@ -253,7 +253,7 @@ it('resolves once per authorize and returns CONNECT_TO for the checked address',
     expect($first->curlConnectToEntry)->toBe('::93.184.216.34:443')
         ->and($box[0])->toBe(1)
         ->and(fn () => $guard->authorize('https://rebind.example.com/token'))
-        ->toThrow(UnsafeUrl::class)
+        ->toThrow(UnsafeUrlException::class)
         ->and($box[0])->toBe(2);
 });
 

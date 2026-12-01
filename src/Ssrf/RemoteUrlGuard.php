@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Ssrf;
 
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Symfony\Component\HttpFoundation\IpUtils;
 
@@ -12,110 +12,143 @@ use Symfony\Component\HttpFoundation\IpUtils;
  * Canonical SSRF guard for every server-side fetch of a user- or config-supplied
  * URL. Superset of signaculum WebhookUrlGuardService and oidc RemoteUrlGuardService.
  *
- * Normative evaluation order is in the package design (2026-11-20). Every
+ * Checks run from the URL shape to the resolved addresses, so a malformed or
+ * credential-bearing URL is refused before any host or DNS lookup. Every
  * authorised destination returns exactly one pin for CURLOPT_CONNECT_TO.
  *
  * @api
  */
 final class RemoteUrlGuard
 {
+    /** The longest URL accepted, in bytes: longer ones are refused before parsing. */
+    private const MAX_URL_LENGTH = 2048;
+
+    private const HTTPS_PORT = 443;
+
+    private const HTTP_PORT = 80;
+
     /** @internal Resolve the production service from the container. */
     public function __construct(
-        private HostResolver $hostResolver,
+        private HostResolverContract $hostResolver,
         private bool $allowPrivateHosts = false,
         private bool $httpsOnly = false,
         private ?MetadataPolicyContract $metadataPolicy = null,
     ) {}
 
     /**
-     * @throws UnsafeUrl
+     * @throws UnsafeUrlException
      */
     public function authorize(string $url, UrlGuardOptions $options = new UrlGuardOptions): AuthorizedDestination
     {
         // The guard's setting (ssrf.allow_private_hosts) is the ceiling: a call can only narrow it.
         $allowPrivate = $this->allowPrivateHosts && ($options->allowPrivateHosts ?? true);
-        $httpsOnly = $options->httpsOnly || $this->httpsOnly;
-
         $trimmed = trim($url);
+        $parsed = $this->parsedUrl($trimmed, $options->httpsOnly || $this->httpsOnly);
 
-        if ($trimmed === '') {
-            throw new UnsafeUrl('URL is required.');
+        $host = $this->normalizeHost($parsed['host']);
+
+        $this->assertHostAndPortAllowed($host, $parsed['port'], $parsed['scheme'], $options);
+
+        // A literal IP needs no DNS and is pinned to itself. The metadata and
+        // blocked-address checks still apply so an IPv6 literal cannot smuggle
+        // a mapped private address past the name-based checks.
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            if ($this->isDisallowedAddress($host, $allowPrivate)) {
+                throw new UnsafeUrlException('Host is not allowed.');
+            }
+
+            return $this->destination($trimmed, $host, $parsed['port'], $host);
         }
 
-        if (strlen($trimmed) > self::maxUrlLength()) {
-            throw new UnsafeUrl('URL is too long.');
+        // Blocked names only when private hosts are off (oidc/signaculum): with
+        // private on, `localhost` may resolve to loopback and be pinned.
+        if (! $allowPrivate && $this->isBlockedHostName($host)) {
+            throw new UnsafeUrlException('Host is not allowed.');
+        }
+
+        $resolvedAddresses = $this->canonicalAddresses($this->hostResolver->resolve($host));
+
+        if ($resolvedAddresses === []) {
+            throw new UnsafeUrlException('Host could not be resolved.');
+        }
+
+        foreach ($resolvedAddresses as $address) {
+            if ($this->isDisallowedAddress($address, $allowPrivate)) {
+                throw new UnsafeUrlException('Host resolves to a disallowed address.');
+            }
+        }
+
+        return $this->destination($trimmed, $host, $parsed['port'], $this->preferredPinnedAddress($resolvedAddresses));
+    }
+
+    /**
+     * Shape, credentials and scheme checks, in that order: a malformed URL is
+     * reported as such before any host or policy check can read from it.
+     *
+     * @return array{host: string, port: int, scheme: string}
+     *
+     * @throws UnsafeUrlException
+     */
+    private function parsedUrl(string $trimmed, bool $httpsOnly): array
+    {
+        if ($trimmed === '') {
+            throw new UnsafeUrlException('URL is required.');
+        }
+
+        if (strlen($trimmed) > self::MAX_URL_LENGTH) {
+            throw new UnsafeUrlException('URL is too long.');
         }
 
         // isset() on the false parse_url() returns for a malformed URL is false too.
         $parts = parse_url($trimmed);
+
         if (! isset($parts['scheme'], $parts['host'])) {
-            throw new UnsafeUrl('URL is not absolute.');
+            throw new UnsafeUrlException('URL is not absolute.');
         }
 
         if (isset($parts['user']) || isset($parts['pass'])) {
-            throw new UnsafeUrl('URL must not contain credentials.');
+            throw new UnsafeUrlException('URL must not contain credentials.');
         }
 
         $scheme = strtolower($parts['scheme']);
 
         if ($httpsOnly) {
             if ($scheme !== 'https') {
-                throw new UnsafeUrl('Only https URLs are allowed.');
+                throw new UnsafeUrlException('Only https URLs are allowed.');
             }
         } elseif (! in_array($scheme, ['https', 'http'], true)) {
-            throw new UnsafeUrl('Only http and https URLs are allowed.');
+            throw new UnsafeUrlException('Only http and https URLs are allowed.');
         }
 
-        $rawHost = strtolower($parts['host']);
-        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
+        return [
+            'host' => strtolower($parts['host']),
+            'port' => $parts['port'] ?? ($scheme === 'https' ? self::HTTPS_PORT : self::HTTP_PORT),
+            'scheme' => $scheme,
+        ];
+    }
 
-        $host = $this->normalizeHost($rawHost);
-
+    /**
+     * @throws UnsafeUrlException
+     */
+    private function assertHostAndPortAllowed(string $host, int $port, string $scheme, UrlGuardOptions $options): void
+    {
         if ($options->portPolicy !== null && ! $options->portPolicy->allows($port, $scheme)) {
-            throw new UnsafeUrl('Port is not allowed.');
+            throw new UnsafeUrlException('Port is not allowed.');
         }
 
         if ($this->isMetadataHost($host) || $this->isAlwaysBlockedTransition($host)) {
-            throw new UnsafeUrl('Host is not allowed.');
+            throw new UnsafeUrlException('Host is not allowed.');
         }
 
-        if ($options->enforceHostAllowlist) {
-            $allowed = array_map($this->allowlistForm(...), $options->hostAllowlist);
-
-            if ($allowed === [] || ! in_array($host, $allowed, true)) {
-                throw new UnsafeUrl('Host is not on the allowlist.');
-            }
+        if (! $options->enforceHostAllowlist) {
+            return;
         }
 
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            if ($this->isDisallowedAddress($host, $allowPrivate)) {
-                throw new UnsafeUrl('Host is not allowed.');
-            }
+        $allowed = array_map($this->allowlistForm(...), $options->hostAllowlist);
 
-            return $this->destination($trimmed, $host, $port, $host);
+        if ($allowed === [] || ! in_array($host, $allowed, true)) {
+            throw new UnsafeUrlException('Host is not on the allowlist.');
         }
-
-        // Blocked names only when private hosts are off (oidc/signaculum): with
-        // private on, `localhost` may resolve to loopback and be pinned.
-        if (! $allowPrivate && $this->isBlockedHostName($host)) {
-            throw new UnsafeUrl('Host is not allowed.');
-        }
-
-        $resolvedAddresses = $this->canonicalAddresses($this->hostResolver->resolve($host));
-
-        if ($resolvedAddresses === []) {
-            throw new UnsafeUrl('Host could not be resolved.');
-        }
-
-        foreach ($resolvedAddresses as $address) {
-            if ($this->isDisallowedAddress($address, $allowPrivate)) {
-                throw new UnsafeUrl('Host resolves to a disallowed address.');
-            }
-        }
-
-        $pinned = $this->preferredPinnedAddress($resolvedAddresses);
-
-        return $this->destination($trimmed, $host, $port, $pinned);
     }
 
     /**
@@ -125,7 +158,7 @@ final class RemoteUrlGuard
     {
         try {
             return ['ok' => true, 'destination' => $this->authorize($url, $options)];
-        } catch (UnsafeUrl $exception) {
+        } catch (UnsafeUrlException $exception) {
             return ['ok' => false, 'reason' => $exception->reason()];
         }
     }
@@ -135,35 +168,14 @@ final class RemoteUrlGuard
      * stops a hostile document from redirecting to javascript: or plain http
      * when httpsOnly is on.
      *
-     * @throws UnsafeUrl
+     * @throws UnsafeUrlException
      */
     public function assertBrowserUrlIsSafe(string $url, UrlGuardOptions $options = new UrlGuardOptions): void
     {
-        $httpsOnly = $options->httpsOnly || $this->httpsOnly;
-        $trimmed = trim($url);
-
-        if ($trimmed === '' || strlen($trimmed) > self::maxUrlLength()) {
-            throw new UnsafeUrl($trimmed === '' ? 'URL is required.' : 'URL is too long.');
-        }
-
-        $parts = parse_url($trimmed);
-        if (! isset($parts['scheme'], $parts['host'])) {
-            throw new UnsafeUrl('URL is not absolute.');
-        }
-
-        if (isset($parts['user']) || isset($parts['pass'])) {
-            throw new UnsafeUrl('URL must not contain credentials.');
-        }
-
-        $scheme = strtolower($parts['scheme']);
-
-        if ($httpsOnly) {
-            if ($scheme !== 'https') {
-                throw new UnsafeUrl('Only https URLs are allowed.');
-            }
-        } elseif (! in_array($scheme, ['https', 'http'], true)) {
-            throw new UnsafeUrl('Only http and https URLs are allowed.');
-        }
+        // A browser never connects through this guard; only the shape and the
+        // scheme matter, so a hostile document cannot redirect to javascript:
+        // or to plain http when httpsOnly is on.
+        $this->parsedUrl(trim($url), $options->httpsOnly || $this->httpsOnly);
     }
 
     /**
@@ -180,13 +192,13 @@ final class RemoteUrlGuard
 
         try {
             return $this->normalizeHost(strtolower($entry));
-        } catch (UnsafeUrl) {
+        } catch (UnsafeUrlException) {
             return strtolower($entry);
         }
     }
 
     /**
-     * @throws UnsafeUrl
+     * @throws UnsafeUrlException
      */
     private function normalizeHost(string $host): string
     {
@@ -195,7 +207,7 @@ final class RemoteUrlGuard
             $literal = $this->unwrapIpv6Literal($host);
 
             if ($literal === null) {
-                throw new UnsafeUrl('URL is invalid.');
+                throw new UnsafeUrlException('URL is invalid.');
             }
 
             return $literal;
@@ -204,20 +216,20 @@ final class RemoteUrlGuard
         $name = str_ends_with($host, '.') ? substr($host, 0, -1) : $host;
 
         if ($name === '') {
-            throw new UnsafeUrl('URL is invalid.');
+            throw new UnsafeUrlException('URL is invalid.');
         }
 
         $ipv4 = $this->readIpv4Address($name);
 
         if ($ipv4 !== null) {
             if ($this->isMetadataHost($ipv4)) {
-                throw new UnsafeUrl('Host is not allowed.');
+                throw new UnsafeUrlException('Host is not allowed.');
             }
 
             // Non-dotted-decimal spellings and trailing-dot address hosts are
             // refused after the metadata check (oidc/signaculum behaviour).
             if ($ipv4 !== $host) {
-                throw new UnsafeUrl('URL is invalid.');
+                throw new UnsafeUrlException('URL is invalid.');
             }
 
             return $ipv4;
@@ -234,7 +246,7 @@ final class RemoteUrlGuard
         );
 
         if ($ascii === false) {
-            throw new UnsafeUrl('URL is invalid.');
+            throw new UnsafeUrlException('URL is invalid.');
         }
 
         // One root dot, written or mapped from an ideographic full stop.
@@ -246,7 +258,7 @@ final class RemoteUrlGuard
         // (curl and S3 accept them), nothing else and never empty; an IP must
         // arrive as a URL IP literal, never through IDN mapping.
         if (preg_match('/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/D', $ascii) !== 1 || $this->readIpv4Address($ascii) !== null) {
-            throw new UnsafeUrl('URL is invalid.');
+            throw new UnsafeUrlException('URL is invalid.');
         }
 
         return $ascii;
@@ -266,8 +278,9 @@ final class RemoteUrlGuard
     }
 
     /**
-     * NAT64 / 6to4 / Teredo: design allows rejecting the whole prefix outright
-     * (chosen here) rather than extracting and re-checking embedded IPv4.
+     * NAT64 / 6to4 / Teredo: the whole prefix is rejected rather than the
+     * embedded IPv4 address extracted and re-checked, so no decoding mistake
+     * can let a private address through.
      * IpUtils matches IPv6 prefixes only against IPv6 addresses, so a name or
      * an IPv4 address never matches.
      */
@@ -541,13 +554,5 @@ final class RemoteUrlGuard
             '2002::/16', // 6to4 (RFC 3056) — rejected outright
             '2001:0::/32', // Teredo (RFC 4380)
         ];
-    }
-
-    /**
-     * The longest URL accepted, in bytes.
-     */
-    private static function maxUrlLength(): int
-    {
-        return 2048;
     }
 }

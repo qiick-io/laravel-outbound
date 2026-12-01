@@ -166,6 +166,7 @@ it('keeps the body hash and every other binding out of a failed delivery save', 
     }
 
     $chainMessages = [];
+
     for ($link = $thrown; $link !== null; $link = $link->getPrevious()) {
         $chainMessages[] = $link->getMessage();
     }
@@ -259,6 +260,7 @@ it('keeps the bindings out of a deadlock, inside or outside a product transactio
 
     $chain = '';
     $chainClasses = [];
+
     for ($link = $thrown; $link !== null; $link = $link->getPrevious()) {
         $chain .= $link->getMessage()."\n";
         $chainClasses[] = $link::class;

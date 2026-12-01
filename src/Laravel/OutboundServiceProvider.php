@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Laravel;
 
-use Illuminate\Console\Application as Artisan;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -15,13 +14,15 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Qiick\Outbound\Console\Commands\CheckOutboundCommand;
-use Qiick\Outbound\Console\Commands\PruneWebhookPayloadsCommand;
+use Qiick\Outbound\Console\Commands\PruneWebhookDeliveriesCommand;
 use Qiick\Outbound\Console\Commands\WorkWebhookDeliveriesCommand;
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
+use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
@@ -38,11 +39,11 @@ use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
 use Qiick\Outbound\Webhooks\DatabaseWebhookSecretResolver;
 use Qiick\Outbound\Webhooks\EndpointCreatorRecipients;
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStore;
+use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookException;
-use Qiick\Outbound\Webhooks\WebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 /**
  * Auto-discovered Laravel service provider for qiick/laravel-outbound.
@@ -58,10 +59,22 @@ final class OutboundServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__.'/../../config/outbound.php', 'outbound');
 
-        $this->app->singleton(HostResolver::class, DnsHostResolver::class);
+        $this->registerHttpStack();
+        $this->registerWebhookVerification();
+        $this->registerDeliveryWorkers();
+    }
+
+    /**
+     * The SSRF guard and the pinned client that every outbound request (webhook
+     * or otherwise) goes through. The Factory is private so a product's global
+     * Http options cannot replace the curl wrap.
+     */
+    private function registerHttpStack(): void
+    {
+        $this->app->singleton(HostResolverContract::class, DnsHostResolver::class);
 
         $this->app->singleton(RemoteUrlGuard::class, function (Application $app): RemoteUrlGuard {
-            $resolver = $app->make(HostResolver::class);
+            $resolver = $app->make(HostResolverContract::class);
             $config = $app->make(ConfigRepository::class);
 
             return new RemoteUrlGuard(
@@ -82,8 +95,6 @@ final class OutboundServiceProvider extends ServiceProvider
             );
         });
 
-        // Private Factory — never the shared Http facade factory, so
-        // Http::globalOptions(['handler' => ...]) cannot replace our curl wrap.
         $this->app->singleton(PinnedHttpClient::class, function (Application $app): PinnedHttpClient {
             $egressProxy = $app->make(ConfigRepository::class)->get('outbound.http.egress_proxy');
 
@@ -97,8 +108,16 @@ final class OutboundServiceProvider extends ServiceProvider
                 events: $app->make(EventDispatcher::class),
             );
         });
+    }
 
-        $this->app->singleton(SeenWebhookIdStore::class, function (Application $app): SeenWebhookIdStore {
+    /**
+     * Signing, verification, deduplication and secret rotation. The dedupe
+     * store refuses a process-local cache outside tests: a replay on another
+     * worker would otherwise pass verification.
+     */
+    private function registerWebhookVerification(): void
+    {
+        $this->app->singleton(SeenWebhookIdStoreContract::class, function (Application $app): SeenWebhookIdStoreContract {
             // ArrayStore is atomic but process-local — allow only in the testing env.
             return new CacheSeenWebhookIdStore(
                 $app->make(CacheRepository::class),
@@ -124,18 +143,36 @@ final class OutboundServiceProvider extends ServiceProvider
                 maxPayloadBytes: $this->configInt($config, 'outbound.webhooks.max_payload_bytes'),
                 maxSignatures: $this->configInt($config, 'outbound.webhooks.max_signatures'),
                 maxSecrets: $this->configInt($config, 'outbound.webhooks.max_secrets'),
-                seenIds: $app->make(SeenWebhookIdStore::class),
+                seenIds: $app->make(SeenWebhookIdStoreContract::class),
             );
         });
 
-        $this->app->singleton(WebhookSecretResolver::class, function (Application $app): WebhookSecretResolver {
+        $this->app->singleton(WebhookSecretResolverContract::class, function (Application $app): WebhookSecretResolverContract {
             return new DatabaseWebhookSecretResolver(
                 allowRawLegacySecret: $this->configBool($app->make(ConfigRepository::class), 'outbound.webhooks.allow_raw_legacy_secret'),
             );
         });
 
+        $this->app->singleton(SecretRotator::class, function (Application $app): SecretRotator {
+            $config = $app->make(ConfigRepository::class);
+
+            return new SecretRotator(
+                maxSecrets: $this->configInt($config, 'outbound.webhooks.max_secrets'),
+                defaultGraceSeconds: $this->configInt($config, 'outbound.webhooks.secret_rotation_grace_seconds'),
+            );
+        });
+    }
+
+    /**
+     * Persistence, retry scheduling and the coordinator the worker calls.
+     * Every configured value is read through the typed helpers so a wrong type
+     * stops the boot instead of the first delivery.
+     */
+    private function registerDeliveryWorkers(): void
+    {
         $this->app->singleton(DatabaseDeliveryStore::class, function (Application $app): DatabaseDeliveryStore {
-            $scopeColumn = $app->make(ConfigRepository::class)->get('outbound.webhooks.scope_column');
+            $config = $app->make(ConfigRepository::class);
+            $scopeColumn = $config->get('outbound.webhooks.scope_column');
 
             if ($scopeColumn !== null && ! is_string($scopeColumn)) {
                 throw new InvalidArgumentException('outbound.webhooks.scope_column must be a string.');
@@ -143,8 +180,8 @@ final class OutboundServiceProvider extends ServiceProvider
 
             return new DatabaseDeliveryStore(
                 scopeColumn: $scopeColumn !== null && $scopeColumn !== '' ? $scopeColumn : null,
-                payloadRetentionDays: $this->configInt($app->make(ConfigRepository::class), 'outbound.webhooks.payload_retention_days'),
-                deliveryRetentionDays: $this->configInt($app->make(ConfigRepository::class), 'outbound.webhooks.delivery_retention_days'),
+                payloadRetentionDays: $this->configInt($config, 'outbound.webhooks.payload_retention_days'),
+                deliveryRetentionDays: $this->configInt($config, 'outbound.webhooks.delivery_retention_days'),
             );
         });
 
@@ -169,12 +206,14 @@ final class OutboundServiceProvider extends ServiceProvider
             );
         });
 
+        $this->app->singleton(UserPublicIdResolverContract::class, DatabaseUserPublicIdResolver::class);
+
         $this->app->singleton(WebhookDeliveryCoordinator::class, function (Application $app): WebhookDeliveryCoordinator {
             $config = $app->make(ConfigRepository::class);
 
             return new WebhookDeliveryCoordinator(
                 $app->make(DatabaseDeliveryStore::class),
-                $app->make(WebhookSecretResolver::class),
+                $app->make(WebhookSecretResolverContract::class),
                 $app->make(StandardWebhookSigner::class),
                 $app->make(PinnedHttpClient::class),
                 $app->make(RetryPolicy::class),
@@ -187,16 +226,8 @@ final class OutboundServiceProvider extends ServiceProvider
                 exceptionHandler: $app->make(ExceptionHandler::class),
                 disablePolicy: $app->make(EndpointDisablePolicy::class),
                 events: $app->make(EventDispatcher::class),
+                userPublicIdResolver: $app->make(UserPublicIdResolverContract::class),
                 legacyProfiles: $this->legacyProfiles($app, $config),
-            );
-        });
-
-        $this->app->singleton(SecretRotator::class, function (Application $app): SecretRotator {
-            $config = $app->make(ConfigRepository::class);
-
-            return new SecretRotator(
-                maxSecrets: $this->configInt($config, 'outbound.webhooks.max_secrets'),
-                defaultGraceSeconds: $this->configInt($config, 'outbound.webhooks.secret_rotation_grace_seconds'),
             );
         });
     }
@@ -204,7 +235,8 @@ final class OutboundServiceProvider extends ServiceProvider
     /**
      * The webhook tables are mandatory, so the package loads its own
      * migrations unless `outbound.migrations.load` is off; a product that
-     * turns it off publishes them instead (standards review R1).
+     * turns it off publishes them instead, so every product runs the same
+     * schema.
      *
      * Every `outbound.*` value is read once here, so a value of the wrong
      * type stops the boot naming its key (fleet convention F1) instead of
@@ -238,6 +270,7 @@ final class OutboundServiceProvider extends ServiceProvider
         // checked here against their shipped types.
         $this->assertConfigTypes($config);
         $this->defaultRetryPreset($config);
+
         // Off means off (F3): no listener and no recipients binding when the
         // product sends its own notice. A product binds its own recipients
         // to choose who hears of a disabled endpoint.
@@ -267,13 +300,7 @@ final class OutboundServiceProvider extends ServiceProvider
 
             $this->publishesMigrations([$migrationsPath => database_path('migrations')], 'outbound-migrations');
 
-            $this->commands([WorkWebhookDeliveriesCommand::class, PruneWebhookPayloadsCommand::class, CheckOutboundCommand::class]);
-
-            // shortcut: remove before 1.0.0-rc.1. Keep beta schedules running in the meantime.
-            Artisan::starting(static function (Artisan $artisan): void {
-                $artisan->add((new WorkWebhookDeliveriesCommand)->setName(WorkWebhookDeliveriesCommand::LEGACY_NAME)->setHidden());
-                $artisan->add((new PruneWebhookPayloadsCommand)->setName(PruneWebhookPayloadsCommand::LEGACY_NAME)->setHidden());
-            });
+            $this->commands([WorkWebhookDeliveriesCommand::class, PruneWebhookDeliveriesCommand::class, CheckOutboundCommand::class]);
         }
     }
 

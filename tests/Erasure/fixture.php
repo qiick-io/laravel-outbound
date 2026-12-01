@@ -5,8 +5,8 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
@@ -78,11 +78,11 @@ return new class implements ErasureFixture
             'webhook_delivery_attempts' => [
                 ...self::other(['id', 'public_id', 'delivery_id', 'attempt', 'trigger', 'status', 'webhook_timestamp', 'signature_schemes',
                     'secret_public_ids', 'pinned_address', 'http_status', 'error_code', 'error_message', 'retry_after_seconds',
-                    'response_bytes', 'duration_ms', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at']),
+                    'response_bytes', 'duration_ms', 'trace_id', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at']),
                 'triggered_by' => 'personal',
                 // What the receiver answered can name the person the delivery is about.
                 'response_headers' => 'personal',
-                'request_id' => 'personal',
+                'receiver_request_id' => 'personal',
             ],
         ];
     }
@@ -136,7 +136,7 @@ return new class implements ErasureFixture
         $coordinator->dispatch(new WebhookMessage($deliveredMessageId, $eventType, new DateTimeImmutable, $data), subjectPublicId: $person->publicIds[0]);
 
         $delivered = WebhookDelivery::query()->where('event_id', $deliveredMessageId)->sole();
-        $delivered->forceFill(['status' => DeliveryStatus::Delivered, 'next_attempt_at' => null, 'delivered_at' => CarbonImmutable::now(), 'next_attempt_triggered_by' => $userId, 'claimed_triggered_by' => $userId])->save();
+        $delivered->forceFill(['status' => WebhookDeliveryStatusEnum::Delivered, 'next_attempt_at' => null, 'delivered_at' => CarbonImmutable::now(), 'next_attempt_triggered_by' => $userId, 'claimed_triggered_by' => $userId])->save();
         $delivered->attempts()->make()->forceFill([
             'attempt' => 1,
             'status' => 'failed',
@@ -144,7 +144,7 @@ return new class implements ErasureFixture
             'signature_schemes' => 'v1',
             'http_status' => 422,
             'response_headers' => ['x-request-id' => $email],
-            'request_id' => $username,
+            'receiver_request_id' => $username,
             'attempted_at' => CarbonImmutable::now(),
         ])->save();
         $delivered->attempts()->make()->forceFill([

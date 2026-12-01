@@ -14,20 +14,21 @@ use Illuminate\Contracts\Cache\Store;
 use Throwable;
 
 /**
- * Cache-backed {@see SeenWebhookIdStore} with owner-checked Laravel locks.
+ * Cache-backed {@see SeenWebhookIdStoreContract} with owner-checked Laravel locks.
  *
  * Redis and database locks compare ownership and delete in the same storage
- * operation. Array locks are available only for process-local tests.
+ * operation. Array locks are available only for process-local tests. The
+ * `v1:` key segment keeps beta entries from colliding with a later format.
  *
  * @api
  */
-final class CacheSeenWebhookIdStore implements SeenWebhookIdStore
+final class CacheSeenWebhookIdStore implements SeenWebhookIdStoreContract
 {
     private readonly LockProvider $locks;
 
     public function __construct(
         private readonly CacheRepository $cache,
-        private readonly string $keyPrefix = 'outbound:whid:',
+        private readonly string $keyPrefix = 'outbound:whid:v1:',
         bool $allowArrayStore = false,
     ) {
         $this->locks = self::atomicLocks($this->cache->getStore(), $allowArrayStore);

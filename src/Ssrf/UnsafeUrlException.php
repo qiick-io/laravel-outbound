@@ -11,7 +11,7 @@ use RuntimeException;
  *
  * @api
  */
-final class UnsafeUrl extends RuntimeException
+final class UnsafeUrlException extends RuntimeException
 {
     public function __construct(
         private readonly string $refusalReason,

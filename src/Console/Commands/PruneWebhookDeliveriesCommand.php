@@ -6,12 +6,12 @@ namespace Qiick\Outbound\Console\Commands;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Log;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 
 /**
  * Clears the bodies of deliveries whose retention has ended, keeping their
- * hash and length (standards review R5, M12), then deletes settled delivery
+ * hash and length: a body can carry personal data, so it is kept only as
+ * long as a redelivery may need it. It then deletes settled delivery
  * rows past `delivery_retention_days` with their attempts.
  *
  * The package schedules it daily on one server (fleet convention F9)
@@ -20,11 +20,8 @@ use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
  *
  * @internal
  */
-final class PruneWebhookPayloadsCommand extends Command
+final class PruneWebhookDeliveriesCommand extends Command
 {
-    /** @internal Temporary beta alias. */
-    public const LEGACY_NAME = 'outbound:webhooks:prune';
-
     /** @var string */
     protected $signature = 'outbound:prune-deliveries
         {--dry-run : Report what would be cleared and deleted, and change nothing}';
@@ -34,10 +31,6 @@ final class PruneWebhookPayloadsCommand extends Command
 
     public function handle(DatabaseDeliveryStore $store): int
     {
-        if ($this->getName() === self::LEGACY_NAME) {
-            Log::warning('outbound:webhooks:prune is deprecated. Use outbound:prune-deliveries.');
-        }
-
         // One instant for both passes, so the dry run reports what the run does.
         $now = CarbonImmutable::now('UTC');
 

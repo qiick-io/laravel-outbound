@@ -6,7 +6,7 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Qiick\Outbound\Http\HttpRequestOptions;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundHttpStackData;
-use Qiick\Outbound\Ssrf\UnsafeUrl;
+use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Testing\FakeHostResolver;
 use Qiick\Outbound\Testing\FakeOutboundHttpFactory;
 
@@ -29,9 +29,9 @@ it('gives the pinned client the same isolated guard and limits as the caller', f
     expect($privateStack->guard->authorize($url)->pinnedAddress)->toBe('10.0.0.12')
         ->and($privateStack->client->send('GET', $url, $configure, new HttpRequestOptions(timeoutSeconds: 2))->json('issuer'))
         ->toBe('fixture')
-        ->and(fn () => $publicStack->guard->authorize('https://idp.example.test/discovery'))->toThrow(UnsafeUrl::class)
-        ->and(fn () => $publicStack->guard->authorize('http://public.example.test/discovery'))->toThrow(UnsafeUrl::class)
-        ->and(fn () => $publicStack->client->send('GET', $url, $configure))->toThrow(UnsafeUrl::class)
+        ->and(fn () => $publicStack->guard->authorize('https://idp.example.test/discovery'))->toThrow(UnsafeUrlException::class)
+        ->and(fn () => $publicStack->guard->authorize('http://public.example.test/discovery'))->toThrow(UnsafeUrlException::class)
+        ->and(fn () => $publicStack->client->send('GET', $url, $configure))->toThrow(UnsafeUrlException::class)
         ->and(fn () => $privateStack->client->send('GET', $url, $configure, new HttpRequestOptions(timeoutSeconds: 3)))
         ->toThrow(InvalidArgumentException::class, 'max_timeout_seconds');
 });

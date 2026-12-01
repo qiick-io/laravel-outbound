@@ -14,7 +14,8 @@ use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
  * Standard Webhooks "Deliverability and reliability": when delivery keeps
  * failing, notify the consumer through another channel (e.g. email) and
  * disable future delivery. The event carries the public id and the reason
- * only (standards review S5); a listener loads the endpoint if it needs more.
+ * only, so no secret or URL reaches a listener or a queue payload; a
+ * listener loads the endpoint if it needs more.
  *
  * @api
  */

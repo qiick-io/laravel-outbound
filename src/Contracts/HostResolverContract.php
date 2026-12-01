@@ -9,7 +9,7 @@ namespace Qiick\Outbound\Contracts;
  *
  * @api
  */
-interface HostResolver
+interface HostResolverContract
 {
     /**
      * @return list<string>

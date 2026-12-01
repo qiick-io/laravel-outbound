@@ -6,8 +6,8 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
@@ -96,9 +96,9 @@ it('clears expired bodies and keeps their hash and length', function (): void {
     expect($expired->refresh()->payload)->toBeNull()
         ->and($expired->payload_hash)->toBe($hash)
         ->and($expired->payload_bytes)->toBeGreaterThan(0)
-        ->and($expired->status)->toBe(DeliveryStatus::Delivered)
+        ->and($expired->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and($atTheLimit->refresh()->payload)->toBeNull()
-        ->and($atTheLimit->status)->toBe(DeliveryStatus::Exhausted)
+        ->and($atTheLimit->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         ->and($kept->refresh()->payload)->not->toBeNull();
 
     $this->artisan('outbound:prune-deliveries')->expectsOutput('Pruned 0 webhook delivery bodies and deleted 0 webhook deliveries.')->assertSuccessful();
@@ -112,7 +112,7 @@ it('stops a pending delivery whose body expired, since nothing is left to sign',
     $pending->refresh();
 
     expect($pending->payload)->toBeNull()
-        ->and($pending->status)->toBe(DeliveryStatus::Exhausted)
+        ->and($pending->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         ->and($pending->exhausted_reason)->toBe(WebhookExhaustedReasonEnum::PayloadExpired)
         ->and($pending->next_attempt_at)->toBeNull();
 });
@@ -124,7 +124,7 @@ it('leaves a delivery a worker is sending until its lease ends', function (): vo
     $this->artisan('outbound:prune-deliveries')->expectsOutput('Pruned 0 webhook delivery bodies and deleted 0 webhook deliveries.')->assertSuccessful();
 
     expect($inFlight->refresh()->payload)->not->toBeNull()
-        ->and($inFlight->status)->toBe(DeliveryStatus::Pending);
+        ->and($inFlight->status)->toBe(WebhookDeliveryStatusEnum::Pending);
 
     CarbonImmutable::setTestNow('2026-11-23 10:01:00');
     $this->artisan('outbound:prune-deliveries')->expectsOutput('Pruned 1 webhook delivery bodies and deleted 0 webhook deliveries.')->assertSuccessful();
@@ -168,7 +168,7 @@ it('drops a pending redelivery request when the body expires', function (): void
     $this->artisan('outbound:prune-deliveries')->assertSuccessful();
     $pending->refresh();
 
-    expect($pending->status)->toBe(DeliveryStatus::Exhausted)
+    expect($pending->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
         ->and($pending->next_attempt_trigger)->toBeNull()
         ->and($pending->next_attempt_triggered_by)->toBeNull();
 });
@@ -180,6 +180,7 @@ it('drops a pending redelivery request when the body expires', function (): void
 it('keeps the body until the end of the retry plan when Retry-After is not honoured, or the retention when longer', function (): void {
     config()->set('outbound.webhooks.respect_retry_after', false);
     config()->set('outbound.webhooks.payload_retention_days', 2);
+
     foreach ([RetryPolicy::class, DatabaseDeliveryStore::class, WebhookDeliveryCoordinator::class] as $singleton) {
         $this->app->forgetInstance($singleton);
     }
@@ -214,6 +215,7 @@ it('deletes settled deliveries and their attempts once the row retention ends', 
 it('prunes in blocks, so a large backlog never takes one long transaction', function (): void {
     $endpoint = retentionEndpoint();
     $rows = [];
+
     foreach (range(1, 1001) as $number) {
         $rows[] = [
             'public_id' => (string) Str::uuid7(),
@@ -229,8 +231,10 @@ it('prunes in blocks, so a large backlog never takes one long transaction', func
             'payload_bytes' => 2,
             'payload_expires_at' => '2026-11-22 10:00:00',
             'created_at' => '2026-11-01 10:00:00',
+            'updated_at' => '2026-11-01 10:00:00',
         ];
     }
+
     foreach (array_chunk($rows, 200) as $chunk) {
         DB::table('webhook_deliveries')->insert($chunk);
     }
@@ -253,8 +257,8 @@ it('refuses to redeliver a body that has expired but is not pruned yet', functio
     $expired = retainedDelivery('msg_expired', ['status' => 'exhausted', 'next_attempt_at' => null, 'payload_expires_at' => '2026-11-23 10:00:00', 'created_at' => '2026-11-22 12:00:00']);
 
     expect(fn () => app(WebhookDeliveryCoordinator::class)->redeliver($expired))->toThrow(WebhookException::class, 'Webhook delivery body has been pruned or has expired; it cannot be redelivered.')
-        ->and(app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-22', 'UTC'), CarbonImmutable::parse('2026-11-23', 'UTC'), [DeliveryStatus::Exhausted]))->toBe(0)
-        ->and($expired->refresh()->status)->toBe(DeliveryStatus::Exhausted);
+        ->and(app(WebhookDeliveryCoordinator::class)->redeliverRange($endpoint, CarbonImmutable::parse('2026-11-22', 'UTC'), CarbonImmutable::parse('2026-11-23', 'UTC'), [WebhookDeliveryStatusEnum::Exhausted]))->toBe(0)
+        ->and($expired->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted);
 });
 
 /*
@@ -299,7 +303,7 @@ it('reports what it would prune with --dry-run and changes nothing', function ()
 
     expect($delivered->refresh()->payload)->not->toBeNull()
         ->and($pending->refresh()->payload)->not->toBeNull()
-        ->and($pending->status)->toBe(DeliveryStatus::Pending);
+        ->and($pending->status)->toBe(WebhookDeliveryStatusEnum::Pending);
 
     // The pending one is exhausted by the prune, then old enough to delete.
     $this->artisan('outbound:prune-deliveries')

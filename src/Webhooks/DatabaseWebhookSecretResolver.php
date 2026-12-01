@@ -9,7 +9,7 @@ use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Models\WebhookEndpointSecret;
 
 /**
- * Default {@see WebhookSecretResolver} over `webhook_endpoint_secrets`.
+ * Default {@see WebhookSecretResolverContract} over `webhook_endpoint_secrets`.
  *
  * Which rows sign is {@see WebhookEndpointSecret::scopeSigningAt()}. The set
  * fails closed: an endpoint without exactly one active primary does not sign,
@@ -19,7 +19,7 @@ use Qiick\Outbound\Models\WebhookEndpointSecret;
  *
  * @api
  */
-final class DatabaseWebhookSecretResolver implements WebhookSecretResolver
+final class DatabaseWebhookSecretResolver implements WebhookSecretResolverContract
 {
     /**
      * @param  bool  $allowRawLegacySecret  `outbound.webhooks.allow_raw_legacy_secret`:

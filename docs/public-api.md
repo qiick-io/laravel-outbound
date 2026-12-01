@@ -6,16 +6,17 @@ The deprecation policy below governs the public API. Everything else in `src/` i
 
 `qiick/laravel-oidc` and `qiick/laravel-mcp-oauth` require these at 1.0; they change only in a major release.
 
-- **URL guard:** `RemoteUrlGuard::authorize()`, `tryAuthorize()` (`['ok' => true, 'destination' => AuthorizedDestination]` or `['ok' => false, 'reason' => string]`) and `assertBrowserUrlIsSafe()`, with `UrlGuardOptions`, `PortPolicy`, `UnsafeUrl` and the `HostResolver` / `MetadataPolicyContract` seams. What it refuses is the contract (README, "Threat model", and `docs/security-checklist.md`); the order of its checks and the wording of a `reason` are not. A policy can only add blocked hosts.
-- **Claim store:** `SeenWebhookIdStore::claim(WebhookIdClaim $claim, int $ttlSeconds): bool` atomically reserves the scope and webhook id. `release(WebhookIdClaim $claim): void` atomically deletes only the record owned by the claim's token. Make a new claim with `WebhookIdClaim::generate($scope, $webhookId)`. On a failed store operation the package throws `WebhookIdStoreFailedException`.
+- **URL guard:** `RemoteUrlGuard::authorize()`, `tryAuthorize()` (`['ok' => true, 'destination' => AuthorizedDestination]` or `['ok' => false, 'reason' => string]`) and `assertBrowserUrlIsSafe()`, with `UrlGuardOptions`, `PortPolicyContract`, `UnsafeUrlException` and the `HostResolverContract` / `MetadataPolicyContract` seams. What it refuses is the contract (README, "Threat model", and `docs/security-checklist.md`); the order of its checks and the wording of a `reason` are not. A policy can only add blocked hosts.
+- **Claim store:** `SeenWebhookIdStoreContract::claim(WebhookIdClaim $claim, int $ttlSeconds): bool` atomically reserves the scope and webhook id. `release(WebhookIdClaim $claim): void` atomically deletes only the record owned by the claim's token. Make a new claim with `WebhookIdClaim::generate($scope, $webhookId)`. On a failed store operation the package throws `WebhookIdStoreFailedException`.
 - **Dedupe scope:** `StandardWebhookVerifier::verify(..., string $dedupeScope)` is mandatory. The caller owns its isolation: two tenants that pass the same scope share one webhook-id namespace, so a product passes a value unique per tenant and sender (for example the endpoint's public id).
-- **Delivery status:** `DeliveryStatus::Pending = 'pending'`, `Delivered = 'delivered'`, `Failed = 'failed'`, `Refused = 'refused'`, `Exhausted = 'exhausted'`, `Cancelled = 'cancelled'`; the backing values are stored in `webhook_deliveries.status`.
+- **Delivery status:** `WebhookDeliveryStatusEnum::Pending = 'pending'`, `Delivered = 'delivered'`, `Failed = 'failed'`, `Refused = 'refused'`, `Exhausted = 'exhausted'`, `Cancelled = 'cancelled'`; the backing values are stored in `webhook_deliveries.status`.
 - **Subject reference:** `WebhookDeliveryCoordinator::dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null)`; `subjectPublicId` is stored lower-case in `webhook_deliveries.subject_public_id` and is what `OutboundEraser` matches.
+- **Personal-data export:** `Qiick\Outbound\Export\OutboundExporter::export(string $userId, string $userPublicId, array $publicIds = [], ?string $organisationId = null): array`. It mirrors the eraser's stores and selection, is read-only (no writes, events, cache reads or cleanup) and returns JSON-encodable data keyed by store: `{basis: 'observed', rows: list<array<string, scalar|null>>}`. Every store uses the conservative `observed` basis; a mixed store adds a scalar row-level `basis` (`provided` or `observed`) that overrides it. `webhook_endpoints` is mixed: the endpoint reference is `observed`, while the person-configured headers and webhook secret are `provided` presence rows with `value: null` and `secret: true`. A row about the person as subject holds the full permitted record; a record the person only created or acted on for somebody else holds `type`, `public_id`, `action` and `at` only. Internal signing material (`public_key`, `key_ref`) and receiver response headers are omitted entirely; no secret value is exported.
 
 Resolve `PinnedHttpClient`, `RemoteUrlGuard`, `StandardWebhookSigner`,
 `StandardWebhookVerifier`, `SecretRotator`, `RetryPolicy` and
 `WebhookDeliveryCoordinator` from the Laravel container. Their constructors
-are `@internal`. The verifier requires a `SeenWebhookIdStore` and returns
+are `@internal`. The verifier requires a `SeenWebhookIdStoreContract` and returns
 the winning `WebhookIdClaim` after successful verification.
 
 Use `OutboundHttpStackData::make()` for a caller-owned URL policy. It returns
@@ -30,15 +31,17 @@ expose their tables, columns, casts, relations and scopes.
 
 ### `Qiick\Outbound\Contracts`
 
-- `HostResolver` (interface)
+- `HostResolverContract` (interface)
 - `LegacyWebhookProfileContract` (interface)
 - `MetadataPolicyContract` (interface)
+- `UserPublicIdResolverContract` (interface)
 - `WebhookEndpointNoticeRecipientsContract` (interface)
+
+All five are app-implemented seams: a product binds or registers its own class. The package binds `UserPublicIdResolverContract` to a database default that reads `outbound.webhooks.users_table`, checking for the column once per process; a product with another user store binds its own resolver. `WebhookEndpointNoticeRecipientsContract` is bound to the endpoint's creator by the package only while the owner notice is on.
 
 ### `Qiick\Outbound\Delivery`
 
 - `DeliveryAttempt` (class)
-- `DeliveryStatus` (enum)
 - `DuplicateWebhookDeliveryException` (class)
 - `WebhookDeliveryConcurrencyException` (class)
 - `WebhookDeliveryCoordinator` (class)
@@ -49,6 +52,7 @@ expose their tables, columns, casts, relations and scopes.
 - `OutboundTransportErrorKindEnum` (enum)
 - `WebhookAttemptStatusEnum` (enum)
 - `WebhookAttemptTriggerEnum` (enum)
+- `WebhookDeliveryStatusEnum` (enum)
 - `WebhookDeliveryTriggerEnum` (enum)
 - `WebhookEndpointDisabledReasonEnum` (enum)
 - `WebhookExhaustedReasonEnum` (enum)
@@ -70,6 +74,10 @@ expose their tables, columns, casts, relations and scopes.
 - `WebhookEndpointDisabledEvent` (class)
 - `WebhookRedeliveryRequestedEvent` (class)
 - `WebhookSignedEvent` (class)
+
+### `Qiick\Outbound\Export`
+
+- `OutboundExporter` (class)
 
 ### `Qiick\Outbound\Http`
 
@@ -99,21 +107,25 @@ expose their tables, columns, casts, relations and scopes.
 
 ### `Qiick\Outbound\Retry`
 
-- `Randomizer` (interface)
+- `JitterSourceContract` (interface)
 - `RetryAfter` (class)
 - `RetryDecision` (class)
 - `RetryPolicy` (class)
 - `RetrySchedule` (class)
 - `SystemRandomizer` (class)
 
+`JitterSourceContract` is app-implemented: the package binds `SystemRandomizer`, and a product may replace it.
+
 ### `Qiick\Outbound\Ssrf`
 
 - `AuthorizedDestination` (class)
 - `DnsHostResolver` (class)
-- `PortPolicy` (interface)
+- `PortPolicyContract` (interface)
 - `RemoteUrlGuard` (class)
-- `UnsafeUrl` (class)
+- `UnsafeUrlException` (class)
 - `UrlGuardOptions` (class)
+
+`PortPolicyContract` is app-implemented: with no product binding, the guard allows any port that passed its SSRF checks.
 
 ### `Qiick\Outbound\Testing`
 
@@ -128,7 +140,7 @@ expose their tables, columns, casts, relations and scopes.
 - `DuplicateWebhookIdException` (class)
 - `InvalidWebhookSignatureException` (class)
 - `SecretRotator` (class)
-- `SeenWebhookIdStore` (interface)
+- `SeenWebhookIdStoreContract` (interface)
 - `SignedWebhook` (class)
 - `StandardWebhookSigner` (class)
 - `StandardWebhookVerifier` (class)
@@ -138,8 +150,10 @@ expose their tables, columns, casts, relations and scopes.
 - `WebhookIdStoreFailedException` (class)
 - `WebhookMessage` (class)
 - `WebhookSecret` (class)
-- `WebhookSecretResolver` (interface)
+- `WebhookSecretResolverContract` (interface)
 - `WebhookSigningSet` (class)
+
+`SeenWebhookIdStoreContract` and `WebhookSecretResolverContract` are app-implemented: the package binds `CacheSeenWebhookIdStore` and `DatabaseWebhookSecretResolver`, and a product may replace either. No Contract in this package is consumed-only.
 
 ## Config keys and environment variables
 
@@ -186,21 +200,45 @@ Every key of `config/outbound.php` (types and defaults in the README, "Configura
 
 - `outbound:work-deliveries {--limit=50} {--max-seconds=}`: sends the due attempts.
 - `outbound:prune-deliveries {--dry-run}`: clears expired bodies and deletes settled rows past their retention; scheduled by the package daily on one server unless `outbound.webhooks.schedule` is off.
-- `outbound:check`: the deploy check (exit `1` on any problem, including an old command name still scheduled). The hidden beta aliases are removed in `1.0.0-rc.1`. [Alias removal #100](https://github.com/qiick-io/laravel-outbound/issues/100)
+- `outbound:check`: the deploy check (exit `1` on any problem, including an old command name still scheduled). The beta names `outbound:webhooks:work` and `outbound:webhooks:prune` were removed in `1.0.0-rc.1`; the check names their replacement.
 
 ## Events
 
-All in `Qiick\Outbound\Events`, dispatched synchronously (listeners must not throw; README, "Webhook delivery"): `OutboundRequestBlockedEvent`, `WebhookSignedEvent`, `WebhookDeliveredEvent` (after commit), `WebhookDeliveryFailedEvent`, `WebhookEndpointDisabledEvent`, `WebhookRedeliveryRequestedEvent`, `SubjectErasedEvent`. Their public properties are the payload. They carry public ids, never a secret or a body; `WebhookRedeliveryRequestedEvent::$triggeredBy` is the asking user's local id (bigint), for the product's own audit.
+All in `Qiick\Outbound\Events`, dispatched synchronously (listeners must not throw; README, "Webhook delivery"). Their public properties are the payload:
+
+| Event | Public payload |
+| --- | --- |
+| `OutboundRequestBlockedEvent` | `host`, `reason` |
+| `SubjectErasedEvent` | `report` (`ErasureReport`) |
+| `WebhookDeliveredEvent` | `deliveryPublicId`, `eventId`, `endpointPublicId`, `attempt`, `deliveredAt` (after commit) |
+| `WebhookDeliveryFailedEvent` | `deliveryPublicId`, `endpointPublicId`, `eventType`, `reason` (`WebhookExhaustedReasonEnum`), `attempts`, `failedAt` |
+| `WebhookEndpointDisabledEvent` | `endpointPublicId`, `reason` (`WebhookEndpointDisabledReasonEnum`), `disabledAt` |
+| `WebhookRedeliveryRequestedEvent` | `endpointPublicId`, `deliveryCount`, `trigger` (`WebhookAttemptTriggerEnum`), `triggeredBy`, `deliveryPublicId`, `from`, `until`, `statuses` (`list<WebhookDeliveryStatusEnum>`) |
+| `WebhookSignedEvent` | `webhookId`, `webhookTimestamp`, `signatureCount`, `payloadBytes` |
+
+They carry public ids, never a secret, body or internal user id. `WebhookRedeliveryRequestedEvent::$triggeredBy` is `?string`: the asking user's public id, or null when the product has no public id for them. The coordinator asks `UserPublicIdResolverContract` and accepts only a UUID; the `redeliver()` argument remains the internal user id, which stays in the delivery and attempt columns.
 
 ## Tables
 
-`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, with the columns of their `create_` migrations in `database/migrations/`. `created_by`, `triggered_by`, `next_attempt_triggered_by` and `claimed_triggered_by` reference `outbound.webhooks.users_table` (bigint `id`); with the key null or empty they are plain nullable columns without a foreign key, the option for a product whose user ids are not bigints. The publish tags `outbound-config` and `outbound-migrations` are public too.
+`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, with the columns of their `create_` migrations in `database/migrations/`.
+
+| Field | Contract |
+| --- | --- |
+| `webhook_delivery_attempts.receiver_request_id` | `string(128)`, the receiver's `X-Request-Id`, sanitised to the token alphabet (`A-Z a-z 0-9 . _ : -`), then stored whole or null and never silently truncated. The old `request_id` name is gone. |
+| `webhook_endpoints.payload_version`, `webhook_deliveries.payload_version`, `webhook_endpoint_secrets.scheme` | The version fields. There is no generic `schema_version` column: no consumer reads a generic row-format value. |
+| Every date column | `dateTime`, including `created_at`, `updated_at`, `deleted_at` and `attempted_at` (millisecond precision); PHP writes UTC. `created_at` and `updated_at` are explicit non-null columns with no database default; `deleted_at` stays nullable for soft deletes. |
+
+`created_by`, `triggered_by`, `next_attempt_triggered_by` and `claimed_triggered_by` reference `outbound.webhooks.users_table` (bigint `id`); with the key null or empty they are plain nullable columns without a foreign key, the option for a product whose user ids are not bigints. The publish tags `outbound-config` and `outbound-migrations` are public too.
 
 The 1.0 schema has one create migration per table. It includes the delivery
 subject reference, nullable payload hash and active-claim initiator in the
 delivery table's create migration. The measured claim plan used the existing
 indexes, so it requires no additional index.
 [#50 query plan](https://github.com/qiick-io/laravel-outbound/issues/50#issuecomment-7217419740)
+
+## Cache keys
+
+Webhook-id dedupe claims use the prefix `outbound:whid:v1:`; each key is scoped by the claim's `(scope, webhook-id)` pair. The prefix was `outbound:whid:` before `1.0.0-rc.1`. A product that reads or clears these keys directly must use the versioned prefix.
 
 ## Routes and error codes
 
@@ -212,4 +250,5 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 
 - **Deprecation in minor releases:** a deprecated public API (class, method, interface, config key, environment variable, command, event) is marked `@deprecated`, listed in `CHANGELOG.md` under `Deprecated` and in `UPGRADING.md` with its replacement, and keeps working for at least one minor release.
 - **Removal in major releases only:** nothing public is removed or changed incompatibly within a major version; removals wait for the next major.
+- **Contracts:** adding a method to an app-implemented Contract is a breaking change that requires a major release, because product classes must implement it. New capabilities within a major go in a separate optional interface. All Contracts listed above are app-implemented; none is consumed-only.
 - **Before 1.0.0:** a minor may break; every break is in `UPGRADING.md` before the tag. From `1.0.0` on, the API and the migrations are frozen and follow SemVer.

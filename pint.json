@@ -1,4 +1,9 @@
 {
     "preset": "laravel",
+    "rules": {
+        "blank_line_before_statement": {
+            "statements": ["if", "for", "foreach", "while", "try", "switch", "return", "throw"]
+        }
+    },
     "exclude": ["tests/Conformance", "tests/Erasure/Support"]
 }

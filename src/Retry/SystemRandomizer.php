@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Retry;
 
 /**
- * Cryptographically secure {@see Randomizer} backed by {@see random_int()}.
+ * Cryptographically secure {@see JitterSourceContract} backed by {@see random_int()}.
  *
  * @api
  */
-final class SystemRandomizer implements Randomizer
+final class SystemRandomizer implements JitterSourceContract
 {
     public function intBetween(int $min, int $max): int
     {

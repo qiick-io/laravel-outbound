@@ -55,7 +55,7 @@ final class RetrySchedule
      *
      * @throws \InvalidArgumentException when delay or jitter is negative
      */
-    public static function withJitter(int $delaySeconds, int $jitterSeconds, Randomizer $random): int
+    public static function withJitter(int $delaySeconds, int $jitterSeconds, JitterSourceContract $random): int
     {
         if ($delaySeconds < 0) {
             throw new \InvalidArgumentException('Retry delay must not be negative.');
@@ -70,6 +70,7 @@ final class RetrySchedule
 
         // Amplitude ≤ floor(delay/2) keeps wait ≥ ceil(delay/2) for delay > 0.
         $amplitude = min($jitterSeconds, intdiv($delaySeconds, 2));
+
         if ($amplitude === 0) {
             return $delaySeconds;
         }

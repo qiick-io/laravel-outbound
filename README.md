@@ -12,14 +12,14 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Status:** `0.2.0-beta.3`. Pre-1.0: minor versions may break. Prefer a tagged release
+> **Status:** `0.2.0-beta.4`. Pre-1.0: minor versions may break. Prefer a tagged release
 > over `dev-develop`. See [CHANGELOG](./CHANGELOG.md) Upgrade notes.
 
 SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.
 
 ## Status
 
-Released as **`0.2.0-beta.3`** against the approved design
+Released as **`0.2.0-beta.4`** against the approved design
 (`projects/qiick/packages/laravel-outbound-design.md` in the qiick knowledge
 base). Public APIs, evaluation order and security properties follow SemVer;
 before `1.0.0`, a minor may break.
@@ -44,8 +44,7 @@ One canonical path for:
 
 Non-goals for v1: asymmetric Standard Webhooks (`v2a`; its columns are
 reserved), global helpers, a hard dependency on `laravel/framework`. The
-rest of the delivery layer the 2026-11-22 standards review made mandatory
-before 1.0 (the egress proxy) lands in a following pull request.
+rest of the delivery layer required before 1.0 (the egress proxy) lands in a following pull request.
 
 ## Threat model
 
@@ -83,10 +82,11 @@ The service provider is auto-discovered.
 
 Run `php artisan outbound:check` in the deploy pipeline (fleet convention F2):
 it exits `1`, one line per problem, when the webhook tables or the
-configured users table are missing, or when the cache cannot atomically
+configured users table are missing, when a webhook table still has the
+columns of an older beta, or when the cache cannot atomically
 release a webhook id claim by its owner. It also flags schedules
-that still use the deprecated `outbound:webhooks:work` or
-`outbound:webhooks:prune` name. A config value of the wrong type already
+that still use the removed beta name `outbound:webhooks:work` or
+`outbound:webhooks:prune`, with the replacement. A config value of the wrong type already
 stops the boot, naming the key.
 
 ## Public API
@@ -108,7 +108,7 @@ never connects to (browser redirects).
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
-`Contracts\MetadataPolicyContract` (standards review S4). The guard normalises
+`Contracts\MetadataPolicyContract`. The guard normalises
 each entry (a lowercased name without its trailing dot, a canonical IP) and
 takes the union with its own list, so a policy can never unblock a host.
 
@@ -236,16 +236,17 @@ directions), oversize payloads, too many signatures/secrets, and uses
 alone is **not** replay protection: after a signature match the verifier
 atomically `claim`s `(scope, webhook-id)` until `timestamp + tolerance + 1`
 (covers sender skew and holds through the last accepted second). The
-seen-id store supports Laravel **database and Redis** owner-checked locks.
+seen-id store supports Laravel **database and Redis** owner-checked locks,
+with keys under the versioned prefix `outbound:whid:v1:`.
 With the database driver, apply Laravel's cache and cache-lock migrations.
 Array locks are available in tests. `outbound:check` reports an unsupported
-driver. Resolving the default `SeenWebhookIdStore` with that driver throws
+driver. Resolving the default `SeenWebhookIdStoreContract` with that driver throws
 `UnsupportedWebhookIdCacheStoreException`. Catch the typed duplicate,
 storage and invalid-signature exceptions in the receiver.
 
 `verify()` requires a dedupe store and returns the `WebhookIdClaim` it won. A
 consumer whose processing fails after that gives it back with
-`SeenWebhookIdStore::release($claim)`, so the sender's retry or redelivery
+`SeenWebhookIdStoreContract::release($claim)`, so the sender's retry or redelivery
 (same `webhook-id`) is processed instead of being dropped as a duplicate.
 Release compares the owner token and deletes in one storage operation.
 A replacement owner keeps its lock if the previous owner releases after
@@ -267,7 +268,7 @@ alerting on attempts to reach internal addresses.
 Both are dispatched synchronously, before the refusal is thrown or the
 signature returned, so their listeners must not throw: make them
 `ShouldQueue` or catch inside. A listener that throws replaces the
-`UnsafeUrl` or `WebhookException` a direct caller expects (the request still
+`UnsafeUrlException` or `WebhookException` a direct caller expects (the request still
 fails closed and nothing is sent), and in the delivery coordinator the
 attempt is recorded as `internal_error` instead of its real outcome. The
 host in `OutboundRequestBlockedEvent` comes from `parse_url()`, not from the
@@ -292,7 +293,7 @@ primary per endpoint, under a row lock on the endpoint:
 
 ```php
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\WebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 $rotator = app(SecretRotator::class);
 
@@ -303,7 +304,7 @@ $rotator->revoke($oldSecret);                     // a grace secret stops now
 
 $secret->secret; // the whsec_ string: show it once, never again
 
-$signingSet = app(WebhookSecretResolver::class)->signingSetFor($endpoint);
+$signingSet = app(WebhookSecretResolverContract::class)->signingSetFor($endpoint);
 $signer->sign($msgId, $unixSeconds, $rawBody, $signingSet->secrets());
 $signingSet->secretPublicIds(); // record which secrets signed, never their bytes
 ```
@@ -318,7 +319,7 @@ so a daylight-saving change never stretches or cuts one. The resolver fails clos
 primary or more than one. Only `v1` rows sign; `v2a` rows are reserved. A row
 flagged `is_legacy_raw` may hold a non-`whsec_` secret only while
 `outbound.webhooks.allow_raw_legacy_secret` is on. A product that keeps its
-secrets elsewhere binds its own `WebhookSecretResolver`.
+secrets elsewhere binds its own `WebhookSecretResolverContract`.
 
 ### Webhook delivery
 
@@ -374,7 +375,7 @@ schedule above, and a retry 24 h away survives a queue loss.
   a crashed worker's lease simply expires. A run takes at most each
   endpoint's concurrency from its backlog, so one busy endpoint (or tenant)
   cannot starve the others.
-- **Throttle (standards review S7):** an endpoint's `rate_limit_per_minute`
+- **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
   caps the attempts started for it in a fixed one-minute window; a delivery
   over the limit stays due and goes out in a later run. After a 429, 502, 503
@@ -393,8 +394,11 @@ schedule above, and a retry 24 h away survives a queue loss.
   `internal_error`), sanitised message, the secrets that
   signed, duration, `Retry-After`, and only the `content-type`,
   `retry-after`, `x-request-id` and `date` response headers, as valid UTF-8
-  without control characters, at most 255 characters each; `request_id` keeps
-  only `A-Z a-z 0-9 . _ : -`, at most 64. The response body is never stored.
+  without control characters, at most 255 characters each. The receiver's
+  `X-Request-Id` is stored in `receiver_request_id` (`string(128)`, token
+  characters `A-Z a-z 0-9 . _ : -` only): it is sanitised to that alphabet,
+  then stored whole or null; it is never silently truncated. The response body
+  is never stored.
   If the database still refuses the receiver's text, the attempt is stored
   without it: a delivered webhook is never sent again because of it. The
   endpoint's failure streak (`consecutive_failures`, `failing_since`,
@@ -402,7 +406,7 @@ schedule above, and a retry 24 h away survives a queue loss.
 
 ### Auto-disable
 
-On by default (standards review R8): an endpoint that answers **410 Gone** is
+On by default: an endpoint that answers **410 Gone** is
 disabled at once; otherwise it is disabled after **5 days without a
 successful attempt and at least 10 failed attempts in a row**. Five days is
 longer than one full 75 h schedule, so at least one delivery has used every
@@ -452,8 +456,8 @@ product wraps around the run that rolls back announces nothing.
 An attempt that leaves a delivery exhausted (every attempt used, a
 `Retry-After` above the cap, or 410 Gone) fires `WebhookDeliveryFailedEvent`
 once, after the attempt is stored: the delivery's and the endpoint's public
-ids, the event type, the reason, the attempt count and the time (standards
-review S5). A body pruned while its delivery was still pending exhausts it
+ids, the event type, the reason, the attempt count and the time.
+A body pruned while its delivery was still pending exhausts it
 without an attempt and without the event.
 
 **Every event of the package is dispatched synchronously** (the
@@ -462,18 +466,20 @@ without an attempt and without the event.
 is reported through the exception handler after the attempt is stored, and
 the run carries on; on `WebhookSignedEvent` and `OutboundRequestBlockedEvent`
 see above. Events carry public ids, never a secret or a body;
-`WebhookRedeliveryRequestedEvent` also carries the asking user's local id.
+`WebhookRedeliveryRequestedEvent::$triggeredBy` is the asking user's public id
+(or null), never the internal bigint left in the delivery columns.
 
-An attempt records the status, duration, transport error kind, request ID
-and allowlisted response headers, each capped at 255 characters. Receiver
-bodies and excerpts are excluded from the attempt record because they may
-contain receiver or customer data (security review S6).
+An attempt records the status, duration, transport error kind,
+`receiver_request_id` (128 characters at most) and allowlisted response headers
+(each capped at 255 characters). Receiver bodies and excerpts are excluded from
+the attempt record because they may contain receiver or customer data, and
+relaying a raw response would turn a blind SSRF into a readable one.
 
 ### Legacy profiles
 
 An endpoint whose `legacy_profile` names a registered profile keeps an older
 webhook format next to Standard Webhooks while its consumers migrate
-(standards review S8; externa 1.6 sends its `X-Externa-*` headers and a
+(externa 1.6 sends its `X-Externa-*` headers and a
 superset body). Register each profile by name in
 `outbound.webhooks.legacy_profiles`, as a container binding of a
 `Contracts\LegacyWebhookProfileContract`:
@@ -500,17 +506,22 @@ superset body). Register each profile by name in
 $coordinator = app(WebhookDeliveryCoordinator::class);
 
 $coordinator->redeliver($delivery, triggeredBy: auth()->id());
-$coordinator->redeliverRange($endpoint, $from, $until, [DeliveryStatus::Exhausted], auth()->id()); // "Redeliver failed since…"
+$coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnum::Exhausted], auth()->id()); // "Redeliver failed since…"
 ```
+
+The methods still take the user's internal id for the delivery and attempt
+columns; the event publishes their public id instead. The package reads
+`public_id` from `outbound.webhooks.users_table`, checking for the column once
+per process; bind `UserPublicIdResolverContract` when a product keeps public
+ids somewhere else.
 
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
 `webhook-id`** (the delivery's event id), a fresh `webhook-timestamp` and fresh
-signatures (standards review R7; Standard Webhooks "Webhook metadata" keeps the
-id across retries). A consumer that already processed it deduplicates it. A
+signatures (Standard Webhooks "Webhook metadata" keeps the id across
+retries). A consumer that already processed it deduplicates it. A
 consumer that verifies with this package and fails after claiming the id
 drops the redelivery as a duplicate until the claim expires;
-unless it gives the claim back with `SeenWebhookIdStore::release()` (review
-M14). The attempt records `trigger = manual|bulk` and `triggered_by`.
+unless it gives the claim back with `SeenWebhookIdStoreContract::release()`. The attempt records `trigger = manual|bulk` and `triggered_by`.
 
 - A settled delivery (delivered, exhausted, refused, cancelled) gets exactly
   one more attempt: if it fails, it is exhausted again. A pending one is
@@ -523,7 +534,7 @@ M14). The attempt records `trigger = manual|bulk` and `triggered_by`.
   differs: `redeliver()` refuses its one delivery, while `redeliverRange()`
   skips pruned deliveries and schedules the rest, so one old delivery does not
   block a range. Both fire `WebhookRedeliveryRequestedEvent` (endpoint public
-  id, count, trigger, user) for a product's audit log.
+  id, count, trigger, asking user's public id) for a product's audit log.
 - Asking twice before the worker runs sends the delivery once, for the latest
   request. A request made while the delivery is being sent is kept, even from
   the same user (each request is counted): that attempt is recorded as it
@@ -548,7 +559,7 @@ which is harmless (each block is its own transaction) but doubles the work.
 A delivery's body is the exact payload every attempt signs, encrypted at rest
 (`encrypted` cast). It is kept until `payload_expires_at`: 30 days after
 dispatch by default (`outbound.webhooks.payload_retention_days`, from 1 to
-30, the boot fails outside; the maintainer's decision Q3 of 2026-11-22 and the
+30, the boot fails outside; the maintainer's decision of 2026-11-22 and the
 fleet erasure decision). A delivery about a person named at dispatch
 (`subjectPublicId`) keeps it until its longest possible retry plan ends, plus
 an hour, if that is later; one about nobody named never longer than the
@@ -596,7 +607,7 @@ organisation's, so nothing is deleted. In one transaction it:
   stores it), and drops the payload, its hash and the reference of every
   delivery about them, delivered ones included (the erasure report is the
   evidence that remains);
-- clears receiver diagnostics (`response_headers` and `request_id`)
+- clears receiver diagnostics (`response_headers` and `receiver_request_id`)
   on every attempt of those deliveries, whoever
   triggered it;
 - nulls `created_by`, `next_attempt_triggered_by` and `triggered_by` where
@@ -623,11 +634,38 @@ A delivery is attributable only if the product passed `subjectPublicId` to
 the payload retention only (30 days at most, whatever its retry plan), then
 only the hash: pass it for every event about a person.
 
+Personal-data export uses `OutboundExporter`, the read-only counterpart of the
+eraser:
+
+```php
+use Qiick\Outbound\Export\OutboundExporter;
+
+$export = app(OutboundExporter::class)->export(
+    userId: (string) $user->id,
+    userPublicId: $user->public_id,
+    publicIds: $principalAndApiKeyPublicIds,
+    organisationId: $organisation?->public_id,
+);
+```
+
+It mirrors the eraser's stores and selection and returns a JSON-encodable array
+keyed by store with the conservative `basis: 'observed'` and `rows`. A mixed
+store adds a scalar row-level `basis` (`provided` or `observed`) that overrides
+the store floor: `webhook_endpoints` marks the endpoint reference `observed`
+and person-configured headers and webhook secrets `provided`. A row about the
+person as subject is exported in full. A record they only created or acted on
+for somebody else is reference-only: `type`, `public_id`, `action` and `at`,
+with no other person's data. Person-configured secrets appear only as presence
+rows with `value: null` and `secret: true`; internal signing material and
+receiver response headers are omitted, and no secret value is exported. The
+export reads no cache and has no cleanup side effects. A product calls it from
+its export orchestrator next to the eraser.
+
 ### Retry schedule and delivery records
 
 ```php
 use Qiick\Outbound\Delivery\DeliveryAttempt;
-use Qiick\Outbound\Delivery\DeliveryStatus;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Retry\SystemRandomizer;
 
@@ -646,7 +684,7 @@ $attempt = new DeliveryAttempt(
     eventId: $msgId,
     eventType: 'order.created',
     attempt: 1,
-    status: DeliveryStatus::Failed,
+    status: WebhookDeliveryStatusEnum::Failed,
     httpStatus: 503,
     errorMessage: 'upstream unavailable',
     at: new DateTimeImmutable,
@@ -664,8 +702,8 @@ only for a delivery loop of your own.
 
 ## Webhook tables
 
-The package owns five tables with fixed, standard names (standards review
-of 2026-11-22; the names are not configurable):
+The package owns five tables with fixed, standard names (the names are not
+configurable):
 
 | Table | One row per |
 | --- | --- |
@@ -728,9 +766,18 @@ it in the product's own code (`$endpoint->forceFill(['project_id' => $project->i
 never from request input. Null (the default) means one instance-wide scope. A product may add other
 columns the same way; the package reads only the scope column.
 
+The tables have no generic `schema_version` column: `payload_version` on
+endpoints and deliveries, and `scheme` on secrets, are the version fields, and
+no consumer reads a generic row-format value. Every date column is `dateTime`
+(including `created_at`, `updated_at` and `deleted_at`), written in UTC;
+`created_at` and `updated_at` are explicit non-null columns with no database
+default, `deleted_at` stays nullable for soft deletes, and `attempted_at`
+keeps milliseconds.
+
 Before `1.0.0` a schema change edits the package's `create_` migrations
-instead of adding new ones: recreate the database (`migrate:fresh`) after an
-upgrade. From `1.0.0` the migrations are frozen and change only additively.
+instead of adding new ones, and no alter migrations ship: recreate the database
+(`migrate:fresh`) after an upgrade. From `1.0.0` the migrations are frozen and
+change only additively.
 
 ## Configuration
 

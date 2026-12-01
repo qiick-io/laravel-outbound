@@ -10,6 +10,7 @@ use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -62,6 +63,30 @@ it('fails on a dedupe store that is not shared between processes', function (): 
         ->assertFailed();
 });
 
+it('fails on a webhook schema from an older beta, naming each column and the fix', function (): void {
+    // The shape a product kept from before 0.2.0-beta.4: tables present, columns stale.
+    Schema::drop('webhook_delivery_attempts');
+    Schema::drop('webhook_deliveries');
+    Schema::create('webhook_deliveries', static function (Blueprint $table): void {
+        $table->id();
+        $table->string('payload_hash', 64);
+    });
+    Schema::create('webhook_delivery_attempts', static function (Blueprint $table): void {
+        $table->id();
+        $table->text('response_excerpt')->nullable();
+    });
+
+    $fix = 'recreate the database (migrate:fresh) or apply the column changes in UPGRADING.md.';
+
+    $this->artisan('outbound:check')
+        ->expectsOutput("database: column webhook_deliveries.subject_public_id is missing; {$fix}")
+        ->expectsOutput("database: column webhook_deliveries.claimed_triggered_by is missing; {$fix}")
+        ->expectsOutput("database: column webhook_deliveries.payload_hash must be nullable; {$fix}")
+        ->expectsOutput("database: column webhook_delivery_attempts.trace_id is missing; {$fix}")
+        ->expectsOutput("database: column webhook_delivery_attempts.response_excerpt was dropped; {$fix}")
+        ->assertFailed();
+});
+
 it('fails on a missing webhook table, naming it', function (): void {
     Schema::drop('webhook_delivery_attempts');
 
@@ -84,9 +109,17 @@ it('inspects every package model table on its connection', function (string $tab
 
         DB::setDefaultConnection('outbound_probe');
 
-        $this->artisan('outbound:check')
+        $check = $this->artisan('outbound:check')
             ->expectsOutput("database: table {$table} is missing (run the migrations).")
-            ->assertFailed();
+            // A missing table does not stop the column checks of the tables after it,
+            // and a payload_hash absent from a stub table is not reported as non-null.
+            ->doesntExpectOutputToContain('payload_hash');
+
+        if ($table !== 'webhook_deliveries') {
+            $check->expectsOutputToContain('database: column webhook_deliveries.subject_public_id is missing');
+        }
+
+        $check->assertFailed()->run();
     } finally {
         DB::setDefaultConnection($originalConnection);
         DB::purge('outbound_probe');
@@ -127,6 +160,13 @@ it('fails deploy checks on a scheduled deprecated outbound command', function (s
     'work' => ['outbound:webhooks:work', 'outbound:work-deliveries'],
     'prune' => ['outbound:webhooks:prune', 'outbound:prune-deliveries'],
 ]);
+
+it('no longer registers the beta command names', function (): void {
+    expect(Artisan::all())
+        ->toHaveKeys(['outbound:work-deliveries', 'outbound:prune-deliveries'])
+        ->not->toHaveKey('outbound:webhooks:work')
+        ->not->toHaveKey('outbound:webhooks:prune');
+});
 
 it('fails on a product prune schedule while the package owns the schedule', function (string $command): void {
     app(Schedule::class)->command($command);

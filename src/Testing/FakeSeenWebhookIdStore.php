@@ -4,17 +4,17 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Testing;
 
-use Qiick\Outbound\Webhooks\SeenWebhookIdStore;
+use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\WebhookIdClaim;
 use Qiick\Outbound\Webhooks\WebhookIdStoreFailedException;
 use RuntimeException;
 
 /**
- * In-memory {@see SeenWebhookIdStore} for tests (atomic claim semantics).
+ * In-memory {@see SeenWebhookIdStoreContract} for tests (atomic claim semantics).
  *
  * @api
  */
-final class FakeSeenWebhookIdStore implements SeenWebhookIdStore
+final class FakeSeenWebhookIdStore implements SeenWebhookIdStoreContract
 {
     /** @var array<string, array{expiresAt: int, token: string}> hashed key => claim */
     private array $entries = [];

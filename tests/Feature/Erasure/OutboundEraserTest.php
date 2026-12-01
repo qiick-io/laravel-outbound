@@ -8,9 +8,9 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
-use Qiick\Outbound\Delivery\DeliveryStatus;
 use Qiick\Outbound\Delivery\WebhookDeliveryConcurrencyException;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Erasure\ErasureReport;
 use Qiick\Outbound\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Outbound\Erasure\OutboundEraser;
@@ -73,7 +73,7 @@ it('cancels the pending deliveries about the person and drops the payload of eve
     $apiKeyPublicId = (string) Str::uuid();
     erasureEndpoint();
     $pending = erasureDelivery('msg_pending', $userPublicId);
-    $delivered = erasureDelivery('msg_delivered', $apiKeyPublicId, ['status' => DeliveryStatus::Delivered, 'next_attempt_at' => null]);
+    $delivered = erasureDelivery('msg_delivered', $apiKeyPublicId, ['status' => WebhookDeliveryStatusEnum::Delivered, 'next_attempt_at' => null]);
     $someoneElse = erasureDelivery('msg_other', (string) Str::uuid());
     $unattributed = erasureDelivery('msg_unattributed', null);
     CarbonImmutable::setTestNow('2026-11-26 11:00:00');
@@ -81,18 +81,18 @@ it('cancels the pending deliveries about the person and drops the payload of eve
     $report = eraseSubject('100001', $userPublicId, [$apiKeyPublicId]);
 
     expect($pending->refresh())
-        ->status->toBe(DeliveryStatus::Cancelled)
+        ->status->toBe(WebhookDeliveryStatusEnum::Cancelled)
         ->payload->toBeNull()
         ->subject_public_id->toBeNull()
         ->next_attempt_at->toBeNull()
         ->and($delivered->refresh())
-        ->status->toBe(DeliveryStatus::Delivered)
+        ->status->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->payload->toBeNull()
         ->payload_hash->toBeNull()
         ->subject_public_id->toBeNull()
         ->updated_at->toEqual(CarbonImmutable::now())
         ->and($someoneElse->refresh())
-        ->status->toBe(DeliveryStatus::Pending)
+        ->status->toBe(WebhookDeliveryStatusEnum::Pending)
         ->payload->not->toBeNull()
         ->payload_hash->not->toBeNull()
         ->subject_public_id->not->toBeNull()
@@ -109,6 +109,7 @@ it('unlinks the person from the endpoints they created and the attempts and rede
     $delivery = erasureDelivery('msg_1', null, ['next_attempt_triggered_by' => $userId]);
     $otherDelivery = erasureDelivery('msg_2', null, ['next_attempt_triggered_by' => $otherUserId]);
     $otherEndpoint = erasureEndpoint($otherUserId);
+
     foreach ([$userId, $userId, $otherUserId] as $attempt => $triggeredBy) {
         $delivery->attempts()->make()->forceFill([
             'attempt' => $attempt + 1, 'triggered_by' => $triggeredBy, 'status' => 'failed', 'webhook_timestamp' => 1,
@@ -185,7 +186,7 @@ it('matches the user columns only for a decimal user key, so a textual key never
     $report = eraseSubject('user-'.$userId, $userPublicId);
 
     expect($endpoint->refresh()->created_by)->toBe($userId)
-        ->and($delivery->refresh()->status)->toBe(DeliveryStatus::Cancelled)
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
         ->and($report->stores['webhook_endpoints']['anonymised'])->toBe(0)
         ->and($report->stores['webhook_delivery_attempts']['anonymised'])->toBe(0)
         ->and($report->changed())->toBe(1);
@@ -199,7 +200,7 @@ it('runs for real unless a dry run is asked for', function (): void {
     $report = app(OutboundEraser::class)->erase('100001', $userPublicId, OutboundEraser::ANONYMISE);
 
     expect($report->dryRun)->toBeFalse()
-        ->and(WebhookDelivery::query()->sole()->status)->toBe(DeliveryStatus::Cancelled);
+        ->and(WebhookDelivery::query()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled);
 });
 
 it('predicts the real counts on a dry run and writes nothing', function (): void {
@@ -213,7 +214,7 @@ it('predicts the real counts on a dry run and writes nothing', function (): void
 
     expect($dryReport->dryRun)->toBeTrue()
         ->and($endpoint->refresh()->created_by)->toBe($userId)
-        ->and($delivery->refresh()->status)->toBe(DeliveryStatus::Pending)
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivery->payload)->not->toBeNull();
     Event::assertNotDispatched(SubjectErasedEvent::class);
 
@@ -236,7 +237,7 @@ it('announces a real run once, after the commit, and not when the caller rolls b
     }
 
     Event::assertNotDispatched(SubjectErasedEvent::class);
-    expect(WebhookDelivery::query()->sole()->status)->toBe(DeliveryStatus::Pending);
+    expect(WebhookDelivery::query()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Pending);
 
     $report = eraseSubject('100001', $userPublicId);
 
@@ -251,7 +252,7 @@ it('refuses an organisation-scoped run before it writes', function (): void {
 
     expect(fn () => app(OutboundEraser::class)->erase('100001', $userPublicId, OutboundEraser::DELETE, organisationId: (string) Str::uuid()))
         ->toThrow(OrganisationScopeUnsupportedException::class, 'Outbound erasure is global: endpoints have no organisation.')
-        ->and(WebhookDelivery::query()->sole()->status)->toBe(DeliveryStatus::Pending);
+        ->and(WebhookDelivery::query()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Pending);
 });
 
 it('refuses invalid input without echoing it', function (string $mode, string $userPublicId, array $publicIds, array $identifiers, string $message): void {
@@ -287,7 +288,7 @@ it('scrubs the receiver diagnostics of every attempt of a delivery about the per
     erasureEndpoint();
     $aboutThePerson = erasureDelivery('msg_1', $userPublicId);
     $someoneElses = erasureDelivery('msg_2', (string) Str::uuid());
-    $diagnostics = ['response_headers' => ['x-request-id' => 'customer-4711'], 'request_id' => 'customer-4711'];
+    $diagnostics = ['response_headers' => ['x-request-id' => 'customer-4711'], 'receiver_request_id' => 'customer-4711'];
 
     foreach ([$aboutThePerson, $someoneElses] as $delivery) {
         $delivery->attempts()->make()->forceFill([
@@ -298,9 +299,9 @@ it('scrubs the receiver diagnostics of every attempt of a delivery about the per
 
     $report = eraseSubject('100001', $userPublicId);
 
-    expect($aboutThePerson->attempts()->sole()->only(['response_headers', 'request_id']))
-        ->toBe(['response_headers' => null, 'request_id' => null])
-        ->and($someoneElses->attempts()->sole()->only(['response_headers', 'request_id']))->toBe($diagnostics)
+    expect($aboutThePerson->attempts()->sole()->only(['response_headers', 'receiver_request_id']))
+        ->toBe(['response_headers' => null, 'receiver_request_id' => null])
+        ->and($someoneElses->attempts()->sole()->only(['response_headers', 'receiver_request_id']))->toBe($diagnostics)
         ->and($report->stores['webhook_delivery_attempts']['anonymised'])->toBe(1);
 });
 
@@ -313,8 +314,8 @@ it('finds a delivery about the person whatever the case of its UUID', function (
 
     eraseSubject('100001', $userPublicId, [Str::upper($apiKeyPublicId)]);
 
-    expect($byUserPublicId->refresh()->status)->toBe(DeliveryStatus::Cancelled)
-        ->and($byApiKey->refresh()->status)->toBe(DeliveryStatus::Cancelled);
+    expect($byUserPublicId->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
+        ->and($byApiKey->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled);
 });
 
 it('rethrows a deadlock inside the caller transaction as a concurrency error without bindings', function (): void {
@@ -350,7 +351,7 @@ it('announces a committed run even when a transaction on another connection roll
     } catch (RuntimeException) {
     }
 
-    expect(WebhookDelivery::query()->sole()->status)->toBe(DeliveryStatus::Cancelled);
+    expect(WebhookDelivery::query()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled);
     Event::assertDispatchedTimes(SubjectErasedEvent::class, 1);
 });
 
@@ -362,7 +363,7 @@ it('locks the deliveries about the person before it scrubs their attempts', func
     $delivery = erasureDelivery('msg_1', $userPublicId);
     $delivery->attempts()->make()->forceFill([
         'attempt' => 1, 'status' => 'failed', 'webhook_timestamp' => 1, 'signature_schemes' => 'v1',
-        'attempted_at' => CarbonImmutable::now(), 'request_id' => 'customer-4711',
+        'attempted_at' => CarbonImmutable::now(), 'receiver_request_id' => 'customer-4711',
     ])->save();
     $statements = [];
     DB::listen(function ($query) use (&$statements): void {

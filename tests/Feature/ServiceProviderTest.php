@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Arr;
-use Qiick\Outbound\Contracts\HostResolver;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
@@ -17,13 +17,13 @@ use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
 use Qiick\Outbound\Webhooks\DatabaseWebhookSecretResolver;
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStore;
+use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\UnsupportedWebhookIdCacheStoreException;
 use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookSecret;
-use Qiick\Outbound\Webhooks\WebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 it('merges the package defaults into the outbound config', function (): void {
     expect(config('outbound'))->toMatchArray([
@@ -83,8 +83,8 @@ it('lets an app publish the config file', function (): void {
     unlink(config_path('outbound.php'));
 });
 
-it('binds HostResolver, RemoteUrlGuard, PinnedHttpClient and webhook signer/verifier as singletons', function (): void {
-    expect($this->app->make(HostResolver::class))->toBeInstanceOf(DnsHostResolver::class)
+it('binds HostResolverContract, RemoteUrlGuard, PinnedHttpClient and webhook signer/verifier as singletons', function (): void {
+    expect($this->app->make(HostResolverContract::class))->toBeInstanceOf(DnsHostResolver::class)
         ->and($this->app->make(RemoteUrlGuard::class))->toBeInstanceOf(RemoteUrlGuard::class)
         ->and($this->app->make(RemoteUrlGuard::class))->toBe($this->app->make(RemoteUrlGuard::class))
         ->and($this->app->make(PinnedHttpClient::class))->toBeInstanceOf(PinnedHttpClient::class)
@@ -93,13 +93,13 @@ it('binds HostResolver, RemoteUrlGuard, PinnedHttpClient and webhook signer/veri
         ->and($this->app->make(StandardWebhookSigner::class))->toBe($this->app->make(StandardWebhookSigner::class))
         ->and($this->app->make(StandardWebhookVerifier::class))->toBeInstanceOf(StandardWebhookVerifier::class)
         ->and($this->app->make(StandardWebhookVerifier::class))->toBe($this->app->make(StandardWebhookVerifier::class))
-        ->and($this->app->make(SeenWebhookIdStore::class))->toBeInstanceOf(CacheSeenWebhookIdStore::class)
-        ->and($this->app->make(SeenWebhookIdStore::class))->toBe($this->app->make(SeenWebhookIdStore::class));
+        ->and($this->app->make(SeenWebhookIdStoreContract::class))->toBeInstanceOf(CacheSeenWebhookIdStore::class)
+        ->and($this->app->make(SeenWebhookIdStoreContract::class))->toBe($this->app->make(SeenWebhookIdStoreContract::class));
 });
 
 it('fails clearly when resolving the verifier with ArrayStore outside testing', function (): void {
     $this->app->detectEnvironment(fn (): string => 'production');
-    $this->app->forgetInstance(SeenWebhookIdStore::class);
+    $this->app->forgetInstance(SeenWebhookIdStoreContract::class);
     $this->app->forgetInstance(StandardWebhookVerifier::class);
 
     expect(fn () => $this->app->make(StandardWebhookVerifier::class))
@@ -107,8 +107,8 @@ it('fails clearly when resolving the verifier with ArrayStore outside testing', 
 });
 
 it('binds the secret resolver and rotator as singletons', function (): void {
-    expect($this->app->make(WebhookSecretResolver::class))->toBeInstanceOf(DatabaseWebhookSecretResolver::class)
-        ->and($this->app->make(WebhookSecretResolver::class))->toBe($this->app->make(WebhookSecretResolver::class))
+    expect($this->app->make(WebhookSecretResolverContract::class))->toBeInstanceOf(DatabaseWebhookSecretResolver::class)
+        ->and($this->app->make(WebhookSecretResolverContract::class))->toBe($this->app->make(WebhookSecretResolverContract::class))
         ->and($this->app->make(SecretRotator::class))->toBe($this->app->make(SecretRotator::class));
 });
 
@@ -134,7 +134,7 @@ it('lets the resolver read legacy raw secrets only when the config allows them',
     config()->set('outbound.webhooks.allow_raw_legacy_secret', $isAllowed);
     $endpoint = WebhookEndpoint::query()->create(['url' => 'https://hooks.example.com/receive']);
     $endpoint->secrets()->forceCreate(['secret' => base64_encode(str_repeat('k', 32)), 'is_legacy_raw' => true, 'is_primary' => true]);
-    $resolve = fn () => $this->app->make(WebhookSecretResolver::class)->signingSetFor($endpoint);
+    $resolve = fn () => $this->app->make(WebhookSecretResolverContract::class)->signingSetFor($endpoint);
 
     if ($isAllowed) {
         expect($resolve()->secrets())->toHaveCount(1);
@@ -333,3 +333,7 @@ it('refuses a malformed boolean or integer variable instead of casting it', func
     'an empty boolean' => ['OUTBOUND_HTTPS_ONLY', '', 'outbound.ssrf.https_only must be true or false.'],
     'a zero-padded integer' => ['OUTBOUND_WEBHOOK_TIMEOUT_SECONDS', '030', 'outbound.webhooks.timeout_seconds must be an integer.'],
 ]);
+
+it('does not register the deprecated delivery status alias', function (): void {
+    expect(class_exists('Qiick\\Outbound\\Delivery\\DeliveryStatus', false))->toBeFalse();
+});

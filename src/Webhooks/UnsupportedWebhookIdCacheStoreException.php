@@ -8,7 +8,7 @@ namespace Qiick\Outbound\Webhooks;
  * {@see CacheSeenWebhookIdStore} refused the configured cache driver.
  *
  * Thrown when the store is constructed (and therefore when the container resolves
- * {@see SeenWebhookIdStore} or {@see StandardWebhookVerifier}). Redis and
+ * {@see SeenWebhookIdStoreContract} or {@see StandardWebhookVerifier}). Redis and
  * database locks support atomic owner-checked release. Array is tests-only.
  *
  * @api

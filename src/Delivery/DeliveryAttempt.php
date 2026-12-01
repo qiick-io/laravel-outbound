@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Delivery;
 
 use DateTimeImmutable;
+use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 
 /**
  * Immutable record of one outbound delivery attempt (product-owned storage).
@@ -33,7 +34,7 @@ final readonly class DeliveryAttempt
         public string $eventId,
         public string $eventType,
         public int $attempt,
-        public DeliveryStatus $status,
+        public WebhookDeliveryStatusEnum $status,
         public ?int $httpStatus,
         ?string $errorMessage,
         public DateTimeImmutable $at,
@@ -59,7 +60,7 @@ final readonly class DeliveryAttempt
             throw new \InvalidArgumentException('Delivery attempt nextAttemptAt must not be before at.');
         }
 
-        $this->errorMessage = self::sanitiseErrorMessage($errorMessage);
+        $this->errorMessage = self::sanitizeErrorMessage($errorMessage);
     }
 
     /**
@@ -67,7 +68,7 @@ final readonly class DeliveryAttempt
      * UTF-8 and caps the result at {@see maxErrorMessageBytes()}. Callers
      * still remove URLs, tokens and secrets first.
      */
-    public static function sanitiseErrorMessage(?string $errorMessage): ?string
+    public static function sanitizeErrorMessage(?string $errorMessage): ?string
     {
         if ($errorMessage === null) {
             return null;

@@ -44,7 +44,7 @@ class WebhookSubscription extends Model
     }
 
     /**
-     * `filter` is reserved for payload filters after 1.0 (review L4).
+     * `filter` is reserved for payload filters after 1.0, so adding them needs no migration.
      *
      * @return list<string>
      */

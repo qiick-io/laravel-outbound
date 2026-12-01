@@ -97,7 +97,7 @@ class WebhookEndpointSecret extends Model
     /**
      * Secrets that sign at `$now`: `v1`, not revoked, and either the primary
      * or still inside their grace period (`expires_at` after `$now`). Only
-     * `v1` signs in 1.0; `v2a` rows are reserved (review M15).
+     * `v1` signs in 1.0; `v2a` rows are reserved for asymmetric signing after 1.0.
      *
      * @param  Builder<self>  $query
      * @return Builder<self>

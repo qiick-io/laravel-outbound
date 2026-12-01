@@ -16,8 +16,17 @@ use Illuminate\Support\Facades\Schema;
  * or excerpts (standards review R5 and S6).
  *
  * `attempted_at` keeps milliseconds so attempts stay ordered within a second
- * (review R9); every other past-event stamp follows Laravel's default.
- * Attempts go with their delivery when retention deletes it.
+ * (review R9); every other past-event stamp is a `dateTime` written by PHP in
+ * UTC, never a MySQL `TIMESTAMP`. Attempts go with their delivery when
+ * retention deletes it.
+ *
+ * `receiver_request_id` is the receiver's own request id, up to 128 characters
+ * from `A-Z a-z 0-9 . _ : -`: the code sanitises it to that alphabet, then
+ * stores it whole or leaves it null; it never truncates the value.
+ *
+ * `trace_id` is the W3C Trace Context trace id (32 lowercase hex) of the
+ * attempt, the same shape as http-basics `idempotency_records.trace_id`, so a
+ * product can join an attempt to its traces. Reserved before 1.0, filled later.
  */
 return new class extends Migration
 {
@@ -51,11 +60,12 @@ return new class extends Migration
             $table->json('response_headers')->nullable();
             $table->unsignedInteger('response_bytes')->nullable();
             $table->unsignedInteger('duration_ms')->nullable();
-            $table->string('request_id', 64)->nullable();
-            $table->timestamp('attempted_at', 3)->index();
+            $table->string('receiver_request_id', 128)->nullable();
+            $table->char('trace_id', 32)->nullable()->index();
+            $table->dateTime('attempted_at', 3)->index();
             $table->dateTime('next_attempt_at')->nullable();
             $table->json('metadata')->nullable();
-            $table->timestamp('created_at')->nullable();
+            $table->dateTime('created_at');
 
             $table->unique(['delivery_id', 'attempt']);
         });

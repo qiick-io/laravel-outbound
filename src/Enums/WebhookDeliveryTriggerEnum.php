@@ -10,7 +10,8 @@ namespace Qiick\Outbound\Enums;
  * or "Send test" in the product UI.
  *
  * A redelivery is not a new row: it adds attempts to the existing row and
- * keeps its `webhook-id` (standards review R7), with the trigger recorded on
+ * keeps its `webhook-id` (Standard Webhooks keeps the id across retries, so
+ * consumers can use it as an idempotency key), with the trigger recorded on
  * the attempt ({@see WebhookAttemptTriggerEnum}). Backing values are stored,
  * so they never change.
  *

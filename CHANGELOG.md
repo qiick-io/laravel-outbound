@@ -7,6 +7,106 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0-beta.5] - 2026-11-30
+
+### Upgrade notes
+
+- This beta carries the pre-RC freeze: public class renames, schema changes
+  in the `create_` migrations and removed beta aliases. Follow the rename
+  table in `UPGRADING.md` ("To 1.0.0-rc.1") and recreate the database
+  (pre-1.0 policy). Queued payloads serialized under
+  `Qiick\Outbound\Delivery\DeliveryStatus` must drain before upgrading.
+
+### Changed
+
+- **Public class names follow the qiick suffixes** before 1.0. Interfaces are
+  now `HostResolverContract`, `JitterSourceContract`, `PortPolicyContract`,
+  `SeenWebhookIdStoreContract` and `WebhookSecretResolverContract`; the enum is
+  `Qiick\Outbound\Enums\WebhookDeliveryStatusEnum`; the exception is
+  `UnsafeUrlException`; the prune command class is
+  `PruneWebhookDeliveriesCommand`; and `DeliveryAttempt::sanitizeErrorMessage()`
+  replaces the misspelled `sanitiseErrorMessage()`. Wire values, enum cases,
+  the `outbound:prune-deliveries` command name and configuration keys are
+  unchanged. The deprecated `Qiick\Outbound\Delivery\DeliveryStatus` alias is
+  removed before 1.0: queued payloads serialized under the old name must drain
+  first, and 1.0 ships no compatibility alias. See `UPGRADING.md`.
+- The SSRF guard, pinned client, delivery coordinator and service provider are
+  split into named private helpers. Refusals keep their order and their
+  messages; delivery attempts are described by the readonly
+  `Data\DeliveryOutcomeData` instead of a string-keyed array. No behaviour
+  or storage format changes.
+- `webhook_delivery_attempts.request_id` is now `receiver_request_id`
+  (`string(128)`): it holds the receiver's `X-Request-Id`, sanitised to the
+  token alphabet, then stored whole or null. The old name is gone, and beta
+  databases must be recreated.
+- Every date column is `dateTime`, including `created_at`, `updated_at`,
+  `deleted_at` and `attempted_at` (milliseconds); PHP writes UTC. `created_at`
+  and `updated_at` are explicit non-null columns with no database default;
+  `deleted_at` stays nullable for soft deletes. Pre-1.0 migrations are edited
+  in place, with no alter migrations.
+- `WebhookRedeliveryRequestedEvent::$triggeredBy` is `?string`, the asking
+  user's public id, never the internal bigint used by the delivery columns.
+- Webhook-id dedupe cache keys use the versioned prefix `outbound:whid:v1:`
+  instead of `outbound:whid:`.
+- There is no generic `schema_version` column. `payload_version` on endpoints
+  and deliveries, and `scheme` on secrets, remain the domain version fields;
+  no consumer reads a generic row-format value.
+- Every Contract is documented as app-implemented or consumed-only; in this
+  package they are all app-implemented. Adding a method to one requires a
+  major release, so new capabilities within a major go in a separate optional
+  interface.
+
+### Added
+
+- `UserPublicIdResolverContract`: a product-supplied seam for the public id in
+  `WebhookRedeliveryRequestedEvent::$triggeredBy`. The package's database
+  default checks once per process whether the configured users table has a
+  `public_id` column; a product with another user store binds its own resolver.
+- `outbound:check` fails on a webhook schema kept from an older beta: a
+  missing `subject_public_id`, `claimed_triggered_by` or `trace_id`, a
+  non-null `payload_hash`, or a leftover `response_excerpt`, each with the
+  reset or upgrade instruction.
+- `webhook_delivery_attempts.trace_id` (`char(32)`, nullable, indexed) in the
+  `create_` migration: the W3C Trace Context trace id, the same shape as
+  http-basics `idempotency_records.trace_id`. Reserved before 1.0; the
+  package does not fill it yet. Recreate the database (pre-1.0 policy).
+- `Qiick\Outbound\Export\OutboundExporter`: a read-only public API mirroring
+  the eraser's stores and selection for GDPR export. It returns JSON-encodable
+  data keyed by store, with the conservative `observed` basis and `rows`. A
+  mixed store adds a scalar row-level `basis` (`provided` or `observed`) that
+  overrides it: endpoint rows are `observed`, person-configured headers and
+  webhook secrets are `provided`. Rows about the person as subject are full;
+  records they only created or acted on for somebody else are `type`,
+  `public_id`, `action` and `at`. Person-configured secrets are presence rows
+  with `value: null` and `secret: true`; internal signing material and receiver
+  response headers are omitted. The export never reads or cleans the cache.
+
+### Fixed
+
+- A receiver's `X-Request-Id` that does not fit the 128-character token is
+  stored as null instead of being silently cut, so an attempt cannot point at
+  a different receiver request.
+
+### Removed
+
+- The hidden beta command aliases `outbound:webhooks:work` and
+  `outbound:webhooks:prune` and their deprecation warnings. Use
+  `outbound:work-deliveries` and `outbound:prune-deliveries`;
+  `outbound:check` still names a schedule entry that uses an old name.
+- The deprecated `Qiick\Outbound\Delivery\DeliveryStatus` alias. Queued
+  payloads serialized under the old class name must drain before upgrading;
+  1.0 ships no compatibility alias.
+
+### Security
+
+- **Framework floors raised to `^12.71.0 || ^13.40.0`** for every
+  `illuminate/*` requirement: the older releases carry published advisories.
+  The `conflict` section also excludes the vulnerable releases of the
+  framework's own dependencies (`illuminate/mail`, `league/commonmark`,
+  `paragonie/random_compat`, `symfony/http-foundation`, `symfony/http-kernel`,
+  `symfony/mailer`, `symfony/mime`, `symfony/polyfill-intl-idn`).
+  `composer update laravel/framework --with-all-dependencies`.
+
 ## [0.2.0-beta.4] - 2026-11-27
 
 ### Upgrade notes
@@ -454,7 +554,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...HEAD
+[0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.2...v0.2.0-beta.3
 [0.2.0-beta.2]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.1...v0.2.0-beta.2

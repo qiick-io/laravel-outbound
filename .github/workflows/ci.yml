@@ -33,8 +33,7 @@ jobs:
       matrix: ${{ fromJSON(needs.package-matrix.outputs.matrix) }}
     steps:
       - name: Checkout
-        # actions/checkout@v4.2.2
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -99,8 +98,7 @@ jobs:
     steps:
       - name: Checkout
         if: needs.package-matrix.outputs.docs-only != 'true'
-        # actions/checkout@v4.2.2
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -121,7 +119,13 @@ jobs:
           composer require --no-interaction --no-update "illuminate/support:^13.0" "illuminate/http:^13.0" "illuminate/contracts:^13.0" "illuminate/database:^13.0"
           composer require --no-interaction --no-update "guzzlehttp/guzzle:${{ matrix.guzzle }}"
           composer update --no-interaction --prefer-dist --with-all-dependencies
-          composer show guzzlehttp/guzzle
+          # Composer blocks insecure versions while resolving, so a plain
+          # --prefer-lowest would quietly lift an insecure floor and the audit
+          # below would pass. Resolve Guzzle's own stack (psr7, promises, PSR
+          # interfaces) to its real floor with blocking off; the audit decides.
+          composer config audit.block-insecure false
+          composer update --no-interaction --prefer-dist --prefer-lowest --with-all-dependencies guzzlehttp/guzzle
+          composer show 'guzzlehttp/*'
 
       # Fail on an advisory affecting either supported floor or its dependencies.
       - name: Composer audit
@@ -144,7 +148,7 @@ jobs:
           - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=3s --health-retries=10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
         if: needs.package-matrix.outputs.docs-only != 'true'
@@ -166,25 +170,25 @@ jobs:
 
   # A test-only PR still runs Pest and the server databases. With no
   # changed source file, its mutation gate succeeds without generating mutants.
-  # Split over three jobs: one serial run outgrew 45 minutes. The required
+  # Split over four jobs: one serial run outgrew 45 minutes, and three shards
+  # outgrew it again on 2026-11-28. The required
   # check is the `mutate` job below, which passes only if every shard did.
   mutate-shard:
-    name: Mutation shard ${{ matrix.shard }}/3
+    name: Mutation shard ${{ matrix.shard }}/4
     needs: package-matrix
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       MUTATE_SCOPE: ${{ needs.package-matrix.outputs.mutate-scope }}
       MUTATE_CLASSES: ${{ needs.package-matrix.outputs.mutate-classes }}
     steps:
       - name: Checkout
         if: env.MUTATE_SCOPE == 'all' || env.MUTATE_CLASSES != '[]'
-        # actions/checkout@v4.2.2
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -208,7 +212,7 @@ jobs:
       - name: Pest mutate per class
         if: env.MUTATE_SCOPE == 'all' || env.MUTATE_CLASSES != '[]'
         env:
-          MUTATE_SHARD: ${{ matrix.shard }}/3
+          MUTATE_SHARD: ${{ matrix.shard }}/4
         run: bash scripts/mutate-per-class.sh
 
   mutate:
@@ -251,8 +255,7 @@ jobs:
     steps:
       - name: Checkout
         if: needs.package-matrix.outputs.docs-only != 'true'
-        # actions/checkout@v4.2.2
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -312,10 +315,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           repository: qiick-io/app-ui

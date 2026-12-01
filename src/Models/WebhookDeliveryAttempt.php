@@ -36,11 +36,12 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  * @property array<string, string>|null $response_headers
  * @property int|null $response_bytes
  * @property int|null $duration_ms
- * @property string|null $request_id
+ * @property string|null $receiver_request_id the receiver's `X-Request-Id`, never an internal fleet request id
+ * @property string|null $trace_id W3C Trace Context trace id; reserved, not filled yet
  * @property CarbonImmutable $attempted_at
  * @property CarbonImmutable|null $next_attempt_at
  * @property array<string, mixed>|null $metadata
- * @property CarbonImmutable|null $created_at
+ * @property CarbonImmutable $created_at
  * @property-read WebhookDelivery $delivery
  *
  * @api

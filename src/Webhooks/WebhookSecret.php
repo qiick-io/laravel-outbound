@@ -162,6 +162,7 @@ final class WebhookSecret
         }
 
         $decoded = base64_decode($encoded, true);
+
         if ($decoded === false) {
             throw new WebhookException('Webhook secret is not valid base64.');
         }

@@ -36,6 +36,23 @@ if [[ "$scope" == all && -z "$paths" ]]; then
   exit 1
 fi
 
+# Round-robin over plain alphabetical order put the slowest files on one
+# shard, which then outgrew its 45 minutes (nightly #113). Deal the files that
+# take minutes first, slowest first, so each lands on a different shard; the
+# rest follow alphabetically. Timings are from the nightly run of 2026-11-28.
+heavy_paths='src/Laravel/OutboundServiceProvider.php
+src/Delivery/WebhookDeliveryCoordinator.php
+src/Ssrf/RemoteUrlGuard.php
+src/Delivery/DatabaseDeliveryStore.php
+src/Http/PinnedHttpClient.php
+src/Models/WebhookDelivery.php
+src/Models/WebhookEndpointSecret.php
+src/Models/WebhookEndpoint.php'
+paths="$(
+  printf '%s\n' "$heavy_paths" | grep -Fxf <(printf '%s\n' "$paths") || true
+  printf '%s\n' "$paths" | grep -Fvxf <(printf '%s\n' "$heavy_paths") || true
+)"
+
 status=0
 position=0
 files_run=0
@@ -59,6 +76,8 @@ while IFS= read -r path; do
       test_paths=(tests/Feature/Webhooks/DatabaseClaimTest.php) ;;
     src/Erasure/*|src/Events/SubjectErasedEvent.php)
       test_paths=(tests/Feature/Erasure tests/Erasure) ;;
+    src/Export/*)
+      test_paths=(tests/Export tests/Arch) ;;
     src/Delivery/DeliveryAttempt.php|src/Http/*|src/Retry/RetrySchedule.php|src/Retry/SystemRandomizer.php|src/Ssrf/*|src/Testing/*|src/Webhooks/StandardWebhook*.php|src/Webhooks/WebhookIdClaim.php|src/Webhooks/WebhookMessage.php|src/Webhooks/WebhookSecret.php)
       test_paths=(tests/Unit) ;;
     src/Console/*|src/Delivery/*|src/Events/*|src/Listeners/*|src/Models/*|src/Notifications/*|src/Retry/*|src/Webhooks/*)
