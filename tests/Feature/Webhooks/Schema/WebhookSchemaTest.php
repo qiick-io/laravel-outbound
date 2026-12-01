@@ -61,7 +61,7 @@ it('creates the five tables with the standard fixed names and every column of th
         ->and(Schema::getColumnListing($table))->toEqualCanonicalizing($columns);
 })->with([
     'webhook_endpoints' => ['webhook_endpoints', [
-        'id', 'public_id', 'name', 'description', 'url', 'is_active', 'disabled_at', 'disabled_reason',
+        'id', 'public_id', 'organisation_id', 'name', 'description', 'url', 'is_active', 'disabled_at', 'disabled_reason',
         'failing_since', 'consecutive_failures', 'last_success_at', 'last_failure_at', 'payload_version',
         'legacy_profile', 'https_only', 'allow_private_hosts', 'timeout_seconds', 'max_concurrency',
         'rate_limit_per_minute', 'rate_window_started_at', 'rate_window_attempts', 'throttled_at', 'retry_preset', 'max_attempts', 'auto_disable', 'verified_at', 'headers',
@@ -78,7 +78,7 @@ it('creates the five tables with the standard fixed names and every column of th
         'id', 'public_id', 'endpoint_id', 'event_id', 'event_type', 'occurred_at', 'payload_version', 'status',
         'attempts_count', 'max_attempts', 'next_attempt_at', 'claimed_until', 'claimed_triggered_by', 'exhausted_reason',
         'next_attempt_trigger', 'next_attempt_triggered_by', 'redelivery_requests', 'last_attempt_at',
-        'delivered_at', 'last_http_status', 'last_error', 'payload', 'payload_hash', 'payload_bytes', 'payload_expires_at', 'trigger', 'subject_public_id', 'metadata',
+        'delivered_at', 'last_http_status', 'last_error', 'payload', 'payload_hash', 'payload_bytes', 'payload_expires_at', 'trigger', 'subject_public_id', 'organisation_id', 'metadata',
         'created_at', 'updated_at',
     ]],
     'webhook_delivery_attempts' => ['webhook_delivery_attempts', [

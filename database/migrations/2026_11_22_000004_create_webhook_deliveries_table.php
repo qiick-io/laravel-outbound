@@ -117,11 +117,16 @@ return new class extends Migration
             // dispatch: the eraser cancels their pending deliveries and drops
             // their payloads. A pseudonymous reference, never sent.
             $table->uuid('subject_public_id')->nullable()->index();
+            // The endpoint's organisation when the delivery was created: a snapshot, so the
+            // delivery stays in its organisation if the endpoint moves or is deleted.
+            $table->uuid('organisation_id')->nullable();
             $table->json('metadata')->nullable();
             $table->dateTime('created_at');
             $table->dateTime('updated_at');
 
             $table->unique(['endpoint_id', 'event_id']);
+            // Erasure and export by organisation select the person's deliveries in it.
+            $table->index(['organisation_id', 'subject_public_id']);
             $table->index(['endpoint_id', 'created_at']);
             $table->index(['status', 'next_attempt_at']);
         });

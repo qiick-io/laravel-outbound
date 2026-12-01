@@ -118,23 +118,32 @@ final class WebhookDeliveryCoordinator
      *                                        event is about, if any: the
      *                                        eraser cancels their pending
      *                                        deliveries; it is never sent
+     * @param  string|null  $organisationId  the organisation the event belongs to:
+     *                                       only its endpoints receive it, and
+     *                                       null reaches only instance-level
+     *                                       endpoints
      * @return Collection<int, WebhookDelivery> the deliveries created
      *
      * @throws InvalidArgumentException when a scope is given without a scope
-     *                                  column, or the subject is not a UUID
+     *                                  column, or the subject or the
+     *                                  organisation is not a UUID
      * @throws WebhookException when the message cannot be encoded
      * @throws WebhookDeliveryStorageException when a row cannot be written
      */
-    public function dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null): Collection
+    public function dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null, ?string $organisationId = null): Collection
     {
         if ($subjectPublicId !== null && ! Str::isUuid($subjectPublicId)) {
             throw new InvalidArgumentException('The subject public id must be a UUID.');
         }
 
+        if ($organisationId !== null && ! Str::isUuid($organisationId)) {
+            throw new InvalidArgumentException('The organisation id must be a UUID.');
+        }
+
         $rawBody = $message->toPayloadJson();
         $createdDeliveries = new Collection;
 
-        foreach ($this->store->subscribedEndpoints($message->type, $scope) as $endpoint) {
+        foreach ($this->store->subscribedEndpoints($message->type, $scope, $organisationId === null ? null : strtolower($organisationId)) as $endpoint) {
             $retryDelays = $this->retryDelaysFor($endpoint);
             $maxAttempts = $endpoint->max_attempts ?? count($retryDelays) + 1;
             // An unknown profile keeps the plain body; every attempt is refused.

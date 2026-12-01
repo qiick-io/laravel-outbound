@@ -10,7 +10,6 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
 use LogicException;
-use Qiick\Outbound\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Outbound\Export\OutboundExporter;
 use Qiick\Standards\Erasure\Support\ErasureFixture;
 use Qiick\Standards\Erasure\Support\ErasurePerson;
@@ -35,7 +34,7 @@ final class ExportConformanceRunner
         'X4' => 'the export contains no secrets and no internal user ids',
         'X5' => 'the export writes nothing and dispatches no event',
         'X6' => 'a person with no data gets empty rows in every store',
-        'X7' => 'invalid input and an organisation scope throw without echoing their values',
+        'X7' => 'invalid input, an invalid organisation included, throws without echoing its value',
     ];
 
     /** @var list<string> */
@@ -315,10 +314,10 @@ final class ExportConformanceRunner
 
         try {
             app(OutboundExporter::class)->export($person->userId, $person->userPublicId, [], $organisationId);
-            $this->fail('X7', 'an organisation scope did not throw OrganisationScopeUnsupportedException');
-        } catch (OrganisationScopeUnsupportedException $exception) {
+            $this->fail('X7', 'an organisation that is not a UUID did not throw InvalidArgumentException');
+        } catch (InvalidArgumentException $exception) {
             if (str_contains($exception->getMessage(), $organisationId)) {
-                $this->fail('X7', 'an organisation scope was echoed in the error');
+                $this->fail('X7', 'an invalid organisation was echoed in the error');
             }
         }
     }

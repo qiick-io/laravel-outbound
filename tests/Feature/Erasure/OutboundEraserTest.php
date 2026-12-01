@@ -12,7 +12,6 @@ use Qiick\Outbound\Delivery\WebhookDeliveryConcurrencyException;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Erasure\ErasureReport;
-use Qiick\Outbound\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Events\SubjectErasedEvent;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -245,13 +244,13 @@ it('announces a real run once, after the commit, and not when the caller rolls b
     Event::assertDispatched(SubjectErasedEvent::class, fn (SubjectErasedEvent $event): bool => $event->report === $report);
 });
 
-it('refuses an organisation-scoped run before it writes', function (): void {
+it('refuses an organisation that is not a UUID before it writes, without echoing it', function (): void {
     $userPublicId = (string) Str::uuid();
     erasureEndpoint();
     erasureDelivery('msg_1', $userPublicId);
 
-    expect(fn () => app(OutboundEraser::class)->erase('100001', $userPublicId, OutboundEraser::DELETE, organisationId: (string) Str::uuid()))
-        ->toThrow(OrganisationScopeUnsupportedException::class, 'Outbound erasure is global: endpoints have no organisation.')
+    expect(fn () => app(OutboundEraser::class)->erase('100001', $userPublicId, OutboundEraser::DELETE, organisationId: 'secret-organisation-identifier'))
+        ->toThrow(InvalidArgumentException::class, 'Outbound erasure organisation must be a UUID.')
         ->and(WebhookDelivery::query()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Pending);
 });
 

@@ -66,7 +66,8 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Active endpoints subscribed to the type, or to every type, in the scope.
+     * Active endpoints subscribed to the type, or to every type, in the
+     * organisation and the scope.
      *
      * @return Collection<int, WebhookEndpoint>
      *
@@ -74,10 +75,12 @@ final class DatabaseDeliveryStore
      *                                  column is configured: the product
      *                                  would believe it scoped the fan-out
      */
-    public function subscribedEndpoints(string $eventType, ?string $scope): Collection
+    public function subscribedEndpoints(string $eventType, ?string $scope, ?string $organisationId = null): Collection
     {
         $endpointsQuery = WebhookEndpoint::query()
             ->where('is_active', true)
+            // Null reaches only instance-level endpoints: an event is never fanned out across organisations.
+            ->where('organisation_id', $organisationId)
             ->whereHas('subscriptions', function (Builder $subscriptionsQuery) use ($eventType): void {
                 $subscriptionsQuery->whereIn('event_type', [$eventType, WebhookSubscription::ALL_EVENT_TYPES]);
             });
@@ -114,6 +117,7 @@ final class DatabaseDeliveryStore
         ])->usePayload($rawBody)->forceFill([
             'next_attempt_at' => CarbonImmutable::now(),
             'subject_public_id' => $subjectPublicId,
+            'organisation_id' => $endpoint->organisation_id,
             'payload_expires_at' => CarbonImmutable::now()->addSeconds($subjectPublicId === null
                 ? $this->payloadRetentionDays * 86_400
                 : max($this->payloadRetentionDays * 86_400, $retryPlanSeconds + 3_600)),

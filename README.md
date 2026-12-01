@@ -626,8 +626,9 @@ a `RuntimeException`, both without the query's bindings.
 
 It returns an `ErasureReport` with counts only and, after the commit,
 dispatches `Events\SubjectErasedEvent`; a dry run writes and dispatches
-nothing. An organisation-scoped run throws
-`OrganisationScopeUnsupportedException`: endpoints have no organisation.
+nothing. With `organisationId`, only that organisation's rows change: its
+endpoints (`organisation_id`), the deliveries whose organisation snapshot is
+it, and those deliveries' attempts; the export narrows the same way.
 
 A delivery is attributable only if the product passed `subjectPublicId` to
 `dispatch()`. A delivery queued without it keeps its encrypted payload for
@@ -749,9 +750,21 @@ default). A product with UUID or ULID user ids sets
 `OUTBOUND_WEBHOOK_USERS_TABLE` empty: the columns stay, nullable and without
 a foreign key, and the product leaves them null.
 
-**Scope column.** The package defines no tenancy column and no morph. A product
-that scopes endpoints adds its own foreign key to `webhook_endpoints` with its
-own migration, indexed with `is_active`, and names it in
+**Organisation.** `webhook_endpoints.organisation_id` is the fleet's standard
+tenant column: a lowercase UUID, null for an instance-level endpoint, with no
+foreign key (the product owns its organisations table). Set it in product code
+(`$endpoint->forceFill(['organisation_id' => $organisation->public_id])`); it is
+never mass-assignable. `dispatch(..., organisationId: $organisation->public_id)`
+reaches only that organisation's endpoints, and a dispatch without one reaches
+only instance-level endpoints, so an event never fans out across organisations.
+Each delivery stores the endpoint's organisation as a snapshot in
+`webhook_deliveries.organisation_id`, so it stays in its organisation when the
+endpoint moves or is deleted; erasure and export by organisation read it
+(decision `docs/decisions/2026-12-01-organisation-id.md`).
+
+**Scope column.** For a scope of its own inside an organisation (a project), a
+product adds its own foreign key to `webhook_endpoints` with its own
+migration, indexed with `is_active`, and names it in
 `outbound.webhooks.scope_column`:
 
 ```php
