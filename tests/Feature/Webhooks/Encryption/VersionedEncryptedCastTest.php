@@ -203,7 +203,7 @@ it('skips current rows and keeps going past unreadable ones', function (): void 
     expect($storedHeaders[0])->toBe($currentHeaders)
         ->and(VersionedEncryptedCast::isCurrent($storedHeaders[1]))->toBeFalse()
         ->and(VersionedEncryptedCast::isCurrent($storedHeaders[2]))->toBeTrue()
-        ->and(WebhookEndpoint::query()->findOrFail(3)->headers)->toBe(['Authorization' => 'stale']);
+        ->and(WebhookEndpoint::query()->orderByDesc('id')->firstOrFail()->headers)->toBe(['Authorization' => 'stale']);
 });
 
 it('verifies a body against tagged and legacy digests, and refuses an unknown algorithm', function (): void {
