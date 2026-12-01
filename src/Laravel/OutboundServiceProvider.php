@@ -339,6 +339,7 @@ final class OutboundServiceProvider extends ServiceProvider
     private static function configTypes(): iterable
     {
         yield 'outbound.migrations.load' => 'bool';
+        yield 'outbound.encryption.previous_keys' => '?string';
         yield 'outbound.ssrf.allow_private_hosts' => 'bool';
         yield 'outbound.ssrf.https_only' => 'bool';
         yield 'outbound.http.timeout_seconds' => 'int';

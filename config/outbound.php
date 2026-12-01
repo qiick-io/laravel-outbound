@@ -35,6 +35,19 @@ return [
 
     ],
 
+    'encryption' => [
+
+        /*
+         * Earlier APP_KEY values (comma-separated, `base64:` as in APP_KEY)
+         * that still read encrypted outbound columns. Laravel refuses an
+         * APP_PREVIOUS_KEYS entry whose length does not fit the new
+         * `app.cipher` (AES-128 vs AES-256), so a key-size change keeps the
+         * old key here until `outbound:reencrypt` has run.
+         */
+        'previous_keys' => env('OUTBOUND_PREVIOUS_KEYS'),
+
+    ],
+
     'ssrf' => [
 
         /*

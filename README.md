@@ -802,17 +802,23 @@ key matches, fails closed (`DecryptException` / `UnexpectedValueException`).
 2. `php artisan outbound:reencrypt --dry-run` counts the rows still under an
    old key, cipher or the bare legacy format; `php artisan outbound:reencrypt`
    rewrites them (only a row still holding the value it read, so a concurrent
-   write is never overwritten). It exits `1` and names the table and column,
-   never a value, when a row cannot be decrypted.
+   write is never overwritten). It decrypts every row, current ones included,
+   and exits `1` and names the table and column, never a value, when a row
+   cannot be decrypted. A delivery whose body no longer decrypts is refused
+   and reported to the exception handler, never sent.
 3. Once a second dry run reports `0` everywhere, drop the old key from
    `APP_PREVIOUS_KEYS`. A database backup taken before step 2 still needs the
    old key to be restored: keep it with the backup.
 
 **Changing `app.cipher`:** run `outbound:reencrypt` first so no bare legacy
 payload is left (a bare payload names no cipher and is read with the current
-`app.cipher`), then change the cipher (with a key of the length it needs,
-keeping the old key in `APP_PREVIOUS_KEYS` if it changes) and run
-`outbound:reencrypt` again.
+`app.cipher`), then change the cipher (with a key of the length it needs) and run
+`outbound:reencrypt` again. When the key changes too, keep the old key in
+`APP_PREVIOUS_KEYS` if it has the length the new cipher needs; for a change of
+key size (AES-256 to AES-128 or back), Laravel refuses it there, so put it in
+`OUTBOUND_PREVIOUS_KEYS` (comma-separated, `base64:` as in `APP_KEY`) instead,
+which only this package reads, until `outbound:reencrypt` reports no stale
+rows.
 
 **A new envelope or digest version** is added as a reader first, released,
 and only then made the writer, so a rollback still reads every row. The

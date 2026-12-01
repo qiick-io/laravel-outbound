@@ -162,6 +162,7 @@ Every key of `config/outbound.php` (types and defaults in the README, "Configura
 | Key | Environment variable |
 | --- | --- |
 | `outbound.migrations.load` | `OUTBOUND_MIGRATIONS_LOAD` |
+| `outbound.encryption.previous_keys` | `OUTBOUND_PREVIOUS_KEYS` |
 | `outbound.ssrf.allow_private_hosts` | `OUTBOUND_ALLOW_PRIVATE_HOSTS` |
 | `outbound.ssrf.https_only` | `OUTBOUND_HTTPS_ONLY` |
 | `outbound.http.timeout_seconds` | `OUTBOUND_TIMEOUT_SECONDS` |

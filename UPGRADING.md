@@ -29,10 +29,11 @@ from `develop`.
 
 ## To 0.2.0-beta.5
 
-- This beta already ships every change listed under "To 1.0.0-rc.1" below:
+- This beta already ships the renames listed under "To 1.0.0-rc.1" below:
   apply that rename table (classes, the attempt column, the dedupe cache
   prefix, the removed command and enum aliases) now, recreate the database,
-  and run `outbound:check`. Nothing else changes between this beta and RC.
+  and run `outbound:check`. The versioned encryption and the
+  `organisation_id` entries of that section come after this beta.
 
 ## To 1.0.0-rc.1 (unreleased)
 

@@ -52,17 +52,24 @@ final class ReencryptOutboundCommand extends Command
             foreach ($rows as $row) {
                 $storedValue = $row->{$column};
 
-                if (! is_string($storedValue) || VersionedEncryptedCast::isCurrent($storedValue)) {
+                if (! is_string($storedValue)) {
                     continue;
                 }
 
+                // Every row is authenticated first: a corrupt row in the current envelope is reported, not skipped.
                 try {
-                    $reencryptedValue = VersionedEncryptedCast::encrypt(VersionedEncryptedCast::decrypt($storedValue));
+                    $plaintext = VersionedEncryptedCast::decrypt($storedValue);
                 } catch (Throwable) {
                     $unreadableRowCount++;
 
                     continue;
                 }
+
+                if (VersionedEncryptedCast::isCurrent($storedValue)) {
+                    continue;
+                }
+
+                $reencryptedValue = VersionedEncryptedCast::encrypt($plaintext);
 
                 $staleRowCount++;
 
@@ -79,7 +86,7 @@ final class ReencryptOutboundCommand extends Command
 
             if ($unreadableRowCount > 0) {
                 $hasUnreadableRows = true;
-                $this->error("{$unreadableRowCount} rows of {$table}.{$column} could not be decrypted with APP_KEY or APP_PREVIOUS_KEYS; they were left unchanged.");
+                $this->error("{$unreadableRowCount} rows of {$table}.{$column} could not be decrypted with APP_KEY, APP_PREVIOUS_KEYS or OUTBOUND_PREVIOUS_KEYS; they were left unchanged.");
             }
         }
 

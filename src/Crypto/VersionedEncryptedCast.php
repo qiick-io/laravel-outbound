@@ -92,7 +92,7 @@ final class VersionedEncryptedCast implements CastsAttributes
      */
     public static function encrypt(#[\SensitiveParameter] string $plaintext): string
     {
-        $key = self::hostEncrypter()->getKey();
+        $key = self::readableKeys()[0];
         $cipher = self::configuredCipher();
 
         return implode(':', [
@@ -125,8 +125,8 @@ final class VersionedEncryptedCast implements CastsAttributes
 
         [, $cipher, $keyId, $payload] = $parts;
 
-        foreach (self::hostEncrypter()->getAllKeys() as $candidateKey) {
-            if (! is_string($candidateKey) || ! hash_equals(self::keyId($candidateKey), $keyId)) {
+        foreach (self::readableKeys() as $candidateKey) {
+            if (! hash_equals(self::keyId($candidateKey), $keyId)) {
                 continue;
             }
 
@@ -137,7 +137,7 @@ final class VersionedEncryptedCast implements CastsAttributes
             return (new Encrypter($candidateKey, $cipher))->decryptString($payload);
         }
 
-        throw new DecryptException('No configured APP_KEY or APP_PREVIOUS_KEYS entry matches the stored key id.');
+        throw new DecryptException('No configured APP_KEY, APP_PREVIOUS_KEYS or OUTBOUND_PREVIOUS_KEYS entry matches the stored key id.');
     }
 
     /**
@@ -146,9 +146,43 @@ final class VersionedEncryptedCast implements CastsAttributes
      */
     public static function isCurrent(string $stored): bool
     {
-        $prefix = implode(':', [self::FORMAT_VERSION, self::configuredCipher(), self::keyId(self::hostEncrypter()->getKey())]);
+        return array_slice(explode(':', $stored), 0, 3) === [self::FORMAT_VERSION, self::configuredCipher(), self::keyId(self::readableKeys()[0])];
+    }
 
-        return str_starts_with($stored, $prefix);
+    /**
+     * APP_KEY first, then APP_PREVIOUS_KEYS and OUTBOUND_PREVIOUS_KEYS, parsed
+     * from config rather than taken from Laravel's encrypter, which refuses a
+     * previous key of another length than the current cipher needs.
+     *
+     * @return non-empty-list<string>
+     *
+     * @throws DecryptException when APP_KEY is not set
+     */
+    private static function readableKeys(): array
+    {
+        $currentKey = config('app.key');
+
+        // Never fall back to a previous key for new ciphertext.
+        if (! is_string($currentKey) || trim($currentKey) === '') {
+            throw new DecryptException('APP_KEY is not set.');
+        }
+
+        $previousKeys = config('app.previous_keys', []);
+        $outboundPreviousKeys = config('outbound.encryption.previous_keys');
+        $configuredKeys = array_filter([
+            $currentKey,
+            ...(is_array($previousKeys) ? $previousKeys : []),
+            ...(is_string($outboundPreviousKeys) ? explode(',', $outboundPreviousKeys) : []),
+        ], is_string(...));
+
+        // A blank entry becomes an empty key, whose id matches no stored row.
+        return array_values(array_map(static fn (string $configuredKey): string => self::parsedKey(trim($configuredKey)), $configuredKeys));
+    }
+
+    /** The raw key bytes, read as Laravel reads `base64:` keys. */
+    private static function parsedKey(#[\SensitiveParameter] string $configuredKey): string
+    {
+        return str_starts_with($configuredKey, 'base64:') ? base64_decode(substr($configuredKey, 7)) : $configuredKey;
     }
 
     /**

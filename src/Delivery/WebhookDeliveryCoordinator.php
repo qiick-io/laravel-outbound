@@ -223,10 +223,12 @@ final class WebhookDeliveryCoordinator
             if ($outcome === null) {
                 return;
             }
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
             // An endpoint row the request cannot be built from (a non-string
             // header, a value encrypted under a lost APP_KEY): the attempt
-            // still counts, so the delivery moves towards exhausted.
+            // still counts, so the delivery moves towards exhausted, and the
+            // operator hears of it. The package's messages carry no value.
+            $this->exceptionHandler->report($exception);
             $outcome = $this->outcome(WebhookAttemptStatusEnum::Refused, 'internal_error', 'The attempt could not be prepared.');
         }
 

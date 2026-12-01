@@ -117,7 +117,7 @@ it('reads rows of a previous APP_KEY by key id, and refuses them once the key is
 
     useEncryptionKeys($this->newKey);
     expect(fn () => WebhookEndpointSecret::query()->sole()->secret)
-        ->toThrow(DecryptException::class, 'No configured APP_KEY or APP_PREVIOUS_KEYS entry matches the stored key id.');
+        ->toThrow(DecryptException::class, 'No configured APP_KEY, APP_PREVIOUS_KEYS or OUTBOUND_PREVIOUS_KEYS entry matches the stored key id.');
 });
 
 it('reads rows of the previous cipher after app.cipher changes, and writes the new one', function (): void {
@@ -174,7 +174,7 @@ it('leaves a row it cannot decrypt unchanged and exits non-zero without printing
     $before = storedCiphertexts();
 
     $this->artisan('outbound:reencrypt')
-        ->expectsOutput('1 rows of webhook_endpoint_secrets.secret could not be decrypted with APP_KEY or APP_PREVIOUS_KEYS; they were left unchanged.')
+        ->expectsOutput('1 rows of webhook_endpoint_secrets.secret could not be decrypted with APP_KEY, APP_PREVIOUS_KEYS or OUTBOUND_PREVIOUS_KEYS; they were left unchanged.')
         ->doesntExpectOutputToContain('whsec_')
         ->assertFailed();
     expect(storedCiphertexts())->toBe($before);
@@ -196,7 +196,7 @@ it('skips current rows and keeps going past unreadable ones', function (): void 
 
     $this->artisan('outbound:reencrypt')
         ->expectsOutput('Re-encrypted 1 rows of webhook_endpoints.headers.')
-        ->expectsOutput('1 rows of webhook_endpoints.headers could not be decrypted with APP_KEY or APP_PREVIOUS_KEYS; they were left unchanged.')
+        ->expectsOutput('1 rows of webhook_endpoints.headers could not be decrypted with APP_KEY, APP_PREVIOUS_KEYS or OUTBOUND_PREVIOUS_KEYS; they were left unchanged.')
         ->assertFailed();
 
     $storedHeaders = DB::table('webhook_endpoints')->orderBy('id')->pluck('headers')->all();
@@ -205,6 +205,51 @@ it('skips current rows and keeps going past unreadable ones', function (): void 
         ->and(VersionedEncryptedCast::isCurrent($storedHeaders[2]))->toBeTrue()
         ->and(WebhookEndpoint::query()->orderByDesc('id')->firstOrFail()->headers)->toBe(['Authorization' => 'stale']);
 });
+
+it('reads and rotates across AES key sizes with the old key in OUTBOUND_PREVIOUS_KEYS', function (): void {
+    encryptedOutboundRows();
+    // Laravel refuses an APP_PREVIOUS_KEYS entry of another length than the new cipher needs.
+    $newShortKey = random_bytes(16);
+    useEncryptionKeys($newShortKey, cipher: 'aes-128-gcm');
+    config(['outbound.encryption.previous_keys' => 'base64:'.base64_encode(random_bytes(32)).', base64:'.base64_encode($this->oldKey)]);
+
+    expectDecryptedRows();
+    $this->artisan('outbound:reencrypt')->expectsOutput('Re-encrypted 1 rows of webhook_endpoint_secrets.secret.')->assertSuccessful();
+
+    config(['outbound.encryption.previous_keys' => null]);
+    expectDecryptedRows();
+
+    foreach (storedCiphertexts() as $storedValue) {
+        expect($storedValue)->toStartWith('v1:aes-128-gcm:');
+    }
+});
+
+it('reports a corrupt row in the current envelope instead of skipping it, in both modes', function (string $corruption): void {
+    encryptedOutboundRows();
+    $stored = storedCiphertexts()['secret'];
+    $corrupted = match ($corruption) {
+        'tampered payload' => substr($stored, 0, -8).'AAAAAAA=',
+        'key id with a suffix' => preg_replace('/^(v1:aes-256-cbc:[0-9a-f]{16})/', '$1f', $stored),
+    };
+    DB::table('webhook_endpoint_secrets')->update(['secret' => $corrupted]);
+
+    foreach ([['--dry-run' => true], []] as $options) {
+        $this->artisan('outbound:reencrypt', $options)
+            ->expectsOutput('1 rows of webhook_endpoint_secrets.secret could not be decrypted with APP_KEY, APP_PREVIOUS_KEYS or OUTBOUND_PREVIOUS_KEYS; they were left unchanged.')
+            ->assertFailed();
+    }
+
+    expect(storedCiphertexts()['secret'])->toBe($corrupted)
+        ->and(VersionedEncryptedCast::isCurrent($corrupted))->toBe($corruption === 'tampered payload');
+})->with(['tampered payload', 'key id with a suffix']);
+
+it('refuses to encrypt or read without an APP_KEY instead of falling back to a previous key', function (?string $appKey): void {
+    $stored = VersionedEncryptedCast::encrypt('x');
+    config(['app.key' => $appKey, 'app.previous_keys' => ['base64:'.base64_encode($this->oldKey)]]);
+
+    expect(fn () => VersionedEncryptedCast::encrypt('x'))->toThrow(DecryptException::class, 'APP_KEY is not set.')
+        ->and(fn () => VersionedEncryptedCast::decrypt($stored))->toThrow(DecryptException::class, 'APP_KEY is not set.');
+})->with(['missing' => null, 'blank' => '   ', 'empty' => '']);
 
 it('verifies a body against tagged and legacy digests, and refuses an unknown algorithm', function (): void {
     $delivery = (new WebhookDelivery)->usePayload('{"type":"invoice.paid"}');
