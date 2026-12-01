@@ -24,7 +24,7 @@
         "source": "https://github.com/qiick-io/laravel-outbound"
     },
     "require": {
-        "php": "^8.3",
+        "php": "^8.4",
         "ext-curl": "*",
         "ext-intl": "*",
         "ext-mbstring": "*",
