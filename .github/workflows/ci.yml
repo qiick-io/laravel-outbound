@@ -19,9 +19,9 @@ concurrency:
 
 jobs:
   package-matrix:
-    uses: qiick-io/app-ui/.github/workflows/package-matrix.yml@0d97ae1429a856411c76e6de1ec258cae0eabab6 # v0.15.0
+    uses: qiick-io/app-ui/.github/workflows/package-matrix.yml@2fa4ea698619ca1e51eb45a616e252af53d3dc45 # develop after #339
     with:
-      app-ui-ref: 0d97ae1429a856411c76e6de1ec258cae0eabab6
+      app-ui-ref: 2fa4ea698619ca1e51eb45a616e252af53d3dc45
 
   tests:
     name: PHP ${{ matrix.php }} Laravel ${{ matrix.laravel }} ${{ matrix.dependency-version }}

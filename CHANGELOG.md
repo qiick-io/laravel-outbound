@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Require PHP 8.4 or later.
+
 - **Public class names follow the qiick suffixes** before 1.0. Interfaces are
   now `HostResolverContract`, `JitterSourceContract`, `PortPolicyContract`,
   `SeenWebhookIdStoreContract` and `WebhookSecretResolverContract`; the enum is
