@@ -17,7 +17,8 @@ use Illuminate\Support\Facades\Schema;
  * lookup by `webhook-id` across endpoints (a consumer's support request), which
  * the (`endpoint_id`, `event_id`) unique key, led by the endpoint, cannot.
  *
- * `payload` is the exact raw body under Laravel's `encrypted` cast, kept until
+ * `payload` is the exact raw body under the versioned encrypted envelope
+ * (`VersionedEncryptedCast`: format, cipher and key id), kept until
  * `payload_expires_at` (the retention, 30 days at most; for a delivery about
  * a named person, the end of the retry plan if later; required, so the prune
  * can always delete the row) and then pruned to null;
@@ -105,8 +106,10 @@ return new class extends Migration
             $table->unsignedSmallInteger('last_http_status')->nullable();
             $table->string('last_error', 500)->nullable();
             $table->longText('payload')->nullable();
-            // Null once the eraser clears a delivery about a person: it derives from their data.
-            $table->char('payload_hash', 64)->nullable();
+            // `<algorithm>:<hex digest>` (today `sha256:`), so a new digest needs no
+            // schema change; a bare 64-hex value is a legacy SHA-256. Null once the
+            // eraser clears a delivery about a person: it derives from their data.
+            $table->string('payload_hash', 160)->nullable();
             $table->unsignedInteger('payload_bytes');
             $table->dateTime('payload_expires_at')->index();
             $table->string('trigger', 16)->default('event');

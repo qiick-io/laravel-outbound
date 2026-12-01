@@ -133,7 +133,7 @@ it('creates one pending delivery per active endpoint subscribed to the type or t
         ->and($delivery?->occurred_at?->toDateTimeString())->toBe('2026-11-23 09:59:00')
         ->and($delivery?->payload_version)->toBe('1')
         ->and($delivery?->payload)->toBe($message->toPayloadJson())
-        ->and($delivery?->payload_hash)->toBe(hash('sha256', $message->toPayloadJson()))
+        ->and($delivery?->payload_hash)->toBe('sha256:'.hash('sha256', $message->toPayloadJson()))
         ->and($delivery?->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivery?->max_attempts)->toBe(10)
         ->and($delivery?->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')

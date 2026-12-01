@@ -36,6 +36,14 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Versioned encryption at rest.** `secret`, `headers` and `payload` are now
+  written as `v1:<cipher>:<key id>:<Laravel payload>`, and `payload_hash` as
+  `sha256:<hex>` in a `VARCHAR(160)` column (was `CHAR(64)`). Existing bare
+  Laravel ciphertext and bare hex digests still read. Recreate the database
+  as for every pre-1.0 schema change, or, on a carried-forward beta
+  database, widen `payload_hash` and run `php artisan outbound:reencrypt`
+  (`--dry-run` first). Key and cipher rotation: README, "Encryption at rest
+  and key rotation".
 - **Renamed public classes.** Import the new names; nothing else changed:
   `Qiick\Outbound\Contracts\HostResolver` → `HostResolverContract`,
   `Qiick\Outbound\Retry\Randomizer` → `JitterSourceContract`,

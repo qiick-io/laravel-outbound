@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Schema;
  *
  * The signing set is the primary secret plus the non-revoked secrets whose
  * `expires_at` is still in the future. `secret` holds the `whsec_` string
- * under Laravel's `encrypted` cast; it is null for a future `v2a` key, which
+ * under the versioned encrypted envelope (`VersionedEncryptedCast`); it is null for a future `v2a` key, which
  * keeps only its public half (`public_key`) or a KMS reference (`key_ref`),
  * reserved now so `v2a` needs no migration after 1.0 (review M15).
  *

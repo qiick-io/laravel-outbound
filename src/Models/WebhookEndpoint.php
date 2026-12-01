@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Models\Concerns\PackageModelTrait;
 
@@ -173,7 +174,7 @@ class WebhookEndpoint extends Model
             'allow_private_hosts' => 'boolean',
             'auto_disable' => 'boolean',
             'verified_at' => 'immutable_datetime',
-            'headers' => 'encrypted:array',
+            'headers' => VersionedEncryptedCast::class.':array',
             'metadata' => 'array',
             'created_at' => 'immutable_datetime',
             'updated_at' => 'immutable_datetime',

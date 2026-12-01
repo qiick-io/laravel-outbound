@@ -557,7 +557,7 @@ which is harmless (each block is its own transaction) but doubles the work.
 `--dry-run` reports what it would clear and delete and changes nothing.
 
 A delivery's body is the exact payload every attempt signs, encrypted at rest
-(`encrypted` cast). It is kept until `payload_expires_at`: 30 days after
+(versioned encrypted cast). It is kept until `payload_expires_at`: 30 days after
 dispatch by default (`outbound.webhooks.payload_retention_days`, from 1 to
 30, the boot fails outside; the maintainer's decision of 2026-11-22 and the
 fleet erasure decision). A delivery about a person named at dispatch
@@ -732,9 +732,10 @@ Eloquent models live in `Qiick\Outbound\Models` (`WebhookEndpoint`,
 `WebhookDeliveryAttempt`). Each has a UUID v7 `public_id`, which is its route
 key and the only id that leaves the database; the bigint `id`, foreign keys,
 `secret`, `payload` and the endpoint's custom `headers` (often a token) are
-hidden from arrays and JSON. Those three use Laravel's `encrypted` cast, so
-rotating `APP_KEY` needs `APP_PREVIOUS_KEYS`. `payload_hash` (the plain SHA-256 of the body, to
-deduplicate and verify) is hidden too. A failed `WebhookDelivery::save()`
+hidden from arrays and JSON. Those three are encrypted in a versioned
+envelope (see "Encryption at rest and key rotation" below). `payload_hash`
+(`sha256:<hex>`, the unkeyed digest of the body, to deduplicate and verify
+with `WebhookDelivery::payloadMatches()`) is hidden too. A failed `WebhookDelivery::save()`
 throws `WebhookDeliveryStorageException` (`DuplicateWebhookDeliveryException`
 for a unique key) with only the SQLSTATE, and a deadlock or serialization
 failure throws `WebhookDeliveryConcurrencyException` (a `DeadlockException`,
@@ -773,6 +774,53 @@ no consumer reads a generic row-format value. Every date column is `dateTime`
 `created_at` and `updated_at` are explicit non-null columns with no database
 default, `deleted_at` stays nullable for soft deletes, and `attempted_at`
 keeps milliseconds.
+
+### Encryption at rest and key rotation
+
+Every stored secret names its own format, so a key rotation or an algorithm
+change needs no table migration and old rows keep reading during the move:
+
+| Column | Stored as |
+| --- | --- |
+| `webhook_endpoint_secrets.secret`, `webhook_endpoints.headers`, `webhook_deliveries.payload` | `v1:<cipher>:<key id>:<Laravel payload>` |
+| `webhook_deliveries.payload_hash` | `sha256:<hex>` (`VARCHAR(160)`) |
+
+`v1` is the envelope version, `<cipher>` the `app.cipher` the row was written
+with, and `<key id>` a 16-hex one-way fingerprint of the `APP_KEY` that wrote
+it. Reads pick the key from `APP_KEY` and `APP_PREVIOUS_KEYS` by that id and
+the cipher from the row, so both a key rotation and an `app.cipher` change
+leave old rows readable. A value without the envelope is a bare Laravel
+payload from before it, read with `app.cipher`, `APP_KEY` and
+`APP_PREVIOUS_KEYS`; a bare 64-hex `payload_hash` is a SHA-256. An unknown
+envelope version, cipher or digest algorithm, or a key id that no configured
+key matches, fails closed (`DecryptException` / `UnexpectedValueException`).
+
+**Rotating `APP_KEY`:**
+
+1. Move the old key into `APP_PREVIOUS_KEYS` and set the new `APP_KEY`;
+   deploy. New writes use the new key, old rows still read.
+2. `php artisan outbound:reencrypt --dry-run` counts the rows still under an
+   old key, cipher or the bare legacy format; `php artisan outbound:reencrypt`
+   rewrites them (only a row still holding the value it read, so a concurrent
+   write is never overwritten). It exits `1` and names the table and column,
+   never a value, when a row cannot be decrypted.
+3. Once a second dry run reports `0` everywhere, drop the old key from
+   `APP_PREVIOUS_KEYS`. A database backup taken before step 2 still needs the
+   old key to be restored: keep it with the backup.
+
+**Changing `app.cipher`:** run `outbound:reencrypt` first so no bare legacy
+payload is left (a bare payload names no cipher and is read with the current
+`app.cipher`), then change the cipher (with a key of the length it needs,
+keeping the old key in `APP_PREVIOUS_KEYS` if it changes) and run
+`outbound:reencrypt` again.
+
+**A new envelope or digest version** is added as a reader first, released,
+and only then made the writer, so a rollback still reads every row. The
+replay claims of `CacheSeenWebhookIdStore` (`outbound:whid:v1:` + SHA-256 of
+scope and webhook id) are a cache with no key to rotate: a new key format must
+claim under both namespaces for one signature tolerance window, or wait that
+long after draining receivers, so a webhook id claimed under the old key can
+never be claimed again under the new one.
 
 Before `1.0.0` a schema change edits the package's `create_` migrations
 instead of adding new ones, and no alter migrations ship: recreate the database

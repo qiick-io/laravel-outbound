@@ -9,6 +9,7 @@ use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Enums\WebhookSignatureSchemeEnum;
 use Qiick\Outbound\Models\Concerns\PackageModelTrait;
 use Qiick\Outbound\Webhooks\SecretRotator;
@@ -19,7 +20,8 @@ use Qiick\Outbound\Webhooks\WebhookSecret;
  * One signing secret of an endpoint (`webhook_endpoint_secrets`).
  *
  * `secret` is encrypted at rest with the application key (2026-11-20 core
- * hardening: secrets at rest use the `encrypted` cast) and is hidden from
+ * hardening: secrets at rest are encrypted, here in the versioned envelope of
+ * {@see VersionedEncryptedCast}) and is hidden from
  * arrays and JSON: a product shows it once, on create and on rotate, and never
  * again. It is set only through {@see useSecret()}, never by mass assignment;
  * the lifecycle columns (`is_primary`, `expires_at`, `revoked_at`) are the
@@ -140,7 +142,7 @@ class WebhookEndpointSecret extends Model
     {
         return [
             'scheme' => WebhookSignatureSchemeEnum::class,
-            'secret' => 'encrypted',
+            'secret' => VersionedEncryptedCast::class,
             'is_legacy_raw' => 'boolean',
             'is_primary' => 'boolean',
             'expires_at' => 'immutable_datetime',

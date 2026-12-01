@@ -23,7 +23,7 @@ use Illuminate\Support\Facades\Schema;
  *
  * `headers` holds the endpoint's static request headers, which often carry an
  * `Authorization` token or an API key, so it is `text` under Laravel's
- * `encrypted:array` cast rather than `json`: ciphertext is not valid JSON.
+ * versioned encrypted `array` cast (`VersionedEncryptedCast`) rather than `json`: ciphertext is not valid JSON.
  *
  * There is no generic `schema_version` column: `payload_version` here and on a
  * delivery, and `scheme` on a secret, are the version fields. No consumer reads

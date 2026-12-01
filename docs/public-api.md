@@ -200,6 +200,7 @@ Every key of `config/outbound.php` (types and defaults in the README, "Configura
 
 - `outbound:work-deliveries {--limit=50} {--max-seconds=}`: sends the due attempts.
 - `outbound:prune-deliveries {--dry-run}`: clears expired bodies and deletes settled rows past their retention; scheduled by the package daily on one server unless `outbound.webhooks.schedule` is off.
+- `outbound:reencrypt {--dry-run}`: rewrites encrypted secrets, headers and bodies that are not under the current envelope, `APP_KEY` and `app.cipher`; exit `1` when a row cannot be decrypted (README, "Encryption at rest and key rotation").
 - `outbound:check`: the deploy check (exit `1` on any problem, including an old command name still scheduled). The beta names `outbound:webhooks:work` and `outbound:webhooks:prune` were removed in `1.0.0-rc.1`; the check names their replacement.
 
 ## Events
