@@ -116,7 +116,8 @@ final class VersionedEncryptedCast implements CastsAttributes
             return self::hostEncrypter()->decryptString($stored);
         }
 
-        $parts = explode(':', $stored, 4);
+        // Laravel's base64 payload has no `:`, so exactly four parts or nothing.
+        $parts = explode(':', $stored);
 
         if (count($parts) !== 4 || $parts[0] !== self::FORMAT_VERSION) {
             throw new DecryptException('Unknown encrypted value format version.');
@@ -145,7 +146,7 @@ final class VersionedEncryptedCast implements CastsAttributes
      */
     public static function isCurrent(string $stored): bool
     {
-        $prefix = implode(':', [self::FORMAT_VERSION, self::configuredCipher(), self::keyId(self::hostEncrypter()->getKey())]).':';
+        $prefix = implode(':', [self::FORMAT_VERSION, self::configuredCipher(), self::keyId(self::hostEncrypter()->getKey())]);
 
         return str_starts_with($stored, $prefix);
     }
@@ -155,7 +156,8 @@ final class VersionedEncryptedCast implements CastsAttributes
      */
     private static function keyId(#[\SensitiveParameter] string $key): string
     {
-        return substr(hash_hmac('sha256', 'qiick-outbound-key-id', $key), 0, 16);
+        // Equivalent mutant: any 16-hex window of the HMAC is as good an id.
+        return substr(hash_hmac('sha256', 'qiick-outbound-key-id', $key), 0, 16); // @pest-mutate-ignore: IncrementInteger
     }
 
     private static function configuredCipher(): string

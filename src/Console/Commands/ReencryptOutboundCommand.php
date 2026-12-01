@@ -26,13 +26,6 @@ use Throwable;
  */
 final class ReencryptOutboundCommand extends Command
 {
-    /** Table => encrypted column. */
-    private const array ENCRYPTED_COLUMNS = [
-        'webhook_endpoint_secrets' => 'secret',
-        'webhook_endpoints' => 'headers',
-        'webhook_deliveries' => 'payload',
-    ];
-
     /** @var string */
     protected $signature = 'outbound:reencrypt
         {--dry-run : Count the rows that would be rewritten, and change nothing}';
@@ -44,41 +37,42 @@ final class ReencryptOutboundCommand extends Command
     {
         $isDryRun = $this->option('dry-run') === true;
         $hasUnreadableRows = false;
+        $encryptedColumnsByTable = [
+            'webhook_endpoint_secrets' => 'secret',
+            'webhook_endpoints' => 'headers',
+            'webhook_deliveries' => 'payload',
+        ];
 
-        foreach (self::ENCRYPTED_COLUMNS as $table => $column) {
+        foreach ($encryptedColumnsByTable as $table => $column) {
             $staleRowCount = 0;
             $unreadableRowCount = 0;
+            $rows = $connection->table($table)->select(['id', $column])->whereNotNull($column)->lazyById();
 
-            $connection->table($table)
-                ->select(['id', $column])
-                ->whereNotNull($column)
-                ->chunkById(500, function ($rows) use ($connection, $table, $column, $isDryRun, &$staleRowCount, &$unreadableRowCount): void {
-                    /** @var stdClass $row */
-                    foreach ($rows as $row) {
-                        $storedValue = $row->{$column};
+            /** @var stdClass $row */
+            foreach ($rows as $row) {
+                $storedValue = $row->{$column};
 
-                        if (! is_string($storedValue) || VersionedEncryptedCast::isCurrent($storedValue)) {
-                            continue;
-                        }
+                if (! is_string($storedValue) || VersionedEncryptedCast::isCurrent($storedValue)) {
+                    continue;
+                }
 
-                        try {
-                            $reencryptedValue = VersionedEncryptedCast::encrypt(VersionedEncryptedCast::decrypt($storedValue));
-                        } catch (Throwable) {
-                            $unreadableRowCount++;
+                try {
+                    $reencryptedValue = VersionedEncryptedCast::encrypt(VersionedEncryptedCast::decrypt($storedValue));
+                } catch (Throwable) {
+                    $unreadableRowCount++;
 
-                            continue;
-                        }
+                    continue;
+                }
 
-                        $staleRowCount++;
+                $staleRowCount++;
 
-                        if (! $isDryRun) {
-                            $connection->table($table)
-                                ->where('id', $row->id)
-                                ->where($column, $storedValue)
-                                ->update([$column => $reencryptedValue]);
-                        }
-                    }
-                });
+                if (! $isDryRun) {
+                    $connection->table($table)
+                        ->where('id', $row->id)
+                        ->where($column, $storedValue)
+                        ->update([$column => $reencryptedValue]);
+                }
+            }
 
             $verb = $isDryRun ? 'Would re-encrypt' : 'Re-encrypted';
             $this->info("{$verb} {$staleRowCount} rows of {$table}.{$column}.");

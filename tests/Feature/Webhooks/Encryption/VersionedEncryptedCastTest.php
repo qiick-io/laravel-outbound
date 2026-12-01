@@ -180,6 +180,32 @@ it('leaves a row it cannot decrypt unchanged and exits non-zero without printing
     expect(storedCiphertexts())->toBe($before);
 });
 
+it('skips current rows and keeps going past unreadable ones', function (): void {
+    $createEndpointWithHeaders = function (string $token): void {
+        $endpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com/'.$token, 'headers' => ['Authorization' => $token]]);
+        $endpoint->save();
+    };
+    useEncryptionKeys($this->newKey);
+    $createEndpointWithHeaders('current');
+    useEncryptionKeys(random_bytes(32));
+    $createEndpointWithHeaders('lost');
+    useEncryptionKeys($this->oldKey);
+    $createEndpointWithHeaders('stale');
+    useEncryptionKeys($this->newKey, [$this->oldKey]);
+    $currentHeaders = DB::table('webhook_endpoints')->orderBy('id')->value('headers');
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('Re-encrypted 1 rows of webhook_endpoints.headers.')
+        ->expectsOutput('1 rows of webhook_endpoints.headers could not be decrypted with APP_KEY or APP_PREVIOUS_KEYS; they were left unchanged.')
+        ->assertFailed();
+
+    $storedHeaders = DB::table('webhook_endpoints')->orderBy('id')->pluck('headers')->all();
+    expect($storedHeaders[0])->toBe($currentHeaders)
+        ->and(VersionedEncryptedCast::isCurrent($storedHeaders[1]))->toBeFalse()
+        ->and(VersionedEncryptedCast::isCurrent($storedHeaders[2]))->toBeTrue()
+        ->and(WebhookEndpoint::query()->findOrFail(3)->headers)->toBe(['Authorization' => 'stale']);
+});
+
 it('verifies a body against tagged and legacy digests, and refuses an unknown algorithm', function (): void {
     $delivery = (new WebhookDelivery)->usePayload('{"type":"invoice.paid"}');
 
