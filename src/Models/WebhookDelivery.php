@@ -152,13 +152,13 @@ class WebhookDelivery extends Model
 
         // A bare 64-hex value is the legacy untagged SHA-256.
         $taggedDigest = str_contains($this->payload_hash, ':') ? $this->payload_hash : 'sha256:'.$this->payload_hash;
-        [$algorithm, $digest] = explode(':', $taggedDigest, 2);
+        $sha256Prefix = self::PAYLOAD_HASH_ALGORITHM.':';
 
-        if ($algorithm !== 'sha256') {
+        if (! str_starts_with($taggedDigest, $sha256Prefix)) {
             throw new UnexpectedValueException('Unknown payload digest algorithm.');
         }
 
-        return hash_equals($digest, hash($algorithm, $rawBody));
+        return hash_equals(substr($taggedDigest, strlen($sha256Prefix)), hash(self::PAYLOAD_HASH_ALGORITHM, $rawBody));
     }
 
     /**

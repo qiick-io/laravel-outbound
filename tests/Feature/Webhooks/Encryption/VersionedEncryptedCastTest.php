@@ -216,6 +216,9 @@ it('verifies a body against tagged and legacy digests, and refuses an unknown al
     $delivery->forceFill(['payload_hash' => hash('sha256', '{"type":"invoice.paid"}')]);
     expect($delivery->payloadMatches('{"type":"invoice.paid"}'))->toBeTrue();
 
+    $delivery->forceFill(['payload_hash' => null]);
+    expect($delivery->payloadMatches('{"type":"invoice.paid"}'))->toBeFalse();
+
     $delivery->forceFill(['payload_hash' => 'sha3-256:'.hash('sha3-256', '{"type":"invoice.paid"}')]);
     expect(fn () => $delivery->payloadMatches('{"type":"invoice.paid"}'))
         ->toThrow(UnexpectedValueException::class, 'Unknown payload digest algorithm.');
