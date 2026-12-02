@@ -256,11 +256,12 @@ final class DatabaseDeliveryStore
     /**
      * Whether the delivery may still be sent: pending, with a body that has
      * not expired, to an endpoint still in the delivery's organisation. Read
-     * from the database rather than from a model claimed earlier.
+     * from the writer rather than from a model claimed earlier: a lagging read
+     * replica could still show a cancel or an organisation move as not done.
      */
     public function isSendable(int $deliveryId): bool
     {
-        return self::withEndpointInItsOrganisation(WebhookDelivery::query())
+        return self::withEndpointInItsOrganisation(WebhookDelivery::onWriteConnection())
             ->whereKey($deliveryId)
             ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->whereNotNull('payload')

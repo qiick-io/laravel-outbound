@@ -144,3 +144,42 @@ it('leaves out the secret of an endpoint that moves while the export runs', func
     expect($newSecretPublicId)->toBeString()->not->toBe('pending')
         ->and(array_column($export['webhook_endpoints']['rows'], 'public_id'))->not->toContain($newSecretPublicId);
 });
+
+it('reads the final guard from the writer, not from a replica that has not seen the move', function (): void {
+    // Start the suite's own transaction first, so the split connection below stays outside it.
+    DB::select('select 1');
+
+    $writerPath = tempnam(sys_get_temp_dir(), 'outbound-writer-');
+    $replicaPath = tempnam(sys_get_temp_dir(), 'outbound-replica-');
+    config()->set('database.connections.outbound_split', [
+        'driver' => 'sqlite',
+        'read' => ['database' => $replicaPath],
+        'write' => ['database' => $writerPath],
+        // Sticky while the fixture is built; the check below forgets it.
+        'sticky' => true,
+        'prefix' => '',
+        'foreign_key_constraints' => true,
+    ]);
+    $suiteConnection = config('database.default');
+    config()->set('database.default', 'outbound_split');
+    $this->artisan('migrate', ['--database' => 'outbound_split'])->assertSuccessful();
+
+    try {
+        $delivery = movedEndpointDelivery(MOVE_ORGANISATION, MOVE_ORGANISATION);
+        $store = app(DatabaseDeliveryStore::class);
+        expect($store->claim($delivery->id, 60, 10))->not->toBeNull();
+
+        // The replica is a copy taken before the move, as a lagging one would be.
+        copy($writerPath, $replicaPath);
+        DB::connection('outbound_split')->table('webhook_endpoints')->update(['organisation_id' => MOVE_OTHER_ORGANISATION]);
+        DB::connection('outbound_split')->forgetRecordModificationState();
+
+        expect(DB::connection('outbound_split')->table('webhook_endpoints')->value('organisation_id'))->toBe(MOVE_ORGANISATION)
+            ->and($store->isSendable($delivery->id))->toBeFalse();
+    } finally {
+        config()->set('database.default', $suiteConnection);
+        DB::purge('outbound_split');
+        @unlink($writerPath);
+        @unlink($replicaPath);
+    }
+});
