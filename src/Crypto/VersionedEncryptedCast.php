@@ -169,14 +169,16 @@ final class VersionedEncryptedCast implements CastsAttributes
 
         $previousKeys = config('app.previous_keys', []);
         $outboundPreviousKeys = config('outbound.encryption.previous_keys');
-        $configuredKeys = array_filter([
-            $currentKey,
+        $configuredPreviousKeys = array_filter([
             ...(is_array($previousKeys) ? $previousKeys : []),
             ...(is_string($outboundPreviousKeys) ? explode(',', $outboundPreviousKeys) : []),
         ], is_string(...));
 
         // A blank entry becomes an empty key, whose id matches no stored row.
-        return array_values(array_map(static fn (string $configuredKey): string => self::parsedKey(trim($configuredKey)), $configuredKeys));
+        return [
+            self::parsedKey(trim($currentKey)),
+            ...array_map(static fn (string $configuredKey): string => self::parsedKey(trim($configuredKey)), array_values($configuredPreviousKeys)),
+        ];
     }
 
     /** The raw key bytes, read as Laravel reads `base64:` keys. */
