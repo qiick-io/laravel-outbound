@@ -357,8 +357,9 @@ final class WebhookDeliveryCoordinator
      *                                 only their public id reaches the event
      * @return bool false when the delivery no longer exists
      *
-     * @throws WebhookException when the endpoint is disabled or deleted, or
-     *                          the body has been pruned
+     * @throws WebhookException when the endpoint is disabled or deleted, has
+     *                          moved to another organisation, or the body has
+     *                          been pruned
      */
     public function redeliver(WebhookDelivery $delivery, ?int $triggeredBy = null): bool
     {
@@ -366,6 +367,10 @@ final class WebhookDeliveryCoordinator
 
         if ($delivery->status === WebhookDeliveryStatusEnum::Cancelled) {
             throw new WebhookException('A cancelled delivery was withdrawn and cannot be redelivered.');
+        }
+
+        if ($delivery->organisation_id !== $delivery->endpoint->organisation_id) {
+            throw new WebhookException('The endpoint has moved to another organisation since this delivery; it cannot be redelivered.');
         }
 
         if ($delivery->payload === null || $delivery->payload_expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
@@ -402,7 +407,8 @@ final class WebhookDeliveryCoordinator
      * Send again every delivery of the endpoint created in [`$from`,
      * `$until`) whose status is one of `$statuses` ("Redeliver failed
      * since…"), as {@see redeliver()} does one. Deliveries whose body has been
-     * pruned are skipped. The worker's fairness keeps a large range from
+     * pruned, or that were dispatched while the endpoint belonged to another
+     * organisation, are skipped. The worker's fairness keeps a large range from
      * starving other endpoints.
      *
      * Side effect: fires {@see WebhookRedeliveryRequestedEvent} when any

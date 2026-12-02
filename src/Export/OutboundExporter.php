@@ -144,7 +144,7 @@ final readonly class OutboundExporter
 
         try {
             $endpoints = $this->endpoints($connection, $userKey, $organisationId, $stores['webhook_endpoints']);
-            $secretRows = $this->endpointSecretRows($connection, $endpoints);
+            $secretRows = $this->endpointSecretRows($connection, $endpoints, $userKey, $organisationId);
             $deliverySubjects = $this->deliverySubjects($connection, $subjectPublicIds, $organisationId);
             $deliveries = $this->deliveries($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_deliveries']);
             $attempts = $this->attempts($connection, $userKey, array_keys($deliverySubjects), $organisationId, $stores['webhook_delivery_attempts']);
@@ -219,12 +219,15 @@ final readonly class OutboundExporter
      * Only the endpoints the person created are in scope, so a secret row of
      * somebody else's endpoint is never selected. The person-configured
      * headers and webhook secret get a presence row; public-key halves and KMS
-     * references are internal signing material and are not read at all.
+     * references are internal signing material and are not read at all. The
+     * secret query repeats the authorship and organisation predicates through
+     * the endpoint: one moved to another organisation (or handed to someone
+     * else) since the endpoints were read must not leak its new secrets.
      *
      * @param  list<stdClass>  $endpoints
      * @return list<ExportRow> presence-only rows; no secret value is read into the export
      */
-    private function endpointSecretRows(ConnectionInterface $connection, array $endpoints): array
+    private function endpointSecretRows(ConnectionInterface $connection, array $endpoints, ?int $userKey, ?string $organisationId): array
     {
         $rows = [];
         $endpointIds = [];
@@ -246,8 +249,11 @@ final readonly class OutboundExporter
 
         /** @var list<stdClass> $secrets */
         $secrets = $connection->table('webhook_endpoint_secrets')
-            ->select(['public_id', 'secret'])
-            ->whereIn('endpoint_id', $endpointIds)
+            ->join('webhook_endpoints', 'webhook_endpoints.id', '=', 'webhook_endpoint_secrets.endpoint_id')
+            ->select(['webhook_endpoint_secrets.public_id', 'webhook_endpoint_secrets.secret'])
+            ->whereIn('webhook_endpoint_secrets.endpoint_id', $endpointIds)
+            ->where('webhook_endpoints.created_by', $userKey)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_endpoints.organisation_id', $organisationId))
             ->get()
             ->all();
 
