@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Encrypted columns (`secret`, `headers`, `payload`) name their envelope
+  version, cipher and `APP_KEY` fingerprint, so an `APP_KEY` rotation or an
+  `app.cipher` change keeps old rows readable without a table migration;
+  bare Laravel ciphertext from earlier releases still reads, and an unknown
+  version, cipher or key fails closed. `payload_hash` is stored as
+  `sha256:<hex>` in a wider column, with `WebhookDelivery::payloadMatches()`
+  reading both forms.
+
+### Added
+
+- `outbound:reencrypt {--dry-run}` rewrites rows still under an old key,
+  cipher or the bare legacy format, and fails on any row it cannot decrypt.
+- `outbound.encryption.previous_keys` (`OUTBOUND_PREVIOUS_KEYS`): old keys
+  of another AES key size than the current cipher, which Laravel's
+  `APP_PREVIOUS_KEYS` refuses.
+
 ## [0.2.0-beta.5] - 2026-11-30
 
 ### Upgrade notes

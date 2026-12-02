@@ -9,11 +9,11 @@ use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
 use PDOException;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -579,18 +579,12 @@ final readonly class OutboundExporter
         }
 
         try {
-            // Laravel's `encrypted` cast uses the same encrypter without serialisation.
-            $body = Crypt::decrypt($ciphertext, false);
+            // The model's cast, so legacy and versioned envelopes both read.
+            return VersionedEncryptedCast::decrypt($ciphertext);
         } catch (Throwable) {
             // The framework's message can quote the stored value.
             throw new RuntimeException('Outbound export could not decrypt a delivery payload.');
         }
-
-        if (! is_string($body)) {
-            throw new RuntimeException('Outbound export could not decrypt a delivery payload.');
-        }
-
-        return $body;
     }
 
     /**

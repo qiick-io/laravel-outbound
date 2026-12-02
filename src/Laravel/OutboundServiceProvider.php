@@ -15,6 +15,7 @@ use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Qiick\Outbound\Console\Commands\CheckOutboundCommand;
 use Qiick\Outbound\Console\Commands\PruneWebhookDeliveriesCommand;
+use Qiick\Outbound\Console\Commands\ReencryptOutboundCommand;
 use Qiick\Outbound\Console\Commands\WorkWebhookDeliveriesCommand;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
@@ -300,7 +301,7 @@ final class OutboundServiceProvider extends ServiceProvider
 
             $this->publishesMigrations([$migrationsPath => database_path('migrations')], 'outbound-migrations');
 
-            $this->commands([WorkWebhookDeliveriesCommand::class, PruneWebhookDeliveriesCommand::class, CheckOutboundCommand::class]);
+            $this->commands([WorkWebhookDeliveriesCommand::class, PruneWebhookDeliveriesCommand::class, CheckOutboundCommand::class, ReencryptOutboundCommand::class]);
         }
     }
 
@@ -338,6 +339,7 @@ final class OutboundServiceProvider extends ServiceProvider
     private static function configTypes(): iterable
     {
         yield 'outbound.migrations.load' => 'bool';
+        yield 'outbound.encryption.previous_keys' => '?string';
         yield 'outbound.ssrf.allow_private_hosts' => 'bool';
         yield 'outbound.ssrf.https_only' => 'bool';
         yield 'outbound.http.timeout_seconds' => 'int';

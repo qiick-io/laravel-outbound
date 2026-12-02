@@ -102,13 +102,13 @@ it('stores a secret only through useSecret, in canonical whsec_ form', function 
         ->and($endpointSecret->is_legacy_raw)->toBeFalse();
 });
 
-it('stores a body only through usePayload, with its SHA-256 hash and byte length', function (): void {
+it('stores a body only through usePayload, with its tagged SHA-256 hash and byte length', function (): void {
     $delivery = new WebhookDelivery;
     $rawBody = '{"type":"invoice.paid","data":{"name":"Zoë"}}';
 
     expect($delivery->usePayload($rawBody))->toBe($delivery)
         ->and($delivery->payload)->toBe($rawBody)
-        ->and($delivery->payload_hash)->toBe(hash('sha256', $rawBody))
+        ->and($delivery->payload_hash)->toBe('sha256:'.hash('sha256', $rawBody))
         ->and($delivery->payload_bytes)->toBe(strlen($rawBody))
         ->and($delivery->payload_bytes)->not->toBe(mb_strlen($rawBody))
         ->and($delivery->isFillable('payload_bytes'))->toBeFalse();

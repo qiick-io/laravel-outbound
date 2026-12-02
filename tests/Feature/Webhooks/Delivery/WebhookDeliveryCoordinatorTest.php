@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Database\Schema\Blueprint;
@@ -133,7 +134,7 @@ it('creates one pending delivery per active endpoint subscribed to the type or t
         ->and($delivery?->occurred_at?->toDateTimeString())->toBe('2026-11-23 09:59:00')
         ->and($delivery?->payload_version)->toBe('1')
         ->and($delivery?->payload)->toBe($message->toPayloadJson())
-        ->and($delivery?->payload_hash)->toBe(hash('sha256', $message->toPayloadJson()))
+        ->and($delivery?->payload_hash)->toBe('sha256:'.hash('sha256', $message->toPayloadJson()))
         ->and($delivery?->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivery?->max_attempts)->toBe(10)
         ->and($delivery?->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
@@ -965,6 +966,25 @@ it('records an unexpected error as a refused attempt and carries on with the bat
         ->and($brokenDelivery->attempts_count)->toBe(1)
         ->and($brokenDelivery->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:05')
         ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
+it('refuses and reports a delivery whose stored body no longer decrypts, and sends nothing', function (): void {
+    // Mocked before the coordinator singleton is first resolved.
+    $reported = [];
+    $this->mock(ExceptionHandler::class)->shouldReceive('report')->andReturnUsing(function (Throwable $exception) use (&$reported): void {
+        $reported[] = $exception;
+    });
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    // A corrupt body that still carries the current envelope prefix.
+    $stored = (string) DB::table('webhook_deliveries')->value('payload');
+    DB::table('webhook_deliveries')->update(['payload' => substr($stored, 0, -8).'AAAAAAA=']);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and(onlyDelivery()->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused)
+        ->and($reported)->toHaveCount(1)
+        ->and($reported[0])->toBeInstanceOf(DecryptException::class);
 });
 
 it('never sends a delivery twice when a second worker starts while the first is still sending', function (): void {

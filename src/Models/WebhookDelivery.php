@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use PDOException;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Delivery\WebhookDeliveryConcurrencyException;
 use Qiick\Outbound\Delivery\WebhookDeliveryStorageException;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
@@ -16,6 +17,7 @@ use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryTriggerEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Models\Concerns\PackageModelTrait;
+use UnexpectedValueException;
 
 /**
  * One event for one endpoint (`webhook_deliveries`), with its retry state.
@@ -26,7 +28,9 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  * its hash and its length are set together, only
  * through {@see usePayload()}; the retry state is the package's to write.
  *
- * `payload_hash` is the plain SHA-256 of the body , used to
+ * `payload_hash` is the unkeyed digest of the body, tagged with its algorithm
+ * (`sha256:<hex>`; a bare 64-hex value from before the tag is a legacy
+ * SHA-256), used to
  * deduplicate and to verify a body after it is pruned; the eraser clears it
  * on a delivery about the person, since it derives from their data. A short body can be
  * guessed from it, so it is hidden from arrays, and a failed {@see save()}
@@ -73,6 +77,9 @@ class WebhookDelivery extends Model
 {
     use PackageModelTrait;
 
+    /** The digest new rows are written with; {@see payloadMatches()} also reads older ones. */
+    public const string PAYLOAD_HASH_ALGORITHM = 'sha256';
+
     protected $table = 'webhook_deliveries';
 
     /**
@@ -118,16 +125,40 @@ class WebhookDelivery extends Model
     }
 
     /**
-     * Store the exact raw body with its SHA-256 hash and its length in bytes,
-     * so the three always agree. Does not save.
+     * Store the exact raw body with its tagged digest (`sha256:<hex>`) and its
+     * length in bytes, so the three always agree. Does not save.
      */
     public function usePayload(#[\SensitiveParameter] string $rawBody): static
     {
         return $this->forceFill([
             'payload' => $rawBody,
-            'payload_hash' => hash('sha256', $rawBody),
+            'payload_hash' => self::PAYLOAD_HASH_ALGORITHM.':'.hash(self::PAYLOAD_HASH_ALGORITHM, $rawBody),
             'payload_bytes' => strlen($rawBody),
         ]);
+    }
+
+    /**
+     * Whether the stored digest is the digest of this body, under the algorithm
+     * the row names, so a body is still verifiable after a digest change.
+     *
+     * @throws UnexpectedValueException when the stored digest names an unknown
+     *                                  algorithm: fail closed, never a guess
+     */
+    public function payloadMatches(#[\SensitiveParameter] string $rawBody): bool
+    {
+        if ($this->payload_hash === null) {
+            return false;
+        }
+
+        // A bare 64-hex value is the legacy untagged SHA-256.
+        $taggedDigest = str_contains($this->payload_hash, ':') ? $this->payload_hash : 'sha256:'.$this->payload_hash;
+        $sha256Prefix = self::PAYLOAD_HASH_ALGORITHM.':';
+
+        if (! str_starts_with($taggedDigest, $sha256Prefix)) {
+            throw new UnexpectedValueException('Unknown payload digest algorithm.');
+        }
+
+        return hash_equals(substr($taggedDigest, strlen($sha256Prefix)), hash(self::PAYLOAD_HASH_ALGORITHM, $rawBody));
     }
 
     /**
@@ -173,7 +204,7 @@ class WebhookDelivery extends Model
             'next_attempt_trigger' => WebhookAttemptTriggerEnum::class,
             'last_attempt_at' => 'immutable_datetime',
             'delivered_at' => 'immutable_datetime',
-            'payload' => 'encrypted',
+            'payload' => VersionedEncryptedCast::class,
             'payload_expires_at' => 'immutable_datetime',
             'trigger' => WebhookDeliveryTriggerEnum::class,
             'metadata' => 'array',

@@ -18,7 +18,11 @@ use Throwable;
  *
  * Redis and database locks compare ownership and delete in the same storage
  * operation. Array locks are available only for process-local tests. The
- * `v1:` key segment keeps beta entries from colliding with a later format.
+ * `v1:` key segment pins the key format (SHA-256 of scope, NUL and webhook
+ * id) and keeps beta entries from colliding with a later format. A new key
+ * format must claim under both the old and the new key for one signature
+ * tolerance window: two namespaces otherwise hold independent claims, and a
+ * webhook id claimed under the old one could be accepted again.
  *
  * @api
  */

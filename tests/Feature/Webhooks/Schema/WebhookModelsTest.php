@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
@@ -191,7 +192,8 @@ it('encrypts the secret at rest and casts every secret attribute', function (): 
     $storedSecret = (string) DB::table('webhook_endpoint_secrets')->value('secret');
 
     expect($storedSecret)->not->toContain('whsec_')
-        ->and(decrypt($storedSecret, false))->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
+        ->and($storedSecret)->toStartWith('v1:aes-256-cbc:')
+        ->and(VersionedEncryptedCast::decrypt($storedSecret))->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
         ->and($secret->secret)->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
         ->and($secret->endpoint_id)->toBe($endpoint->id)
         ->and($secret->scheme)->toBe(WebhookSignatureSchemeEnum::V1)
@@ -252,7 +254,8 @@ it('encrypts the body at rest and casts every delivery attempt', function (): vo
     $storedPayload = (string) DB::table('webhook_deliveries')->value('payload');
 
     expect($storedPayload)->not->toContain('invoice.paid')
-        ->and(decrypt($storedPayload, false))->toBe('{"type":"invoice.paid"}')
+        ->and($storedPayload)->toStartWith('v1:aes-256-cbc:')
+        ->and(VersionedEncryptedCast::decrypt($storedPayload))->toBe('{"type":"invoice.paid"}')
         ->and($delivery->payload)->toBe('{"type":"invoice.paid"}')
         ->and($delivery->endpoint_id)->toBe($endpoint->id)
         ->and($delivery->occurred_at)->toBeInstanceOf(CarbonImmutable::class)

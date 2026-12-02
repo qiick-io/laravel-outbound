@@ -29,13 +29,22 @@ from `develop`.
 
 ## To 0.2.0-beta.5
 
-- This beta already ships every change listed under "To 1.0.0-rc.1" below:
+- This beta already ships the renames listed under "To 1.0.0-rc.1" below:
   apply that rename table (classes, the attempt column, the dedupe cache
   prefix, the removed command and enum aliases) now, recreate the database,
-  and run `outbound:check`. Nothing else changes between this beta and RC.
+  and run `outbound:check`. The versioned encryption and the
+  `organisation_id` entries of that section come after this beta.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Versioned encryption at rest.** `secret`, `headers` and `payload` are now
+  written as `v1:<cipher>:<key id>:<Laravel payload>`, and `payload_hash` as
+  `sha256:<hex>` in a `VARCHAR(160)` column (was `CHAR(64)`). Existing bare
+  Laravel ciphertext and bare hex digests still read. Recreate the database
+  as for every pre-1.0 schema change, or, on a carried-forward beta
+  database, widen `payload_hash` and run `php artisan outbound:reencrypt`
+  (`--dry-run` first). Key and cipher rotation: README, "Encryption at rest
+  and key rotation".
 - **Renamed public classes.** Import the new names; nothing else changed:
   `Qiick\Outbound\Contracts\HostResolver` → `HostResolverContract`,
   `Qiick\Outbound\Retry\Randomizer` → `JitterSourceContract`,
