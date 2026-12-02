@@ -37,6 +37,18 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Standard `organisation_id`.** `webhook_endpoints.organisation_id` and the
+  delivery snapshot `webhook_deliveries.organisation_id` are new columns in the
+  `create_` migrations: recreate the database. Set the endpoint's organisation in
+  product code, and pass `organisationId:` to `dispatch()`. A dispatch without
+  one now reaches only endpoints whose organisation is null, so a product with
+  organisation endpoints must pass it. `OutboundEraser` and `OutboundExporter`
+  now narrow to an organisation instead of throwing
+  `OrganisationScopeUnsupportedException`, which is removed. A product that
+  scoped by organisation through `outbound.webhooks.scope_column` moves that
+  value to `organisation_id`; the scope column stays for a finer product scope.
+  Decision: `docs/decisions/2026-12-01-organisation-id.md`.
+
 - **Versioned encryption at rest.** `secret`, `headers` and `payload` are now
   written as `v1:<cipher>:<key id>:<Laravel payload>`, and `payload_hash` as
   `sha256:<hex>` in a `VARCHAR(160)` column (was `CHAR(64)`). Existing bare

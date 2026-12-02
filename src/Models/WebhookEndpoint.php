@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Models;
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Models\Concerns\PackageModelTrait;
@@ -17,13 +20,16 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  *
  * Nullable policy attributes mean "use the config value". `headers` (static
  * request headers, often a token) is encrypted at rest and hidden from arrays
- * and JSON, like a secret. A product's scope
- * column (named in `outbound.webhooks.scope_column`) is an attribute the
- * product added with its own migration; the package defines none, and never
- * mass-assigns it.
+ * and JSON, like a secret. `organisation_id` is the endpoint's tenant (a
+ * lowercase UUID, null for an instance-level endpoint): dispatch reaches only
+ * the endpoints of the organisation it names, and it is never mass-assigned.
+ * A product's own scope column (named in `outbound.webhooks.scope_column`) is
+ * an attribute the product added with its own migration; the package never
+ * mass-assigns it either.
  *
  * @property int $id
  * @property string $public_id
+ * @property string|null $organisation_id
  * @property string|null $name
  * @property string|null $description
  * @property string $url
@@ -104,15 +110,35 @@ class WebhookEndpoint extends Model
     }
 
     /**
+     * Stored lowercase, as every fleet table stores an organisation, so the
+     * dispatch filter and erasure by organisation match whatever case the
+     * product passed.
+     *
+     * @return Attribute<string|null, string|null>
+     *
+     * @throws InvalidArgumentException when the value is not a UUID
+     */
+    protected function organisationId(): Attribute
+    {
+        return Attribute::make(set: static function (?string $organisationId): ?string {
+            if ($organisationId !== null && ! Str::isUuid($organisationId)) {
+                throw new InvalidArgumentException('A webhook endpoint organisation must be a UUID.');
+            }
+
+            return $organisationId === null ? null : strtolower($organisationId);
+        });
+    }
+
+    /**
      * What a product edits. The state the package manages (`is_active`, the
      * disable reason and the failure streak) is not mass-assignable. Nor are
      * the columns a request must never choose, which the product sets in its
      * own code: `allow_private_hosts` loosens the SSRF guard, `auto_disable`
      * can opt an endpoint out of auto-disable, `rate_limit_per_minute` sets
      * how fast the package sends, `created_by` is the user the disable email
-     * goes to, and the product's scope column (in
-     * `outbound.webhooks.scope_column`) decides the tenant: a request that
-     * chose it could create an endpoint in another tenant.
+     * goes to, and `organisation_id` and the product's scope column (in
+     * `outbound.webhooks.scope_column`) decide the tenant: a request that
+     * chose them could create an endpoint in another tenant.
      *
      * @return list<string>
      */

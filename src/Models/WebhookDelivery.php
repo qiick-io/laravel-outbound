@@ -66,6 +66,7 @@ use UnexpectedValueException;
  * @property CarbonImmutable $payload_expires_at
  * @property WebhookDeliveryTriggerEnum $trigger
  * @property string|null $subject_public_id
+ * @property string|null $organisation_id the endpoint's organisation at dispatch, kept if the endpoint moves
  * @property array<string, mixed>|null $metadata
  * @property CarbonImmutable|null $created_at
  * @property CarbonImmutable|null $updated_at

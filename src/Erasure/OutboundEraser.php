@@ -36,6 +36,10 @@ use SensitiveParameter;
  *   cancelled, so it is never sent; the coordinator never records an attempt
  *   over a cancelled delivery, even one a worker claimed before the cancel.
  *
+ * With an organisation, only that organisation's rows change: its endpoints
+ * (`organisation_id`), the deliveries whose organisation snapshot is it, and
+ * those deliveries' attempts; the person's data elsewhere stays.
+ *
  * A delivery queued without a subject cannot be attributed: its payload stays
  * encrypted for the payload retention only (30 days at most, whatever its
  * retry plan) and is then pruned. Endpoint configuration (`name`, `url`, `headers`) is the
@@ -61,9 +65,9 @@ final readonly class OutboundEraser
      * @param  list<string>  $publicIds  the person's principal and API key public ids
      * @param  list<string>  $identifiers  unused: outbound keeps no free text about the person
      *
-     * @throws InvalidArgumentException on an unknown mode, a public id that is
-     *                                  not a UUID or a blank identifier
-     * @throws OrganisationScopeUnsupportedException on an organisation-scoped run
+     * @throws InvalidArgumentException on an unknown mode, a public id or an
+     *                                  organisation that is not a UUID, or a
+     *                                  blank identifier
      * @throws RuntimeException when the database refuses a statement
      */
     public function erase(
@@ -77,9 +81,11 @@ final readonly class OutboundEraser
     ): ErasureReport {
         $this->validate($userPublicId, $mode, $publicIds, $identifiers);
 
-        if ($organisationId !== null) {
-            throw new OrganisationScopeUnsupportedException('Outbound erasure is global: endpoints have no organisation.');
+        if ($organisationId !== null && ! Str::isUuid($organisationId)) {
+            throw new InvalidArgumentException('Outbound erasure organisation must be a UUID.');
         }
+
+        $organisationId = $organisationId === null ? null : strtolower($organisationId);
 
         // The user columns are bigint foreign keys: a textual key matches no
         // row, and comparing it would let MySQL coerce it to another user's id.
@@ -90,19 +96,20 @@ final readonly class OutboundEraser
 
         try {
             /** @var ErasureReport $report Laravel 12 types transaction() as mixed. */
-            $report = $connection->transaction(function () use ($connection, $mode, $dryRun, $userKey, $subjectPublicIds): ErasureReport {
+            $report = $connection->transaction(function () use ($connection, $mode, $dryRun, $userKey, $subjectPublicIds, $organisationId): ErasureReport {
                 // Lock the deliveries about the person first: a worker records
                 // an attempt under that lock, so none slips in between the
                 // scrub of their attempts and the cancel.
                 $deliveryIdsAboutThePerson = $connection->table('webhook_deliveries')
                     ->whereIn('subject_public_id', $subjectPublicIds)
+                    ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
                     ->lockForUpdate()
                     ->pluck('id')
                     ->all();
-                $attemptCount = $this->eraseAttempts($connection, $userKey, $deliveryIdsAboutThePerson, $dryRun);
+                $attemptCount = $this->eraseAttempts($connection, $userKey, $deliveryIdsAboutThePerson, $organisationId, $dryRun);
                 $report = new ErasureReport('qiick/laravel-outbound', $mode, $dryRun, [
-                    'webhook_endpoints' => $this->anonymised($this->unlinkEndpoints($connection, $userKey, $dryRun)),
-                    'webhook_deliveries' => $this->anonymised($this->eraseDeliveries($connection, $userKey, $deliveryIdsAboutThePerson, $dryRun)),
+                    'webhook_endpoints' => $this->anonymised($this->unlinkEndpoints($connection, $userKey, $organisationId, $dryRun)),
+                    'webhook_deliveries' => $this->anonymised($this->eraseDeliveries($connection, $userKey, $deliveryIdsAboutThePerson, $organisationId, $dryRun)),
                     'webhook_delivery_attempts' => $this->anonymised($attemptCount),
                 ]);
 
@@ -131,13 +138,15 @@ final readonly class OutboundEraser
     /**
      * @return int the endpoints the person created, now unlinked
      */
-    private function unlinkEndpoints(ConnectionInterface $connection, ?int $userKey, bool $isDryRun): int
+    private function unlinkEndpoints(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, bool $isDryRun): int
     {
         if ($userKey === null) {
             return 0;
         }
 
-        $endpointIds = $connection->table('webhook_endpoints')->where('created_by', $userKey)->lockForUpdate()->pluck('id')->all();
+        $endpointIds = $connection->table('webhook_endpoints')->where('created_by', $userKey)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
+            ->lockForUpdate()->pluck('id')->all();
 
         if (! $isDryRun && $endpointIds !== []) {
             $connection->table('webhook_endpoints')->whereIn('id', $endpointIds)->update(['created_by' => null, 'updated_at' => CarbonImmutable::now()]);
@@ -150,10 +159,11 @@ final readonly class OutboundEraser
      * @param  array<mixed>  $deliveryIdsAboutThePerson  locked by the caller
      * @return int the deliveries about the person or redelivered at their request, each counted once
      */
-    private function eraseDeliveries(ConnectionInterface $connection, ?int $userKey, array $deliveryIdsAboutThePerson, bool $isDryRun): int
+    private function eraseDeliveries(ConnectionInterface $connection, ?int $userKey, array $deliveryIdsAboutThePerson, ?string $organisationId, bool $isDryRun): int
     {
         $askedForIds = $userKey === null ? [] : $connection->table('webhook_deliveries')
             ->where(fn (Builder $askedQuery) => $askedQuery->where('next_attempt_triggered_by', $userKey)->orWhere('claimed_triggered_by', $userKey))
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
             ->lockForUpdate()
             ->pluck('id')
             ->all();
@@ -194,11 +204,15 @@ final readonly class OutboundEraser
      * @param  array<mixed>  $aboutThePerson  the deliveries about the person, locked by the caller
      * @return int the attempts changed, each counted once
      */
-    private function eraseAttempts(ConnectionInterface $connection, ?int $userKey, array $aboutThePerson, bool $isDryRun): int
+    private function eraseAttempts(ConnectionInterface $connection, ?int $userKey, array $aboutThePerson, ?string $organisationId, bool $isDryRun): int
     {
         $attemptIds = $connection->table('webhook_delivery_attempts')
-            ->whereIn('delivery_id', $aboutThePerson)
-            ->when($userKey !== null, fn ($attemptsQuery) => $attemptsQuery->orWhere('triggered_by', $userKey))
+            ->where(fn (Builder $ownQuery): Builder => $ownQuery
+                ->whereIn('delivery_id', $aboutThePerson)
+                ->when($userKey !== null, fn (Builder $attemptsQuery): Builder => $attemptsQuery->orWhere('triggered_by', $userKey)))
+            // An attempt belongs to its delivery's organisation.
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->whereIn('delivery_id', fn (Builder $deliveries): Builder => $deliveries
+                ->select('id')->from('webhook_deliveries')->where('organisation_id', $organisationId)))
             ->lockForUpdate()
             ->pluck('id')
             ->all();

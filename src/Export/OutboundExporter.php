@@ -14,7 +14,6 @@ use InvalidArgumentException;
 use JsonException;
 use PDOException;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
-use Qiick\Outbound\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Models\WebhookDelivery;
 use RuntimeException;
@@ -118,8 +117,10 @@ final readonly class OutboundExporter
      * @param  list<string>  $publicIds  the person's principal and API key public ids, as for the eraser
      * @return array{webhook_endpoints: ExportStore, webhook_deliveries: ExportStore, webhook_delivery_attempts: ExportStore}
      *
-     * @throws InvalidArgumentException when a public id is not a UUID
-     * @throws OrganisationScopeUnsupportedException when an organisation is named: outbound has no package organisation column
+     * With an organisation, only that organisation's endpoints, deliveries
+     * (by their organisation snapshot) and those deliveries' attempts.
+     *
+     * @throws InvalidArgumentException when a public id or the organisation is not a UUID
      * @throws RuntimeException when a store or a delivery body cannot be read; the message carries no personal value
      */
     public function export(
@@ -130,9 +131,11 @@ final readonly class OutboundExporter
     ): array {
         $this->validate($userPublicId, $publicIds);
 
-        if ($organisationId !== null) {
-            throw new OrganisationScopeUnsupportedException('Outbound export is global: endpoints have no organisation.');
+        if ($organisationId !== null && ! Str::isUuid($organisationId)) {
+            throw new InvalidArgumentException('Outbound export organisation must be a UUID.');
         }
+
+        $organisationId = $organisationId === null ? null : strtolower($organisationId);
 
         $userKey = $this->numericUserKey($userId);
         $subjectPublicIds = array_map(strtolower(...), [$userPublicId, ...$publicIds]);
@@ -140,11 +143,11 @@ final readonly class OutboundExporter
         $connection = (new WebhookDelivery)->getConnection();
 
         try {
-            $endpoints = $this->endpoints($connection, $userKey, $stores['webhook_endpoints']);
-            $secretRows = $this->endpointSecretRows($connection, $endpoints);
-            $deliverySubjects = $this->deliverySubjects($connection, $subjectPublicIds);
-            $deliveries = $this->deliveries($connection, $userKey, $subjectPublicIds, $stores['webhook_deliveries']);
-            $attempts = $this->attempts($connection, $userKey, array_keys($deliverySubjects), $stores['webhook_delivery_attempts']);
+            $endpoints = $this->endpoints($connection, $userKey, $organisationId, $stores['webhook_endpoints']);
+            $secretRows = $this->endpointSecretRows($connection, $endpoints, $userKey, $organisationId);
+            $deliverySubjects = $this->deliverySubjects($connection, $subjectPublicIds, $organisationId);
+            $deliveries = $this->deliveries($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_deliveries']);
+            $attempts = $this->attempts($connection, $userKey, array_keys($deliverySubjects), $organisationId, $stores['webhook_delivery_attempts']);
         } catch (PDOException) {
             // Laravel errors interpolate every binding, which includes the
             // subject's ids. A failed read leaves no partial export behind.
@@ -195,7 +198,7 @@ final readonly class OutboundExporter
      * @param  EndpointDefinition  $store
      * @return list<stdClass> the endpoints the person created, soft-deleted ones included
      */
-    private function endpoints(ConnectionInterface $connection, ?int $userKey, array $store): array
+    private function endpoints(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, array $store): array
     {
         if ($userKey === null) {
             return [];
@@ -205,6 +208,7 @@ final readonly class OutboundExporter
         $endpoints = $connection->table('webhook_endpoints')
             ->select($store['columns'])
             ->where('created_by', $userKey)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
             ->get()
             ->all();
 
@@ -215,12 +219,15 @@ final readonly class OutboundExporter
      * Only the endpoints the person created are in scope, so a secret row of
      * somebody else's endpoint is never selected. The person-configured
      * headers and webhook secret get a presence row; public-key halves and KMS
-     * references are internal signing material and are not read at all.
+     * references are internal signing material and are not read at all. The
+     * secret query repeats the authorship and organisation predicates through
+     * the endpoint: one moved to another organisation (or handed to someone
+     * else) since the endpoints were read must not leak its new secrets.
      *
      * @param  list<stdClass>  $endpoints
      * @return list<ExportRow> presence-only rows; no secret value is read into the export
      */
-    private function endpointSecretRows(ConnectionInterface $connection, array $endpoints): array
+    private function endpointSecretRows(ConnectionInterface $connection, array $endpoints, ?int $userKey, ?string $organisationId): array
     {
         $rows = [];
         $endpointIds = [];
@@ -242,8 +249,11 @@ final readonly class OutboundExporter
 
         /** @var list<stdClass> $secrets */
         $secrets = $connection->table('webhook_endpoint_secrets')
-            ->select(['public_id', 'secret'])
-            ->whereIn('endpoint_id', $endpointIds)
+            ->join('webhook_endpoints', 'webhook_endpoints.id', '=', 'webhook_endpoint_secrets.endpoint_id')
+            ->select(['webhook_endpoint_secrets.public_id', 'webhook_endpoint_secrets.secret'])
+            ->whereIn('webhook_endpoint_secrets.endpoint_id', $endpointIds)
+            ->where('webhook_endpoints.created_by', $userKey)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_endpoints.organisation_id', $organisationId))
             ->get()
             ->all();
 
@@ -296,11 +306,12 @@ final readonly class OutboundExporter
      * @param  list<string>  $subjectPublicIds
      * @return array<int|string, string|null>
      */
-    private function deliverySubjects(ConnectionInterface $connection, array $subjectPublicIds): array
+    private function deliverySubjects(ConnectionInterface $connection, array $subjectPublicIds, ?string $organisationId): array
     {
         /** @var array<int|string, string|null> $subjects */
         $subjects = $connection->table('webhook_deliveries')
             ->whereIn('subject_public_id', $subjectPublicIds)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
             ->pluck('subject_public_id', 'id')
             ->all();
 
@@ -315,17 +326,20 @@ final readonly class OutboundExporter
      * @param  StoreDefinition  $store
      * @return list<stdClass>
      */
-    private function deliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, array $store): array
+    private function deliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, array $store): array
     {
         $deliveriesQuery = $connection->table('webhook_deliveries')
             ->select($store['columns'])
-            ->whereIn('subject_public_id', $subjectPublicIds);
+            ->where(function (Builder $ownQuery) use ($subjectPublicIds, $userKey): void {
+                $ownQuery->whereIn('subject_public_id', $subjectPublicIds);
 
-        if ($userKey !== null) {
-            $deliveriesQuery->orWhere(fn (Builder $query): Builder => $query
-                ->where('next_attempt_triggered_by', $userKey)
-                ->orWhere('claimed_triggered_by', $userKey));
-        }
+                if ($userKey !== null) {
+                    $ownQuery->orWhere(fn (Builder $query): Builder => $query
+                        ->where('next_attempt_triggered_by', $userKey)
+                        ->orWhere('claimed_triggered_by', $userKey));
+                }
+            })
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId));
 
         /** @var list<stdClass> $deliveries */
         $deliveries = $deliveriesQuery->get()->all();
@@ -341,15 +355,16 @@ final readonly class OutboundExporter
      * @param  StoreDefinition  $store
      * @return list<stdClass>
      */
-    private function attempts(ConnectionInterface $connection, ?int $userKey, array $deliveryIdsAboutThePerson, array $store): array
+    private function attempts(ConnectionInterface $connection, ?int $userKey, array $deliveryIdsAboutThePerson, ?string $organisationId, array $store): array
     {
         $attemptsQuery = $connection->table('webhook_delivery_attempts')
             ->select([...$store['columns'], 'delivery_id'])
-            ->whereIn('delivery_id', $deliveryIdsAboutThePerson);
-
-        if ($userKey !== null) {
-            $attemptsQuery->orWhere('triggered_by', $userKey);
-        }
+            ->where(fn (Builder $ownQuery): Builder => $ownQuery
+                ->whereIn('delivery_id', $deliveryIdsAboutThePerson)
+                ->when($userKey !== null, fn (Builder $query): Builder => $query->orWhere('triggered_by', $userKey)))
+            // An attempt belongs to its delivery's organisation.
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->whereIn('delivery_id', fn (Builder $deliveries): Builder => $deliveries
+                ->select('id')->from('webhook_deliveries')->where('organisation_id', $organisationId)));
 
         /** @var list<stdClass> $attempts */
         $attempts = $attemptsQuery->get()->all();

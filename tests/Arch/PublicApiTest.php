@@ -179,7 +179,7 @@ it('keeps the named parameters and return types used by downstream packages', fu
     'claim' => [SeenWebhookIdStoreContract::class, 'claim', ['claim', 'ttlSeconds'], 2, 'bool'],
     'release' => [SeenWebhookIdStoreContract::class, 'release', ['claim'], 1, 'void'],
     'verify' => [StandardWebhookVerifier::class, 'verify', ['rawBody', 'webhookId', 'webhookTimestamp', 'webhookSignatureHeader', 'secrets', 'now', 'dedupeScope'], 7, WebhookIdClaim::class],
-    'dispatch' => [WebhookDeliveryCoordinator::class, 'dispatch', ['message', 'scope', 'subjectPublicId'], 1, Collection::class],
+    'dispatch' => [WebhookDeliveryCoordinator::class, 'dispatch', ['message', 'scope', 'subjectPublicId', 'organisationId'], 1, Collection::class],
 ]);
 
 it('keeps test-only seams out of the pinned transport constructor', function (): void {

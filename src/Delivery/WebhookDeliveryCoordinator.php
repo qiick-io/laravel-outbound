@@ -118,23 +118,32 @@ final class WebhookDeliveryCoordinator
      *                                        event is about, if any: the
      *                                        eraser cancels their pending
      *                                        deliveries; it is never sent
+     * @param  string|null  $organisationId  the organisation the event belongs to:
+     *                                       only its endpoints receive it, and
+     *                                       null reaches only instance-level
+     *                                       endpoints
      * @return Collection<int, WebhookDelivery> the deliveries created
      *
      * @throws InvalidArgumentException when a scope is given without a scope
-     *                                  column, or the subject is not a UUID
+     *                                  column, or the subject or the
+     *                                  organisation is not a UUID
      * @throws WebhookException when the message cannot be encoded
      * @throws WebhookDeliveryStorageException when a row cannot be written
      */
-    public function dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null): Collection
+    public function dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null, ?string $organisationId = null): Collection
     {
         if ($subjectPublicId !== null && ! Str::isUuid($subjectPublicId)) {
             throw new InvalidArgumentException('The subject public id must be a UUID.');
         }
 
+        if ($organisationId !== null && ! Str::isUuid($organisationId)) {
+            throw new InvalidArgumentException('The organisation id must be a UUID.');
+        }
+
         $rawBody = $message->toPayloadJson();
         $createdDeliveries = new Collection;
 
-        foreach ($this->store->subscribedEndpoints($message->type, $scope) as $endpoint) {
+        foreach ($this->store->subscribedEndpoints($message->type, $scope, $organisationId === null ? null : strtolower($organisationId)) as $endpoint) {
             $retryDelays = $this->retryDelaysFor($endpoint);
             $maxAttempts = $endpoint->max_attempts ?? count($retryDelays) + 1;
             // An unknown profile keeps the plain body; every attempt is refused.
@@ -348,8 +357,9 @@ final class WebhookDeliveryCoordinator
      *                                 only their public id reaches the event
      * @return bool false when the delivery no longer exists
      *
-     * @throws WebhookException when the endpoint is disabled or deleted, or
-     *                          the body has been pruned
+     * @throws WebhookException when the endpoint is disabled or deleted, has
+     *                          moved to another organisation, or the body has
+     *                          been pruned
      */
     public function redeliver(WebhookDelivery $delivery, ?int $triggeredBy = null): bool
     {
@@ -357,6 +367,10 @@ final class WebhookDeliveryCoordinator
 
         if ($delivery->status === WebhookDeliveryStatusEnum::Cancelled) {
             throw new WebhookException('A cancelled delivery was withdrawn and cannot be redelivered.');
+        }
+
+        if ($delivery->organisation_id !== $delivery->endpoint->organisation_id) {
+            throw new WebhookException('The endpoint has moved to another organisation since this delivery; it cannot be redelivered.');
         }
 
         if ($delivery->payload === null || $delivery->payload_expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
@@ -393,7 +407,8 @@ final class WebhookDeliveryCoordinator
      * Send again every delivery of the endpoint created in [`$from`,
      * `$until`) whose status is one of `$statuses` ("Redeliver failed
      * since…"), as {@see redeliver()} does one. Deliveries whose body has been
-     * pruned are skipped. The worker's fairness keeps a large range from
+     * pruned, or that were dispatched while the endpoint belonged to another
+     * organisation, are skipped. The worker's fairness keeps a large range from
      * starving other endpoints.
      *
      * Side effect: fires {@see WebhookRedeliveryRequestedEvent} when any

@@ -53,7 +53,7 @@ return new class implements ErasureFixture
     {
         return [
             'webhook_endpoints' => [
-                ...self::other(['id', 'public_id', 'name', 'description', 'url', 'is_active', 'disabled_at', 'disabled_reason', 'failing_since',
+                ...self::other(['id', 'public_id', 'organisation_id', 'name', 'description', 'url', 'is_active', 'disabled_at', 'disabled_reason', 'failing_since',
                     'consecutive_failures', 'last_success_at', 'last_failure_at', 'payload_version', 'legacy_profile', 'https_only',
                     'allow_private_hosts', 'timeout_seconds', 'max_concurrency', 'rate_limit_per_minute', 'rate_window_started_at',
                     'rate_window_attempts', 'throttled_at', 'retry_preset', 'max_attempts', 'auto_disable', 'verified_at', 'headers',
@@ -67,7 +67,7 @@ return new class implements ErasureFixture
                 ...self::other(['id', 'public_id', 'endpoint_id', 'event_id', 'event_type', 'occurred_at', 'payload_version', 'status',
                     'attempts_count', 'max_attempts', 'next_attempt_at', 'claimed_until', 'exhausted_reason', 'next_attempt_trigger',
                     'redelivery_requests', 'last_attempt_at', 'delivered_at', 'last_http_status', 'last_error',
-                    'payload_bytes', 'payload_expires_at', 'trigger', 'metadata', 'created_at', 'updated_at']),
+                    'payload_bytes', 'payload_expires_at', 'trigger', 'organisation_id', 'metadata', 'created_at', 'updated_at']),
                 'next_attempt_triggered_by' => 'personal',
                 'claimed_triggered_by' => 'personal',
                 'payload' => 'personal',
@@ -119,12 +119,13 @@ return new class implements ErasureFixture
         [$pendingMessageId, $deliveredMessageId] = ['msg_'.Str::random(24), 'msg_'.Str::random(24)];
         $eventType = 'person.updated';
 
-        $ownEndpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com/own', 'created_by' => $userId]);
+        $ownEndpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com/own', 'created_by' => $userId, 'organisation_id' => $organisationId]);
         $ownEndpoint->save();
         app(SecretRotator::class)->issue($ownEndpoint);
 
-        if (! WebhookEndpoint::query()->where('name', 'Organisation hooks')->exists()) {
-            $sharedEndpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com/shared', 'name' => 'Organisation hooks']);
+        // One shared endpoint per organisation: dispatch reaches only the organisation's endpoints.
+        if (! WebhookEndpoint::query()->where('name', 'Organisation hooks')->where('organisation_id', $organisationId)->exists()) {
+            $sharedEndpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com/shared', 'name' => 'Organisation hooks', 'organisation_id' => $organisationId]);
             $sharedEndpoint->save();
             $sharedEndpoint->subscriptions()->create(['event_type' => $eventType]);
             app(SecretRotator::class)->issue($sharedEndpoint);
@@ -132,10 +133,10 @@ return new class implements ErasureFixture
 
         $coordinator = app(WebhookDeliveryCoordinator::class);
         $data = ['email' => $email, 'username' => $username, 'name' => $name, 'seen_from' => $person->otherPersonalValues];
-        $coordinator->dispatch(new WebhookMessage($pendingMessageId, $eventType, new DateTimeImmutable, $data), subjectPublicId: $person->userPublicId);
-        $coordinator->dispatch(new WebhookMessage($deliveredMessageId, $eventType, new DateTimeImmutable, $data), subjectPublicId: $person->publicIds[0]);
+        $coordinator->dispatch(new WebhookMessage($pendingMessageId, $eventType, new DateTimeImmutable, $data), subjectPublicId: $person->userPublicId, organisationId: $organisationId);
+        $coordinator->dispatch(new WebhookMessage($deliveredMessageId, $eventType, new DateTimeImmutable, $data), subjectPublicId: $person->publicIds[0], organisationId: $organisationId);
 
-        $delivered = WebhookDelivery::query()->where('event_id', $deliveredMessageId)->sole();
+        $delivered = WebhookDelivery::query()->where('event_id', $deliveredMessageId)->where('organisation_id', $organisationId)->sole();
         $delivered->forceFill(['status' => WebhookDeliveryStatusEnum::Delivered, 'next_attempt_at' => null, 'delivered_at' => CarbonImmutable::now(), 'next_attempt_triggered_by' => $userId, 'claimed_triggered_by' => $userId])->save();
         $delivered->attempts()->make()->forceFill([
             'attempt' => 1,
@@ -161,12 +162,12 @@ return new class implements ErasureFixture
 
     public function supportsOrganisationScope(): bool
     {
-        return false;
+        return true;
     }
 
     public function organisationScopedTables(): array
     {
-        return [];
+        return ['webhook_endpoints', 'webhook_deliveries', 'webhook_delivery_attempts'];
     }
 
     public function cacheKeys(ErasurePerson $person): array

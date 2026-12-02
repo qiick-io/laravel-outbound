@@ -66,7 +66,8 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Active endpoints subscribed to the type, or to every type, in the scope.
+     * Active endpoints subscribed to the type, or to every type, in the
+     * organisation and the scope.
      *
      * @return Collection<int, WebhookEndpoint>
      *
@@ -74,10 +75,12 @@ final class DatabaseDeliveryStore
      *                                  column is configured: the product
      *                                  would believe it scoped the fan-out
      */
-    public function subscribedEndpoints(string $eventType, ?string $scope): Collection
+    public function subscribedEndpoints(string $eventType, ?string $scope, ?string $organisationId = null): Collection
     {
         $endpointsQuery = WebhookEndpoint::query()
             ->where('is_active', true)
+            // Null reaches only instance-level endpoints: an event is never fanned out across organisations.
+            ->where('organisation_id', $organisationId)
             ->whereHas('subscriptions', function (Builder $subscriptionsQuery) use ($eventType): void {
                 $subscriptionsQuery->whereIn('event_type', [$eventType, WebhookSubscription::ALL_EVENT_TYPES]);
             });
@@ -114,6 +117,7 @@ final class DatabaseDeliveryStore
         ])->usePayload($rawBody)->forceFill([
             'next_attempt_at' => CarbonImmutable::now(),
             'subject_public_id' => $subjectPublicId,
+            'organisation_id' => $endpoint->organisation_id,
             'payload_expires_at' => CarbonImmutable::now()->addSeconds($subjectPublicId === null
                 ? $this->payloadRetentionDays * 86_400
                 : max($this->payloadRetentionDays * 86_400, $retryPlanSeconds + 3_600)),
@@ -189,7 +193,8 @@ final class DatabaseDeliveryStore
     /**
      * Lease one delivery for one send, with its endpoint loaded, or null when
      * it is no longer due, another worker holds it, its endpoint is disabled
-     * or deleted, or the endpoint has no free slot. The endpoint row is locked
+     * or deleted or has moved to another organisation since the dispatch, or
+     * the endpoint has no free slot. The endpoint row is locked
      * while the slots are counted, so two workers cannot both take the last.
      */
     public function claim(int $deliveryId, int $leaseSeconds, int $defaultMaxConcurrency): ?WebhookDelivery
@@ -250,12 +255,13 @@ final class DatabaseDeliveryStore
 
     /**
      * Whether the delivery may still be sent: pending, with a body that has
-     * not expired. Read from the database rather than from a model claimed
-     * earlier.
+     * not expired, to an endpoint still in the delivery's organisation. Read
+     * from the writer rather than from a model claimed earlier: a lagging read
+     * replica could still show a cancel or an organisation move as not done.
      */
     public function isSendable(int $deliveryId): bool
     {
-        return WebhookDelivery::query()
+        return self::withEndpointInItsOrganisation(WebhookDelivery::onWriteConnection())
             ->whereKey($deliveryId)
             ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->whereNotNull('payload')
@@ -377,7 +383,8 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Schedule the deliveries the query selects for an attempt now, marked
+     * Schedule the deliveries the query selects whose endpoint is still in
+     * their organisation for an attempt now, marked
      * with the trigger and the user the worker records on it. A settled
      * delivery (delivered, exhausted, refused, cancelled) is pending again
      * with exactly one more attempt: if it fails, the delivery is exhausted
@@ -395,6 +402,9 @@ final class DatabaseDeliveryStore
             'next_attempt_triggered_by' => $triggeredBy,
             'redelivery_requests' => WebhookDelivery::query()->getQuery()->raw('redelivery_requests + 1'),
         ];
+
+        // Never a delivery whose endpoint has since moved to another organisation.
+        $deliveriesQuery = self::withEndpointInItsOrganisation($deliveriesQuery);
 
         /** @var int $scheduledCount Laravel 12 types transaction() as mixed. */
         $scheduledCount = WebhookDelivery::query()->getConnection()->transaction(function () use ($deliveriesQuery, $redeliveryRequest): int {
@@ -550,6 +560,27 @@ final class DatabaseDeliveryStore
     }
 
     /**
+     * Deliveries whose endpoint still belongs to the organisation saved on the
+     * delivery at dispatch (both null for an instance endpoint). An endpoint
+     * moved to another organisation must never receive, signed with its new
+     * secrets, a body that belongs to the old one; the snapshot stays as it is.
+     *
+     * @param  Builder<WebhookDelivery>  $deliveriesQuery
+     * @return Builder<WebhookDelivery>
+     */
+    private static function withEndpointInItsOrganisation(Builder $deliveriesQuery): Builder
+    {
+        return $deliveriesQuery->whereHas('endpoint', static function (Builder $endpointQuery): void {
+            $endpointQuery->where(static function (Builder $organisationQuery): void {
+                $organisationQuery->whereColumn('webhook_endpoints.organisation_id', 'webhook_deliveries.organisation_id')
+                    ->orWhere(static fn (Builder $instanceQuery): Builder => $instanceQuery
+                        ->whereNull('webhook_endpoints.organisation_id')
+                        ->whereNull('webhook_deliveries.organisation_id'));
+            });
+        });
+    }
+
+    /**
      * Pending deliveries no worker holds, whose body has not expired: an
      * expired body is never sent, even before prune clears it.
      *
@@ -558,7 +589,7 @@ final class DatabaseDeliveryStore
      */
     private function claimable(Builder $deliveriesQuery, CarbonImmutable $now): Builder
     {
-        return $deliveriesQuery
+        return self::withEndpointInItsOrganisation($deliveriesQuery)
             ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->where('payload_expires_at', '>', $now)
             ->where(fn (Builder $leaseQuery): Builder => self::withoutLease($leaseQuery, $now));

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `webhook_endpoints.organisation_id` (the fleet's standard tenant column) and
+  its snapshot on `webhook_deliveries`; `dispatch(..., organisationId:)` reaches
+  only that organisation's endpoints; erasure and export narrow to an
+  organisation. Supersedes review decision R2. A delivery whose endpoint has
+  since moved to another organisation is never claimed, sent or redelivered,
+  and an export never lists the moved endpoint's new secret.
+- `outbound:reencrypt {--dry-run}` rewrites rows still under an old key,
+  cipher or the bare legacy format, and fails on any row it cannot decrypt.
+- `outbound.encryption.previous_keys` (`OUTBOUND_PREVIOUS_KEYS`): old keys
+  of another AES key size than the current cipher, which Laravel's
+  `APP_PREVIOUS_KEYS` refuses.
+
+### Removed
+
+- `OrganisationScopeUnsupportedException`: erasure and export now honour an
+  organisation.
+
 ### Security
 
 - Encrypted columns (`secret`, `headers`, `payload`) name their envelope
@@ -16,14 +35,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version, cipher or key fails closed. `payload_hash` is stored as
   `sha256:<hex>` in a wider column, with `WebhookDelivery::payloadMatches()`
   reading both forms.
-
-### Added
-
-- `outbound:reencrypt {--dry-run}` rewrites rows still under an old key,
-  cipher or the bare legacy format, and fails on any row it cannot decrypt.
-- `outbound.encryption.previous_keys` (`OUTBOUND_PREVIOUS_KEYS`): old keys
-  of another AES key size than the current cipher, which Laravel's
-  `APP_PREVIOUS_KEYS` refuses.
 
 ## [0.2.0-beta.5] - 2026-11-30
 
