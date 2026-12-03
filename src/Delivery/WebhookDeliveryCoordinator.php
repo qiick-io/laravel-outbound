@@ -544,8 +544,9 @@ final class WebhookDeliveryCoordinator
      */
     private function send(WebhookDelivery $delivery, WebhookEndpoint $endpoint, int $webhookTimestamp): ?DeliveryOutcomeData
     {
-        // Existing beta rows may still expect a different wire format.
-        if ($endpoint->legacy_profile !== null) {
+        // A beta row can still expect a different wire format. Read the stored
+        // value directly because current schemas have no such attribute.
+        if ($endpoint->getRawOriginal('legacy_profile') !== null) {
             return $this->outcome(WebhookAttemptStatusEnum::Refused, 'legacy_profile', 'Webhook endpoint still names a removed legacy profile.');
         }
 

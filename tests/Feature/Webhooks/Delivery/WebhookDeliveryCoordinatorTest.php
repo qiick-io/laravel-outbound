@@ -1276,19 +1276,30 @@ it('announces a delivery a 410 Gone exhausted, with that reason', function (): v
         ->and($failedEvents[0]->attempts)->toBe(1);
 });
 
-it('refuses a stored legacy profile before sending a delivery', function (): void {
-    deliveryEndpoint(['legacy_profile' => 'legacy-1']);
-    coordinator()->dispatch(invoicePaidMessage());
+it('refuses a legacy profile stored in a carried-forward beta schema', function (): void {
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->string('legacy_profile', 64)->nullable();
+    });
 
-    expect(coordinator()->work(50))->toBe(1);
+    try {
+        $endpoint = deliveryEndpoint();
+        DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['legacy_profile' => 'legacy-1']);
+        coordinator()->dispatch(invoicePaidMessage());
 
-    $attempt = WebhookDeliveryAttempt::query()->sole();
+        expect(coordinator()->work(50))->toBe(1);
 
-    expect($this->transfer->requests)->toBe([])
-        ->and($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
-        ->and($attempt->error_code)->toBe('legacy_profile')
-        ->and($attempt->error_message)->toBe('Webhook endpoint still names a removed legacy profile.')
-        ->and(onlyDelivery()->payload)->toBe(invoicePaidMessage()->toPayloadJson());
+        $attempt = WebhookDeliveryAttempt::query()->sole();
+
+        expect($this->transfer->requests)->toBe([])
+            ->and($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
+            ->and($attempt->error_code)->toBe('legacy_profile')
+            ->and($attempt->error_message)->toBe('Webhook endpoint still names a removed legacy profile.')
+            ->and(onlyDelivery()->payload)->toBe(invoicePaidMessage()->toPayloadJson());
+    } finally {
+        Schema::table('webhook_endpoints', function (Blueprint $table): void {
+            $table->dropColumn('legacy_profile');
+        });
+    }
 });
 
 /*

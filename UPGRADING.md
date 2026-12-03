@@ -45,9 +45,10 @@ from `develop`.
   move receivers to Standard Webhooks, drain pending deliveries that used legacy
   bodies, and rotate or convert raw signing keys. To keep the same key bytes,
   prepend `whsec_` to the stored base64 and validate it with `WebhookSecret::parse()`.
-  For a database carried forward from beta, clear `webhook_endpoints.legacy_profile`
-  after migrating the receiver. An endpoint that still names a legacy profile is
-  refused at send time. The historical database columns remain in the schema.
+  Fresh installs omit `webhook_endpoints.legacy_profile`. For a database
+  carried forward from beta, clear that column after migrating the receiver.
+  An endpoint that still has a non-null value in that column is refused at
+  send time.
 
 - **Standard `organisation_id`.** `webhook_endpoints.organisation_id` and the
   delivery snapshot `webhook_deliveries.organisation_id` are new columns in the
