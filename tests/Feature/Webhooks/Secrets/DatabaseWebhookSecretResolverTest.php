@@ -102,22 +102,13 @@ it('refuses a v1 row without secret bytes', function (): void {
     (new DatabaseWebhookSecretResolver)->signingSetFor($endpoint);
 })->throws(WebhookException::class, 'Webhook signing secret has no secret bytes.');
 
-it('accepts a legacy raw secret only when the migration switch is on', function (): void {
+it('refuses raw base64 even on a row marked as a legacy secret', function (bool $isLegacyRaw): void {
     $endpoint = resolverEndpoint();
-    $rawBase64 = base64_encode(str_repeat('k', 32));
-    resolverSecret($endpoint, ['is_primary' => true, 'secret' => $rawBase64, 'is_legacy_raw' => true]);
+    resolverSecret($endpoint, [
+        'is_primary' => true,
+        'secret' => base64_encode(str_repeat('k', 32)),
+        'is_legacy_raw' => $isLegacyRaw,
+    ]);
 
-    $signingSet = (new DatabaseWebhookSecretResolver(allowRawLegacySecret: true))->signingSetFor($endpoint);
-
-    expect($signingSet->secrets()[0]->signingKey())->toBe(str_repeat('k', 32));
-
-    expect(fn () => (new DatabaseWebhookSecretResolver)->signingSetFor($endpoint))
-        ->toThrow(WebhookException::class, 'Webhook secret must use the whsec_ prefix.');
-});
-
-it('refuses a raw secret that is not flagged as legacy, even with the switch on', function (): void {
-    $endpoint = resolverEndpoint();
-    resolverSecret($endpoint, ['is_primary' => true, 'secret' => base64_encode(str_repeat('k', 32))]);
-
-    (new DatabaseWebhookSecretResolver(allowRawLegacySecret: true))->signingSetFor($endpoint);
-})->throws(WebhookException::class, 'Webhook secret must use the whsec_ prefix.');
+    (new DatabaseWebhookSecretResolver)->signingSetFor($endpoint);
+})->with([true, false])->throws(WebhookException::class, 'Webhook secret must use the whsec_ prefix.');

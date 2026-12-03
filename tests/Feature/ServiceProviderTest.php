@@ -66,8 +66,6 @@ it('merges the package defaults into the outbound config', function (): void {
                 'notify_owner' => true,
                 'endpoint_url' => null,
             ],
-            'allow_raw_legacy_secret' => false,
-            'legacy_profiles' => [],
             'scope_column' => null,
             'users_table' => 'users',
         ],
@@ -130,20 +128,31 @@ it('configures the rotator grace period and secret cap from config', function ()
     CarbonImmutable::setTestNow();
 });
 
-it('lets the resolver read legacy raw secrets only when the config allows them', function (bool $isAllowed): void {
-    config()->set('outbound.webhooks.allow_raw_legacy_secret', $isAllowed);
-    $endpoint = WebhookEndpoint::query()->create(['url' => 'https://hooks.example.com/receive']);
-    $endpoint->secrets()->forceCreate(['secret' => base64_encode(str_repeat('k', 32)), 'is_legacy_raw' => true, 'is_primary' => true]);
-    $resolve = fn () => $this->app->make(WebhookSecretResolverContract::class)->signingSetFor($endpoint);
+it('boots with disabled legacy webhook defaults in an older published config', function (): void {
+    $this->configBeforeBoot = [
+        'outbound.webhooks.allow_raw_legacy_secret' => false,
+        'outbound.webhooks.legacy_profiles' => [],
+    ];
 
-    if ($isAllowed) {
-        expect($resolve()->secrets())->toHaveCount(1);
+    $this->refreshApplication();
 
-        return;
-    }
+    expect($this->app->make(WebhookSecretResolverContract::class))->toBeInstanceOf(DatabaseWebhookSecretResolver::class);
+});
 
-    expect($resolve)->toThrow(WebhookException::class, 'whsec_ prefix');
-})->with([true, false]);
+it('refuses to boot with an active or invalid removed setting, naming the key', function (string $key, mixed $value): void {
+    $this->configBeforeBoot = [$key => $value];
+
+    expect(fn () => $this->refreshApplication())
+        ->toThrow(InvalidArgumentException::class, "{$key} was removed.");
+
+    $this->configBeforeBoot = [];
+    $this->refreshApplication();
+})->with([
+    'raw secrets' => ['outbound.webhooks.allow_raw_legacy_secret', true],
+    'a configured profile' => ['outbound.webhooks.legacy_profiles', ['old' => 'app.old-profile']],
+    'an invalid switch' => ['outbound.webhooks.allow_raw_legacy_secret', 'false'],
+    'an invalid profile map' => ['outbound.webhooks.legacy_profiles', 'old'],
+]);
 
 it('refuses to boot with a max_secrets above four', function (): void {
     $this->configBeforeBoot = ['outbound.webhooks.max_secrets' => 5];
@@ -199,15 +208,11 @@ it('refuses to boot with a config value of the wrong type, naming the key', func
     'the webhook timeout' => ['outbound.webhooks.timeout_seconds', '10', 'outbound.webhooks.timeout_seconds must be an integer.'],
     'the default concurrency' => ['outbound.webhooks.default_max_concurrency', '4', 'outbound.webhooks.default_max_concurrency must be an integer.'],
     'the response cap' => ['outbound.http.max_response_bytes', '65536', 'outbound.http.max_response_bytes must be an integer.'],
-    'the legacy secret switch' => ['outbound.webhooks.allow_raw_legacy_secret', 'false', 'outbound.webhooks.allow_raw_legacy_secret must be true or false.'],
     'a nested switch' => ['outbound.webhooks.auto_disable.notify_owner', 'no', 'outbound.webhooks.auto_disable.notify_owner must be true or false.'],
     'a whole section' => ['outbound.ssrf', 'strict', 'outbound.ssrf must be an array.'],
     'the retry preset' => ['outbound.webhooks.retry_preset', 'fast', 'outbound.webhooks.retry_preset must be standard or short.'],
     'the scope column' => ['outbound.webhooks.scope_column', 7, 'outbound.webhooks.scope_column must be a string.'],
     'an explicit null where an integer belongs' => ['outbound.http.max_response_bytes', null, 'outbound.http.max_response_bytes must be an integer.'],
-    'the legacy profiles as a string' => ['outbound.webhooks.legacy_profiles', 'legacy-1', 'outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.'],
-    'a legacy profile without a name' => ['outbound.webhooks.legacy_profiles', ['test.legacy-profile'], 'outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.'],
-    'a legacy profile without a binding name' => ['outbound.webhooks.legacy_profiles', ['legacy' => false], 'outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.'],
     'the endpoint page URL as an array' => ['outbound.webhooks.auto_disable.endpoint_url', ['https://app.example/hooks'], 'outbound.webhooks.auto_disable.endpoint_url must be a string.'],
     'the users table as a boolean' => ['outbound.webhooks.users_table', false, 'outbound.webhooks.users_table must be a string.'],
 ]);

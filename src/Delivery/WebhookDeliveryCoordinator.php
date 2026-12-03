@@ -13,7 +13,6 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
-use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Data\DeliveryOutcomeData;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
@@ -81,7 +80,6 @@ final class WebhookDeliveryCoordinator
      * @param  int|null  $maxResponseBytes  `outbound.http.max_response_bytes`
      * @param  UserPublicIdResolverContract  $userPublicIdResolver  resolves the asking user's public id
      * @param  (Closure(): int)|null  $nanosecondClock  monotonic clock for `duration_ms`
-     * @param  array<string, LegacyWebhookProfileContract>  $legacyProfiles  `outbound.webhooks.legacy_profiles`, by name
      *
      * @internal Resolve the coordinator from the container: the constructor
      *           takes internal collaborators and may change in any release.
@@ -103,7 +101,6 @@ final class WebhookDeliveryCoordinator
         private readonly EventDispatcher $events,
         private readonly UserPublicIdResolverContract $userPublicIdResolver,
         private readonly ?Closure $nanosecondClock = null,
-        private readonly array $legacyProfiles = [],
     ) {}
 
     /**
@@ -140,14 +137,12 @@ final class WebhookDeliveryCoordinator
             throw new InvalidArgumentException('The organisation id must be a UUID.');
         }
 
-        $rawBody = $message->toPayloadJson();
+        $body = $message->toPayloadJson();
         $createdDeliveries = new Collection;
 
         foreach ($this->store->subscribedEndpoints($message->type, $scope, $organisationId === null ? null : strtolower($organisationId)) as $endpoint) {
             $retryDelays = $this->retryDelaysFor($endpoint);
             $maxAttempts = $endpoint->max_attempts ?? count($retryDelays) + 1;
-            // An unknown profile keeps the plain body; every attempt is refused.
-            $body = $this->legacyProfileOf($endpoint)?->body($message, $rawBody) ?? $rawBody;
             $delivery = $this->store->createDelivery($endpoint, $message, $body, $maxAttempts, $this->retryPolicy->longestPlanSeconds($retryDelays, $maxAttempts), $subjectPublicId === null ? null : strtolower($subjectPublicId));
 
             if ($delivery !== null) {
@@ -549,6 +544,11 @@ final class WebhookDeliveryCoordinator
      */
     private function send(WebhookDelivery $delivery, WebhookEndpoint $endpoint, int $webhookTimestamp): ?DeliveryOutcomeData
     {
+        // Existing beta rows may still expect a different wire format.
+        if ($endpoint->legacy_profile !== null) {
+            return $this->outcome(WebhookAttemptStatusEnum::Refused, 'legacy_profile', 'Webhook endpoint still names a removed legacy profile.');
+        }
+
         try {
             $signingSet = $this->secretResolver->signingSetFor($endpoint);
             $signedWebhook = $this->sign($delivery, $signingSet, $webhookTimestamp);
@@ -560,18 +560,11 @@ final class WebhookDeliveryCoordinator
         $secretPublicIds = $signingSet->secretPublicIds();
 
         try {
-            $legacyHeaders = $this->legacyHeadersFor($endpoint, $signedWebhook, $signingSet);
-        } catch (WebhookException $exception) {
-            return $this->outcome(WebhookAttemptStatusEnum::Refused, 'legacy_profile', $exception->getMessage(), null, $secretPublicIds);
-        }
-
-        try {
             $response = $this->client->send(
                 'POST',
                 $endpoint->url,
-                function (OutboundRequest $request) use ($endpoint, $signedWebhook, $legacyHeaders): void {
+                function (OutboundRequest $request) use ($endpoint, $signedWebhook): void {
                     $request->withHeaders($this->staticHeadersOf($endpoint))
-                        ->withHeaders($legacyHeaders)
                         ->withHeaders($signedWebhook->headers)
                         ->withBody($signedWebhook->rawBody, 'application/json');
                 },
@@ -609,41 +602,6 @@ final class WebhookDeliveryCoordinator
         $errorCode = $response->status() === self::GONE_HTTP_STATUS ? 'gone' : 'http_status';
 
         return $this->outcome(WebhookAttemptStatusEnum::Failed, $errorCode, 'HTTP '.$response->status(), $response, $secretPublicIds);
-    }
-
-    /**
-     * The headers of the endpoint's legacy profile, none without one.
-     *
-     * @return array<string, string>
-     *
-     * @throws WebhookException when the profile is not registered, or names a
-     *                          Standard Webhooks header
-     */
-    private function legacyHeadersFor(WebhookEndpoint $endpoint, SignedWebhook $signedWebhook, WebhookSigningSet $signingSet): array
-    {
-        if ($endpoint->legacy_profile === null) {
-            return [];
-        }
-
-        $profile = $this->legacyProfileOf($endpoint) ?? throw new WebhookException('The endpoint names a legacy profile that is not registered.');
-        $headers = $profile->headers($signedWebhook, $signingSet->secrets());
-
-        foreach (array_keys($headers) as $name) {
-            if (in_array(strtolower($name), ['webhook-id', 'webhook-timestamp', 'webhook-signature'], true)) {
-                throw new WebhookException('A legacy profile must not set a Standard Webhooks header.');
-            }
-        }
-
-        return $headers;
-    }
-
-    /**
-     * The registered profile the endpoint's `legacy_profile` names; null
-     * without one, or when the name is not registered.
-     */
-    private function legacyProfileOf(WebhookEndpoint $endpoint): ?LegacyWebhookProfileContract
-    {
-        return $endpoint->legacy_profile === null ? null : $this->legacyProfiles[$endpoint->legacy_profile] ?? null;
     }
 
     /**

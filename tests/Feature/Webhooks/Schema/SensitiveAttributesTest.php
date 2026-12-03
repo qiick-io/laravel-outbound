@@ -94,7 +94,7 @@ it('never shows a sensitive attribute in arrays or JSON', function (string $mode
 })->with(sensitiveAttributesByModel());
 
 it('stores a secret only through useSecret, in canonical whsec_ form', function (): void {
-    $secret = WebhookSecret::parseAllowingLegacyRaw(base64_encode(str_repeat('k', 32)), allowRaw: true);
+    $secret = WebhookSecret::parse('whsec_'.base64_encode(str_repeat('k', 32)));
     $endpointSecret = (new WebhookEndpointSecret)->forceFill(['is_legacy_raw' => true]);
 
     expect($endpointSecret->useSecret($secret))->toBe($endpointSecret)

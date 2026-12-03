@@ -32,12 +32,11 @@ expose their tables, columns, casts, relations and scopes.
 ### `Qiick\Outbound\Contracts`
 
 - `HostResolverContract` (interface)
-- `LegacyWebhookProfileContract` (interface)
 - `MetadataPolicyContract` (interface)
 - `UserPublicIdResolverContract` (interface)
 - `WebhookEndpointNoticeRecipientsContract` (interface)
 
-All five are app-implemented seams: a product binds or registers its own class. The package binds `UserPublicIdResolverContract` to a database default that reads `outbound.webhooks.users_table`, checking for the column once per process; a product with another user store binds its own resolver. `WebhookEndpointNoticeRecipientsContract` is bound to the endpoint's creator by the package only while the owner notice is on.
+All four are app-implemented seams: a product binds or registers its own class. The package binds `UserPublicIdResolverContract` to a database default that reads `outbound.webhooks.users_table`, checking for the column once per process; a product with another user store binds its own resolver. `WebhookEndpointNoticeRecipientsContract` is bound to the endpoint's creator by the package only while the owner notice is on.
 
 ### `Qiick\Outbound\Delivery`
 
@@ -191,8 +190,6 @@ Every key of `config/outbound.php` (types and defaults in the README, "Configura
 | `outbound.webhooks.auto_disable.min_consecutive_failures` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES` |
 | `outbound.webhooks.auto_disable.notify_owner` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER` |
 | `outbound.webhooks.auto_disable.endpoint_url` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL` |
-| `outbound.webhooks.allow_raw_legacy_secret` | `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET` |
-| `outbound.webhooks.legacy_profiles` | — |
 | `outbound.webhooks.scope_column` | `OUTBOUND_WEBHOOK_SCOPE_COLUMN` |
 | `outbound.webhooks.users_table` | `OUTBOUND_WEBHOOK_USERS_TABLE` |
 
@@ -221,7 +218,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 
 ## Tables
 
-`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, with the columns of their `create_` migrations in `database/migrations/`.
+`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, with the columns of their `create_` migrations in `database/migrations/`. The historical `legacy_profile` and `is_legacy_raw` columns are reserved for older databases.
 
 | Field | Contract |
 | --- | --- |

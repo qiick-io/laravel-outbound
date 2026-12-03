@@ -18,7 +18,6 @@ use Qiick\Outbound\Console\Commands\PruneWebhookDeliveriesCommand;
 use Qiick\Outbound\Console\Commands\ReencryptOutboundCommand;
 use Qiick\Outbound\Console\Commands\WorkWebhookDeliveriesCommand;
 use Qiick\Outbound\Contracts\HostResolverContract;
-use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
@@ -148,11 +147,7 @@ final class OutboundServiceProvider extends ServiceProvider
             );
         });
 
-        $this->app->singleton(WebhookSecretResolverContract::class, function (Application $app): WebhookSecretResolverContract {
-            return new DatabaseWebhookSecretResolver(
-                allowRawLegacySecret: $this->configBool($app->make(ConfigRepository::class), 'outbound.webhooks.allow_raw_legacy_secret'),
-            );
-        });
+        $this->app->singleton(WebhookSecretResolverContract::class, DatabaseWebhookSecretResolver::class);
 
         $this->app->singleton(SecretRotator::class, function (Application $app): SecretRotator {
             $config = $app->make(ConfigRepository::class);
@@ -228,7 +223,6 @@ final class OutboundServiceProvider extends ServiceProvider
                 disablePolicy: $app->make(EndpointDisablePolicy::class),
                 events: $app->make(EventDispatcher::class),
                 userPublicIdResolver: $app->make(UserPublicIdResolverContract::class),
-                legacyProfiles: $this->legacyProfiles($app, $config),
             );
         });
     }
@@ -270,6 +264,15 @@ final class OutboundServiceProvider extends ServiceProvider
         // product has changed the config or a binding; their values are
         // checked here against their shipped types.
         $this->assertConfigTypes($config);
+
+        // A disabled published default is harmless. Active settings must
+        // be removed explicitly so a deployment cannot silently lose its format.
+        foreach (['outbound.webhooks.allow_raw_legacy_secret' => false, 'outbound.webhooks.legacy_profiles' => []] as $removedKey => $disabledValue) {
+            if ($config->get($removedKey, $disabledValue) !== $disabledValue) {
+                throw new InvalidArgumentException("{$removedKey} was removed. Remove it from your published config and use Standard Webhooks.");
+            }
+        }
+
         $this->defaultRetryPreset($config);
 
         // Off means off (F3): no listener and no recipients binding when the
@@ -306,35 +309,10 @@ final class OutboundServiceProvider extends ServiceProvider
     }
 
     /**
-     * `outbound.webhooks.legacy_profiles`, each binding resolved.
-     *
-     * @return array<string, LegacyWebhookProfileContract>
-     *
-     * @throws InvalidArgumentException when an entry is not a name and a
-     *                                  binding of a LegacyWebhookProfileContract
-     */
-    private function legacyProfiles(Application $app, ConfigRepository $config): array
-    {
-        $profiles = [];
-
-        foreach ($this->namedBindings($config) as $name => $binding) {
-            $profile = $app->make($binding);
-
-            if (! $profile instanceof LegacyWebhookProfileContract) {
-                throw new InvalidArgumentException('outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.');
-            }
-
-            $profiles[$name] = $profile;
-        }
-
-        return $profiles;
-    }
-
-    /**
      * Shipped types are fixed independently of environment values, so a typo
      * can never redefine the type of a configuration key.
      *
-     * @return iterable<string, 'int'|'bool'|'string'|'?string'|'map'>
+     * @return iterable<string, 'int'|'bool'|'string'|'?string'>
      */
     private static function configTypes(): iterable
     {
@@ -369,8 +347,6 @@ final class OutboundServiceProvider extends ServiceProvider
         yield 'outbound.webhooks.auto_disable.min_consecutive_failures' => 'int';
         yield 'outbound.webhooks.auto_disable.notify_owner' => 'bool';
         yield 'outbound.webhooks.auto_disable.endpoint_url' => '?string';
-        yield 'outbound.webhooks.allow_raw_legacy_secret' => 'bool';
-        yield 'outbound.webhooks.legacy_profiles' => 'map';
         yield 'outbound.webhooks.scope_column' => '?string';
         yield 'outbound.webhooks.users_table' => '?string';
     }
@@ -398,36 +374,8 @@ final class OutboundServiceProvider extends ServiceProvider
                 'bool' => $this->configBool($config, $key),
                 'string' => $this->configString($config, $key),
                 '?string' => $this->configValue($config, $key) === null ? null : $this->configString($config, $key),
-                'map' => $this->namedBindings($config),
             };
         }
-    }
-
-    /**
-     * @return array<string, string>
-     *
-     * @throws InvalidArgumentException when the value is not a map of names to bindings
-     */
-    private function namedBindings(ConfigRepository $config): array
-    {
-        $bindingsByName = $this->configValue($config, 'outbound.webhooks.legacy_profiles');
-        $message = 'outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.';
-
-        if (! is_array($bindingsByName)) {
-            throw new InvalidArgumentException($message);
-        }
-
-        $namedBindings = [];
-
-        foreach ($bindingsByName as $name => $binding) {
-            if (! is_string($name) || ! is_string($binding)) {
-                throw new InvalidArgumentException($message);
-            }
-
-            $namedBindings[$name] = $binding;
-        }
-
-        return $namedBindings;
     }
 
     /**

@@ -37,6 +37,18 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Removed the legacy webhook bridge.** Remove `outbound.webhooks.allow_raw_legacy_secret`,
+  `outbound.webhooks.legacy_profiles`, and `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET`.
+  Boot errors name any old setting with a value other than its disabled default.
+  `LegacyWebhookProfileContract` and `WebhookSecret::parseAllowingLegacyRaw()`
+  are gone. Use `WebhookSecret::parse()` with `whsec_` keys. Before upgrading,
+  move receivers to Standard Webhooks, drain pending deliveries that used legacy
+  bodies, and rotate or convert raw signing keys. To keep the same key bytes,
+  prepend `whsec_` to the stored base64 and validate it with `WebhookSecret::parse()`.
+  For a database carried forward from beta, clear `webhook_endpoints.legacy_profile`
+  after migrating the receiver. An endpoint that still names a legacy profile is
+  refused at send time. The historical database columns remain in the schema.
+
 - **Standard `organisation_id`.** `webhook_endpoints.organisation_id` and the
   delivery snapshot `webhook_deliveries.organisation_id` are new columns in the
   `create_` migrations: recreate the database. Set the endpoint's organisation in
