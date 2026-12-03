@@ -75,10 +75,8 @@ class WebhookEndpointSecret extends Model
     }
 
     /**
-     * Store a parsed secret in its canonical `whsec_` form. A legacy raw
-     * secret parsed with {@see WebhookSecret::parseAllowingLegacyRaw()} is
-     * stored canonical too, so the row is no longer `is_legacy_raw`: the
-     * HMAC key bytes are the same either way. Does not save.
+     * Set the canonical `whsec_` value in memory and clear the historical
+     * raw-secret marker when replacing an older row. Does not save.
      */
     public function useSecret(WebhookSecret $secret): static
     {

@@ -62,7 +62,6 @@ return new class extends Migration
             $table->dateTime('last_success_at')->nullable();
             $table->dateTime('last_failure_at')->nullable();
             $table->string('payload_version', 32)->default('1');
-            $table->string('legacy_profile', 64)->nullable();
             $table->boolean('https_only')->nullable();
             // Never null: an endpoint reaches private hosts only once the product
             // sets it, and only under ssrf.allow_private_hosts.

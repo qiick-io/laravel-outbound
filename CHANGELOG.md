@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The legacy webhook bridge, including `LegacyWebhookProfileContract`,
+  `WebhookSecret::parseAllowingLegacyRaw()`, and the `allow_raw_legacy_secret`
+  and `legacy_profiles` configuration keys. Delivery uses Standard Webhooks and
+  requires `whsec_` signing secrets. Fresh installs omit
+  `webhook_endpoints.legacy_profile`. See `UPGRADING.md` for existing endpoints.
 - `OrganisationScopeUnsupportedException`: erasure and export now honour an
   organisation.
 

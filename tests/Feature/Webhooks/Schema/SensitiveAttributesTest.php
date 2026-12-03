@@ -48,7 +48,7 @@ it('allows mass assignment of the listed attributes only', function (string $mod
         ->and($model->isFillable('public_id'))->toBeFalse();
 })->with([
     'endpoint' => [WebhookEndpoint::class, [
-        'name', 'description', 'url', 'payload_version', 'legacy_profile', 'https_only',
+        'name', 'description', 'url', 'payload_version', 'https_only',
         'timeout_seconds', 'max_concurrency',
         'retry_preset', 'max_attempts', 'headers', 'metadata',
     ]],
@@ -94,7 +94,7 @@ it('never shows a sensitive attribute in arrays or JSON', function (string $mode
 })->with(sensitiveAttributesByModel());
 
 it('stores a secret only through useSecret, in canonical whsec_ form', function (): void {
-    $secret = WebhookSecret::parseAllowingLegacyRaw(base64_encode(str_repeat('k', 32)), allowRaw: true);
+    $secret = WebhookSecret::parse('whsec_'.base64_encode(str_repeat('k', 32)));
     $endpointSecret = (new WebhookEndpointSecret)->forceFill(['is_legacy_raw' => true]);
 
     expect($endpointSecret->useSecret($secret))->toBe($endpointSecret)

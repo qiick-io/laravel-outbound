@@ -32,19 +32,6 @@ it('refuses secrets without the whsec_ prefix', function (): void {
         ->toThrow(WebhookException::class);
 });
 
-it('accepts legacy base64 without prefix only when allowRaw is true', function (): void {
-    expect(fn () => WebhookSecret::parseAllowingLegacyRaw(OfficialVectors::TEST_PAYLOAD_SECRET_B64, false))
-        ->toThrow(WebhookException::class);
-
-    $secret = WebhookSecret::parseAllowingLegacyRaw(OfficialVectors::TEST_PAYLOAD_SECRET_B64, true);
-    expect($secret->serialized())->toBe(OfficialVectors::SIGN_SECRET);
-});
-
-it('still parses whsec_ via parseAllowingLegacyRaw when allowRaw is false', function (): void {
-    $secret = WebhookSecret::parseAllowingLegacyRaw(OfficialVectors::SIGN_SECRET, false);
-    expect($secret->serialized())->toBe(OfficialVectors::SIGN_SECRET);
-});
-
 it('refuses empty, invalid base64, and out-of-range decoded lengths', function (string $serialized, string $message): void {
     expect(fn () => WebhookSecret::parse($serialized))
         ->toThrow(WebhookException::class, $message);
@@ -86,11 +73,6 @@ it('allows generate and parse at the exact 24 and 64 byte boundaries', function 
         $parsed = WebhookSecret::parse($generated->serialized());
         expect(strlen($parsed->signingKey()))->toBe($length);
     }
-});
-
-it('refuses an empty legacy raw secret even when allowRaw is true', function (): void {
-    expect(fn () => WebhookSecret::parseAllowingLegacyRaw('', true))
-        ->toThrow(WebhookException::class, 'Webhook secret must not be empty.');
 });
 
 it('exposes only redacted keys in debug info', function (): void {

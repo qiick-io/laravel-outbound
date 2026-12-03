@@ -8,8 +8,7 @@ namespace Qiick\Outbound\Webhooks;
  * Symmetric Standard Webhooks signing secret (`whsec_` + base64, 24–64 raw bytes).
  *
  * Secrets are never exposed via {@see __debugInfo()}, string casts, or exception
- * messages. Prefer {@see parse()}; {@see parseAllowingLegacyRaw()} is for
- * migration only when `outbound.webhooks.allow_raw_legacy_secret` is true.
+ * messages.
  *
  * Do not serialize this object: PHP `serialize` / `var_export` / `(array)` can
  * expose the raw key. Persist a reference (e.g. a secret id) and re-parse, or
@@ -58,29 +57,6 @@ final class WebhookSecret
         $encoded = substr($serialized, strlen(self::PREFIX));
 
         return self::fromBase64Payload($encoded);
-    }
-
-    /**
-     * Parse `whsec_` secrets, or (when $allowRaw) base64 without the prefix.
-     * Off by default — products enable only during legacy migration.
-     *
-     * @throws WebhookException when the secret is invalid or raw is disallowed
-     */
-    public static function parseAllowingLegacyRaw(
-        #[\SensitiveParameter]
-        string $serialized,
-        bool $allowRaw,
-    ): self {
-        if (str_starts_with($serialized, self::PREFIX)) {
-            return self::parse($serialized);
-        }
-
-        if (! $allowRaw) {
-            throw new WebhookException('Webhook secret must use the whsec_ prefix.');
-        }
-
-        // An empty value is refused by fromBase64Payload() with its own message.
-        return self::fromBase64Payload($serialized);
     }
 
     /**

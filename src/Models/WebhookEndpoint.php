@@ -41,7 +41,6 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  * @property CarbonImmutable|null $last_success_at
  * @property CarbonImmutable|null $last_failure_at
  * @property string $payload_version
- * @property string|null $legacy_profile
  * @property bool|null $https_only
  * @property bool $allow_private_hosts
  * @property int|null $timeout_seconds
@@ -149,7 +148,6 @@ class WebhookEndpoint extends Model
             'description',
             'url',
             'payload_version',
-            'legacy_profile',
             'https_only',
             'timeout_seconds',
             'max_concurrency',

@@ -274,8 +274,7 @@ attempt is recorded as `internal_error` instead of its real outcome. The
 host in `OutboundRequestBlockedEvent` comes from `parse_url()`, not from the
 guard's own parse: rely on it for alerting, not for decisions.
 
-`WebhookSecret::parseAllowingLegacyRaw()` accepts non-`whsec_` base64 only when
-`outbound.webhooks.allow_raw_legacy_secret` is true. Secrets use
+`WebhookSecret::parse()` requires the `whsec_` prefix. Secrets use
 `#[\SensitiveParameter]` and are redacted in `__debugInfo` / string casts.
 Do **not** `serialize` / `var_export` / `(array)` a `WebhookSecret` — persist a
 reference (secret id) or the canonical `whsec_` string from `serialized()`.
@@ -316,10 +315,7 @@ with a zero grace period instead. A deleted endpoint gets no new secret, but
 its old secrets can still be revoked. Grace periods are measured in UTC: the
 package models store and read every date as UTC whatever `app.timezone` is,
 so a daylight-saving change never stretches or cuts one. The resolver fails closed when an endpoint has no active
-primary or more than one. Only `v1` rows sign; `v2a` rows are reserved. A row
-flagged `is_legacy_raw` may hold a non-`whsec_` secret only while
-`outbound.webhooks.allow_raw_legacy_secret` is on. A product that keeps its
-secrets elsewhere binds its own `WebhookSecretResolverContract`.
+primary or more than one. Only `v1` rows with a valid `whsec_` secret sign. The `v2a` scheme is reserved. A product that keeps its secrets elsewhere binds its own `WebhookSecretResolverContract`.
 
 ### Webhook delivery
 
@@ -474,31 +470,6 @@ An attempt records the status, duration, transport error kind,
 (each capped at 255 characters). Receiver bodies and excerpts are excluded from
 the attempt record because they may contain receiver or customer data, and
 relaying a raw response would turn a blind SSRF into a readable one.
-
-### Legacy profiles
-
-An endpoint whose `legacy_profile` names a registered profile keeps an older
-webhook format next to Standard Webhooks while its consumers migrate
-(externa 1.6 sends its `X-Externa-*` headers and a
-superset body). Register each profile by name in
-`outbound.webhooks.legacy_profiles`, as a container binding of a
-`Contracts\LegacyWebhookProfileContract`:
-
-```php
-// config/outbound.php
-'legacy_profiles' => ['externa-1' => ExternaWebhookProfile::class],
-```
-
-- `body()` runs once, at dispatch: the body it returns (the Standard Webhooks
-  body or a superset of its keys) is stored, signed and sent on every attempt
-  and redelivery.
-- `headers()` runs on each attempt, with the signed webhook and the
-  endpoint's signing secrets, for a legacy signature. Its headers go next to
-  the Standard Webhooks ones; naming `webhook-id`, `webhook-timestamp` or
-  `webhook-signature`, in any case, refuses the attempt (`legacy_profile`).
-- An endpoint naming a profile that is not registered keeps the plain body,
-  and every attempt is refused (`legacy_profile`), so the mistake shows in the
-  delivery log instead of sending the wrong format.
 
 ### Redelivery
 
@@ -880,8 +851,6 @@ change only additively.
 | `outbound.webhooks.auto_disable.min_consecutive_failures` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES` | `10` |
 | `outbound.webhooks.auto_disable.notify_owner` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER` | `true` |
 | `outbound.webhooks.auto_disable.endpoint_url` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL` | `null` |
-| `outbound.webhooks.allow_raw_legacy_secret` | `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET` | `false` |
-| `outbound.webhooks.legacy_profiles` | — (config file) | `[]` |
 | `outbound.webhooks.scope_column` | `OUTBOUND_WEBHOOK_SCOPE_COLUMN` | `null` |
 | `outbound.webhooks.users_table` | `OUTBOUND_WEBHOOK_USERS_TABLE` | `users` |
 

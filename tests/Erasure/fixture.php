@@ -54,7 +54,7 @@ return new class implements ErasureFixture
         return [
             'webhook_endpoints' => [
                 ...self::other(['id', 'public_id', 'organisation_id', 'name', 'description', 'url', 'is_active', 'disabled_at', 'disabled_reason', 'failing_since',
-                    'consecutive_failures', 'last_success_at', 'last_failure_at', 'payload_version', 'legacy_profile', 'https_only',
+                    'consecutive_failures', 'last_success_at', 'last_failure_at', 'payload_version', 'https_only',
                     'allow_private_hosts', 'timeout_seconds', 'max_concurrency', 'rate_limit_per_minute', 'rate_window_started_at',
                     'rate_window_attempts', 'throttled_at', 'retry_preset', 'max_attempts', 'auto_disable', 'verified_at', 'headers',
                     'metadata', 'created_at', 'updated_at', 'deleted_at']),
