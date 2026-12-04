@@ -7,8 +7,11 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
@@ -166,6 +169,119 @@ it('dispatches an event once per endpoint, even when asked twice', function (): 
     expect($first)->toHaveCount(1)
         ->and($second)->toHaveCount(0)
         ->and(WebhookDelivery::query()->count())->toBe(1);
+});
+
+it('fails dispatch when the beta endpoint table has no organisation column', function (?string $organisationId): void {
+    deliveryEndpoint();
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id']);
+        $table->dropColumn('organisation_id');
+    });
+
+    expect(fn () => coordinator()->dispatch(invoicePaidMessage(), organisationId: $organisationId))
+        ->toThrow(QueryException::class, 'organisation_id');
+})->with(['instance event' => [null], 'organisation event' => ['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']]);
+
+it('fails dispatch when the configured product scope column is missing', function (): void {
+    deliveryEndpoint();
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+    $this->app->forgetInstance(DatabaseDeliveryStore::class);
+    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+
+    expect(fn () => coordinator()->dispatch(invoicePaidMessage()))->toThrow(QueryException::class, 'project_id');
+});
+
+it('upgrades the populated beta.5 schema and delivers an existing pending webhook', function (): void {
+    $driverName = Schema::getConnection()->getDriverName();
+
+    if (in_array($driverName, ['mysql', 'mariadb'], true)) {
+        // MySQL-family DDL auto-commits. End the harness transaction before DDL
+        // so the dispatch and worker can start their own transactions normally.
+        DB::select('select 1');
+        DB::rollBack();
+    }
+
+    // Reverse the webhook schema changes since v0.2.0-beta.5 (5b68eab).
+    // SQLite's Laravel grammar already uses unbounded varchar for CHAR(64).
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id']);
+        $table->dropColumn('organisation_id');
+        $table->string('legacy_profile', 64)->nullable();
+        $table->string('account_key')->nullable();
+    });
+    Schema::table('webhook_deliveries', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id', 'subject_public_id']);
+        $table->dropColumn('organisation_id');
+    });
+
+    if ($driverName !== 'sqlite') {
+        Schema::table('webhook_deliveries', function (Blueprint $table): void {
+            $table->char('payload_hash', 64)->nullable()->change();
+        });
+    }
+
+    $headers = ['X-Upgrade-Fixture' => 'beta'];
+    $endpoint = deliveryEndpoint(['account_key' => 'product-owned'], hasSecret: false);
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['headers' => Crypt::encryptString(json_encode($headers, JSON_THROW_ON_ERROR))]);
+    $secret = app(SecretRotator::class)->issue($endpoint);
+    DB::table('webhook_endpoint_secrets')->where('id', $secret->id)->update(['secret' => Crypt::encryptString($secret->secret)]);
+    $legacyEndpoint = deliveryEndpoint(['legacy_profile' => 'product-legacy'], eventTypes: [], hasSecret: false);
+    $message = invoicePaidMessage('msg_beta');
+    $payload = $message->toPayloadJson();
+    $deliveryId = DB::table('webhook_deliveries')->insertGetId([
+        'public_id' => (string) Str::uuid(), 'endpoint_id' => $endpoint->id,
+        'event_id' => $message->id, 'event_type' => $message->type, 'occurred_at' => $message->timestamp,
+        'payload_version' => '1', 'max_attempts' => 3, 'attempts_count' => 1, 'next_attempt_at' => now(),
+        'payload' => Crypt::encryptString($payload), 'payload_hash' => hash('sha256', $payload),
+        'payload_bytes' => strlen($payload), 'payload_expires_at' => now()->addDay(),
+        'created_at' => now(), 'updated_at' => now(),
+    ]);
+    $delivery = WebhookDelivery::query()->findOrFail($deliveryId);
+    $delivery->attempts()->make()->forceFill([
+        'attempt' => 1, 'status' => 'failed', 'webhook_timestamp' => now()->timestamp,
+        'signature_schemes' => 'v1', 'attempted_at' => now(),
+    ])->save();
+    $readRows = static fn (string $table): array => DB::table($table)->orderBy('id')->get()
+        ->map(static fn (object $row): array => Arr::except((array) $row, 'organisation_id'))->all();
+    $tableNames = ['webhook_endpoints', 'webhook_endpoint_secrets', 'webhook_subscriptions', 'webhook_deliveries', 'webhook_delivery_attempts'];
+    $betaRows = array_map($readRows, $tableNames);
+
+    // Run the pending migration through Artisan, as an installed beta product would.
+    $migrationName = '2026_12_04_000001_upgrade_beta_webhook_schema';
+    DB::table('migrations')->where('migration', $migrationName)->delete();
+    $check = $this->artisan('outbound:check')->assertFailed();
+
+    if ($driverName !== 'sqlite') {
+        $check->expectsOutputToContain('database: column webhook_deliveries.payload_hash must be VARCHAR(160)');
+    }
+
+    $check->run();
+    $this->artisan('migrate')->assertSuccessful();
+    $this->artisan('outbound:check')->assertSuccessful();
+
+    $migration = require __DIR__.'/../../../../database/migrations/'.$migrationName.'.php';
+    $migration->up();
+
+    expect(array_map($readRows, $tableNames))->toEqual($betaRows)
+        ->and($delivery->refresh()->organisation_id)->toBeNull()
+        ->and($endpoint->refresh()->organisation_id)->toBeNull()
+        ->and($legacyEndpoint->refresh()->getRawOriginal('legacy_profile'))->toBe('product-legacy');
+
+    expect(coordinator()->work(1))->toBe(1)
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and($delivery->attempts()->count())->toBe(2)
+        ->and((string) $this->transfer->requests[0]->getBody())->toBe($payload)
+        ->and($this->transfer->requests[0]->getHeaderLine('X-Upgrade-Fixture'))->toBe('beta');
+
+    $organisationId = (string) Str::uuid();
+    $endpoint->forceFill(['organisation_id' => $organisationId])->save();
+    $newDelivery = coordinator()->dispatch(invoicePaidMessage('msg_after_upgrade'), organisationId: $organisationId)->sole();
+    $migration->up();
+
+    expect($newDelivery->refresh()->organisation_id)->toBe($organisationId)
+        ->and($endpoint->refresh()->organisation_id)->toBe($organisationId)
+        ->and($delivery->refresh()->organisation_id)->toBeNull()
+        ->and($newDelivery->payload_hash)->toStartWith('sha256:')->toHaveLength(71);
 });
 
 it('fans out only to the given scope when the product names a scope column', function (): void {
