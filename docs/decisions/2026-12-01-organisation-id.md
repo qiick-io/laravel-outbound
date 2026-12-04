@@ -42,7 +42,9 @@ move that log.
 
 ## Consequences
 
-The column lands in the `create_` migrations before 1.0, so beta databases
-are recreated. A product that already scoped by organisation through
-`scope_column` moves that value to `organisation_id` and keeps `scope_column`
-only for a finer scope.
+Fresh installs get the columns in the `create_` migrations. The upgrade from
+`0.2.0-beta.5` adds the columns with null values and preserves any existing
+values. A product that already scoped by organisation through `scope_column`
+backfills endpoint organisation from its own mapping and keeps `scope_column`
+for a finer scope. It backfills old delivery snapshots only where it knows the
+organisation at dispatch time. See [UPGRADING.md](../../UPGRADING.md).

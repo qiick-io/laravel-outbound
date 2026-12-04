@@ -11,10 +11,9 @@ from `develop`.
   A product that also installs OIDC must use an OIDC constraint that allows
   the chosen Outbound tag. OIDC `1.0.0-beta.8` allows Outbound `0.1` or
   `0.2`.
-- Recreate the prerelease webhook schema on a disposable database and verify
-  the five package tables. For `1.0.0-rc.1`, start with `migrate:fresh`: the
-  package edits its `create_` migrations before 1.0 and ships no alter
-  migrations, so a beta database must not be carried forward.
+- For a database already on `0.2.0-beta.5`, follow the in-place migration below.
+  Verify the five package tables on a disposable copy before upgrading the live
+  database. An older beta schema may still need the changes in its upgrade notes.
 - Schedule `outbound:work-deliveries`. Keep the package's daily prune, or
   turn it off with `OUTBOUND_WEBHOOK_SCHEDULE=false` and schedule
   `outbound:prune-deliveries` yourself if the product needs its own timing
@@ -37,6 +36,14 @@ from `develop`.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Upgrade in place from `0.2.0-beta.5`.** Back up the database, run
+  `php artisan migrate`, then run `php artisan outbound:check` before resuming
+  dispatch or delivery work. If the product owns the published migrations,
+  add `2026_12_04_000001_upgrade_beta_webhook_schema.php` to its migrations
+  after the original webhook migrations. Keep the migration names already
+  recorded in the database. The repair preserves rows and leaves the expanded
+  schema in place on rollback, since removing it could discard new data.
+
 - **Removed the legacy webhook bridge.** Remove `outbound.webhooks.allow_raw_legacy_secret`,
   `outbound.webhooks.legacy_profiles`, and `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET`.
   Boot errors name any old setting with a value other than its disabled default.
@@ -51,24 +58,28 @@ from `develop`.
   send time.
 
 - **Standard `organisation_id`.** `webhook_endpoints.organisation_id` and the
-  delivery snapshot `webhook_deliveries.organisation_id` are new columns in the
-  `create_` migrations: recreate the database. Set the endpoint's organisation in
-  product code, and pass `organisationId:` to `dispatch()`. A dispatch without
-  one now reaches only endpoints whose organisation is null, so a product with
-  organisation endpoints must pass it. `OutboundEraser` and `OutboundExporter`
-  now narrow to an organisation instead of throwing
-  `OrganisationScopeUnsupportedException`, which is removed. A product that
-  scoped by organisation through `outbound.webhooks.scope_column` moves that
-  value to `organisation_id`; the scope column stays for a finer product scope.
+  delivery snapshot `webhook_deliveries.organisation_id` are nullable and indexed.
+  The migration preserves any existing organisation values and leaves newly added
+  values null. Null means instance-level. If the product used its own column for
+  organisation scope, backfill the endpoint from that authoritative mapping.
+  Backfill historical deliveries only where the product knows the organisation
+  at dispatch time. Copying an endpoint's current organisation may misattribute
+  an older delivery after a move. Drain pending deliveries or backfill their
+  snapshots before moving an endpoint out of instance scope, since workers
+  require the delivery and endpoint organisations to match. For future dispatch,
+  set the endpoint's organisation in product code and pass `organisationId:`.
+  Keep `outbound.webhooks.scope_column` for a finer product scope.
+  `OutboundEraser` and `OutboundExporter` now narrow to an organisation, and
+  `OrganisationScopeUnsupportedException` is removed.
   Decision: `docs/decisions/2026-12-01-organisation-id.md`.
 
 - **Versioned encryption at rest.** `secret`, `headers` and `payload` are now
   written as `v1:<cipher>:<key id>:<Laravel payload>`, and `payload_hash` as
-  `sha256:<hex>` in a `VARCHAR(160)` column (was `CHAR(64)`). Existing bare
-  Laravel ciphertext and bare hex digests still read. Recreate the database
-  as for every pre-1.0 schema change, or, on a carried-forward beta
-  database, widen `payload_hash` and run `php artisan outbound:reencrypt`
-  (`--dry-run` first). Key and cipher rotation: README, "Encryption at rest
+  `sha256:<hex>`. The migration widens `payload_hash` from `CHAR(64)` to
+  `VARCHAR(160)` on MySQL, MariaDB and PostgreSQL. SQLite already stores it as
+  unbounded `varchar`. Existing bare hex digests and Laravel ciphertext remain
+  readable. Run `php artisan outbound:reencrypt` (`--dry-run` first) to bring
+  existing ciphertext into the new envelope. See README, "Encryption at rest
   and key rotation".
 - **Renamed public classes.** Import the new names; nothing else changed:
   `Qiick\Outbound\Contracts\HostResolver` → `HostResolverContract`,
@@ -92,7 +103,7 @@ from `develop`.
   `receiver_request_id` (`string(128)`). It holds the receiver's `X-Request-Id`,
   sanitised to the token alphabet, then stored whole or null, never silently
   truncated; the old name is gone.
-  Recreate the database.
+  `0.2.0-beta.5` already includes this rename.
 - **No generic `schema_version` column.** `webhook_endpoints.payload_version`,
   `webhook_deliveries.payload_version` and `webhook_endpoint_secrets.scheme`
   are the version fields. No consumer reads a generic row-format column, so
@@ -100,8 +111,8 @@ from `develop`.
 - **Every date column is `dateTime`**, including `created_at`, `updated_at`,
   `deleted_at` and `attempted_at` (milliseconds). PHP writes UTC. `created_at`
   and `updated_at` are explicit non-null columns with no database default;
-  `deleted_at` stays nullable for soft deletes. Recreate the database: pre-1.0
-  migrations are edited in place, and no alter migrations ship.
+  `deleted_at` stays nullable for soft deletes. `0.2.0-beta.5` already includes
+  these date columns.
 - **Versioned dedupe cache prefix.** `outbound:whid:` is now
   `outbound:whid:v1:`. Products that inspect or clear webhook-id claim keys
   directly must use the new prefix; old beta records are outside it.

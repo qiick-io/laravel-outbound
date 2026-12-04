@@ -78,20 +78,21 @@ final class DatabaseDeliveryStore
     public function subscribedEndpoints(string $eventType, ?string $scope, ?string $organisationId = null): Collection
     {
         $endpointsQuery = WebhookEndpoint::query()
-            ->where('is_active', true)
+            ->where('webhook_endpoints.is_active', true)
+            // SQLite treats an unqualified quoted name as a string when the column is missing.
             // Null reaches only instance-level endpoints: an event is never fanned out across organisations.
-            ->where('organisation_id', $organisationId)
+            ->where('webhook_endpoints.organisation_id', $organisationId)
             ->whereHas('subscriptions', function (Builder $subscriptionsQuery) use ($eventType): void {
-                $subscriptionsQuery->whereIn('event_type', [$eventType, WebhookSubscription::ALL_EVENT_TYPES]);
+                $subscriptionsQuery->whereIn('webhook_subscriptions.event_type', [$eventType, WebhookSubscription::ALL_EVENT_TYPES]);
             });
 
         if ($this->scopeColumn !== null) {
-            $endpointsQuery->where($this->scopeColumn, $scope);
+            $endpointsQuery->where($endpointsQuery->qualifyColumn($this->scopeColumn), $scope);
         } elseif ($scope !== null) {
             throw new InvalidArgumentException('A webhook scope needs outbound.webhooks.scope_column.');
         }
 
-        return $endpointsQuery->orderBy('id')->get();
+        return $endpointsQuery->orderBy('webhook_endpoints.id')->get();
     }
 
     /**

@@ -69,21 +69,54 @@ it('fails on a webhook schema from an older beta, naming each column and the fix
     Schema::drop('webhook_deliveries');
     Schema::create('webhook_deliveries', static function (Blueprint $table): void {
         $table->id();
-        $table->string('payload_hash', 64);
+        $table->integer('payload_hash');
+        $table->uuid('organisation_id');
     });
     Schema::create('webhook_delivery_attempts', static function (Blueprint $table): void {
         $table->id();
         $table->text('response_excerpt')->nullable();
     });
 
-    $fix = 'recreate the database (migrate:fresh) or apply the column changes in UPGRADING.md.';
+    $fix = 'run the migrations and see UPGRADING.md if the problem persists.';
 
     $this->artisan('outbound:check')
         ->expectsOutput("database: column webhook_deliveries.subject_public_id is missing; {$fix}")
         ->expectsOutput("database: column webhook_deliveries.claimed_triggered_by is missing; {$fix}")
+        ->expectsOutput("database: column webhook_deliveries.organisation_id must be nullable; {$fix}")
         ->expectsOutput("database: column webhook_deliveries.payload_hash must be nullable; {$fix}")
+        ->expectsOutput("database: column webhook_deliveries.payload_hash must be VARCHAR(160) (unbounded varchar on SQLite); {$fix}")
+        ->expectsOutput("database: index on webhook_deliveries (organisation_id, subject_public_id) is missing; {$fix}")
         ->expectsOutput("database: column webhook_delivery_attempts.trace_id is missing; {$fix}")
         ->expectsOutput("database: column webhook_delivery_attempts.response_excerpt was dropped; {$fix}")
+        ->assertFailed();
+});
+
+it('fails on the latest beta organisation schema even though all webhook tables exist', function (): void {
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id']);
+        $table->dropColumn('organisation_id');
+    });
+    Schema::table('webhook_deliveries', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id', 'subject_public_id']);
+        $table->dropColumn('organisation_id');
+    });
+
+    $this->artisan('outbound:check')
+        ->expectsOutputToContain('database: column webhook_endpoints.organisation_id is missing')
+        ->expectsOutputToContain('database: column webhook_deliveries.organisation_id is missing')
+        ->expectsOutputToContain('database: index on webhook_endpoints (organisation_id) is missing')
+        ->expectsOutputToContain('database: index on webhook_deliveries (organisation_id, subject_public_id) is missing')
+        ->assertFailed();
+});
+
+it('requires the delivery organisation index to lead with the organisation', function (): void {
+    Schema::table('webhook_deliveries', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id', 'subject_public_id']);
+        $table->index(['subject_public_id', 'organisation_id']);
+    });
+
+    $this->artisan('outbound:check')
+        ->expectsOutputToContain('database: index on webhook_deliveries (organisation_id, subject_public_id) is missing')
         ->assertFailed();
 });
 
@@ -110,13 +143,13 @@ it('inspects every package model table on its connection', function (string $tab
         DB::setDefaultConnection('outbound_probe');
 
         $check = $this->artisan('outbound:check')
-            ->expectsOutput("database: table {$table} is missing (run the migrations).")
-            // A missing table does not stop the column checks of the tables after it,
-            // and a payload_hash absent from a stub table is not reported as non-null.
-            ->doesntExpectOutputToContain('payload_hash');
+            ->expectsOutput("database: table {$table} is missing (run the migrations).");
 
         if ($table !== 'webhook_deliveries') {
-            $check->expectsOutputToContain('database: column webhook_deliveries.subject_public_id is missing');
+            // A missing table does not stop the column checks of the tables after it.
+            $check->expectsOutputToContain('database: column webhook_deliveries.subject_public_id is missing')
+                ->expectsOutputToContain('database: column webhook_deliveries.payload_hash is missing')
+                ->doesntExpectOutputToContain('payload_hash must be');
         }
 
         $check->assertFailed()->run();

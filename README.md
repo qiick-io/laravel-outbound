@@ -812,10 +812,10 @@ claim under both namespaces for one signature tolerance window, or wait that
 long after draining receivers, so a webhook id claimed under the old key can
 never be claimed again under the new one.
 
-Before `1.0.0` a schema change edits the package's `create_` migrations
-instead of adding new ones, and no alter migrations ship: recreate the database
-(`migrate:fresh`) after an upgrade. From `1.0.0` the migrations are frozen and
-change only additively.
+The in-place upgrade from `0.2.0-beta.5` also runs through `php artisan migrate`.
+See [UPGRADING.md](UPGRADING.md) for organisation attribution on existing rows
+and the steps for products that publish migrations. From `1.0.0` the migrations
+are frozen and change only additively.
 
 ## Configuration
 
