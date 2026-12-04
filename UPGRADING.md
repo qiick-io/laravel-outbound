@@ -5,6 +5,21 @@ public surface as unstable: read the release's section of `CHANGELOG.md` and
 the approved design before upgrading, and prefer a tagged release to a commit
 from `develop`.
 
+## Upgrading from a beta
+
+Published betas used disposable databases. Laravel records migration file
+names, so `php artisan migrate` will not replay a create migration that ran
+on a beta.
+
+1. Select the disposable beta database in the application's configuration.
+   `php artisan migrate:fresh --seed` drops **every** table on that connection.
+2. Run `php artisan migrate:fresh --seed` with the new package installed.
+3. Run `php artisan outbound:check` before serving traffic. It compares the
+   live package schema against the current migrations and names each mismatch.
+
+If the product owns populated tables, keep the data and bring the schema up
+to date with product migrations.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.
