@@ -12,17 +12,13 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Status:** `0.2.0-beta.4`. Pre-1.0: minor versions may break. Prefer a tagged release
-> over `dev-develop`. See [CHANGELOG](./CHANGELOG.md) Upgrade notes.
-
 SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.
 
 ## Status
 
-Released as **`0.2.0-beta.4`** against the approved design
-(`projects/qiick/packages/laravel-outbound-design.md` in the qiick knowledge
-base). Public APIs, evaluation order and security properties follow SemVer;
-before `1.0.0`, a minor may break.
+The latest tagged release is **`0.2.0-beta.5`**. Pre-1.0 minor releases may
+break public APIs. Prefer a tagged release and check the
+[upgrade notes](./CHANGELOG.md) before updating.
 
 ## Purpose
 
@@ -67,14 +63,14 @@ timeout, `Retry-After`, 410 and auto-disable after repeated failures.
 
 ## Requirements
 
-- PHP ^8.3 with `ext-curl`, `ext-intl`, and `ext-mbstring`
+- PHP `^8.4` with `ext-curl`, `ext-intl`, and `ext-mbstring`
 - illuminate/contracts, illuminate/http, illuminate/support ^12 or ^13
 - guzzlehttp/guzzle ^7.15.2 or ^8.0.1
 
 ## Install
 
 ```bash
-composer require qiick/laravel-outbound:^0.1
+composer require 'qiick/laravel-outbound:^0.2.0-beta.5@beta'
 php artisan vendor:publish --tag=outbound-config
 ```
 
@@ -853,6 +849,13 @@ are frozen and change only additively.
 | `outbound.webhooks.auto_disable.endpoint_url` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL` | `null` |
 | `outbound.webhooks.scope_column` | `OUTBOUND_WEBHOOK_SCOPE_COLUMN` | `null` |
 | `outbound.webhooks.users_table` | `OUTBOUND_WEBHOOK_USERS_TABLE` | `users` |
+
+## Documentation
+
+- [Public API](./docs/public-api.md)
+- [Security checklist](./docs/security-checklist.md)
+- [Dependency register](./docs/dependencies.md)
+- [Upgrade guide](./UPGRADING.md)
 
 ## Development
 
