@@ -24,8 +24,8 @@ to date with product migrations.
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.
   A product that also installs OIDC must use an OIDC constraint that allows
-  the chosen Outbound tag. OIDC `1.0.0-beta.8` allows Outbound `0.1` or
-  `0.2`.
+  the chosen Outbound tag. OIDC on `develop` accepts `^0.2.0-beta.5 || ^1.0`.
+  The OIDC release candidate requires stable Outbound `^1.0`.
 - For a database already on `0.2.0-beta.5`, follow the in-place migration below.
   Verify the five package tables on a disposable copy before upgrading the live
   database. An older beta schema may still need the changes in its upgrade notes.
