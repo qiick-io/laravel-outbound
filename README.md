@@ -568,7 +568,7 @@ $report = app(OutboundEraser::class)->erase(
 ```
 
 `OutboundEraser` is the package's step of the qiick fleet erasure standard
-(`.qiick/standards/erasure.md`); a product calls it only through its erasure
+([erasure standard](docs/agents/erasure.md)); a product calls it only through its erasure
 orchestrator, after collecting the Art. 19 recipients (the endpoints of the
 person's delivered deliveries). Endpoints and the delivery log are the
 organisation's, so nothing is deleted. In one transaction it:
