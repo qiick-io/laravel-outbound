@@ -50,7 +50,7 @@ return new class extends Migration
 
             $table->string('status', 16);
             $table->unsignedBigInteger('webhook_timestamp');
-            $table->string('signature_schemes', 32);
+            $table->text('signature_schemes');
             $table->json('secret_public_ids')->nullable();
             $table->string('pinned_address', 45)->nullable();
             $table->unsignedSmallInteger('http_status')->nullable();

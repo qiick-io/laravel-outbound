@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Testing\FakeSeenWebhookIdStore;
 use Qiick\Outbound\Tests\Fixtures\StandardWebhooks\OfficialVectors;
 use Qiick\Outbound\Webhooks\DuplicateWebhookIdException;
 use Qiick\Outbound\Webhooks\InvalidWebhookSignatureException;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookException;
@@ -585,7 +585,7 @@ it('refuses webhook ids with control characters', function (): void {
     $now = new DateTimeImmutable('@1');
 
     expect(fn () => swVerifier()->verify('{}', "msg\nid", '1', 'v1,'.base64_encode('x'), [$secret], $now, 'test-scope'))
-        ->toThrow(WebhookException::class, 'Webhook id must not contain control characters.');
+        ->toThrow(WebhookException::class, 'Webhook id must contain only visible ASCII characters without spaces.');
 });
 
 /*

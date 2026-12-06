@@ -149,7 +149,7 @@ final readonly class OutboundEraser
             ->lockForUpdate()->pluck('id')->all();
 
         if (! $isDryRun && $endpointIds !== []) {
-            $connection->table('webhook_endpoints')->whereIn('id', $endpointIds)->update(['created_by' => null, 'updated_at' => CarbonImmutable::now()]);
+            $connection->table('webhook_endpoints')->whereIn('id', $endpointIds)->update(['created_by' => null, 'updated_at' => CarbonImmutable::now('UTC')]);
         }
 
         return count($endpointIds);
@@ -173,7 +173,7 @@ final readonly class OutboundEraser
             return $changedCount;
         }
 
-        $now = CarbonImmutable::now();
+        $now = CarbonImmutable::now('UTC');
 
         if ($deliveryIdsAboutThePerson !== []) {
             $connection->table('webhook_deliveries')->whereIn('id', $deliveryIdsAboutThePerson)->where('status', WebhookDeliveryStatusEnum::Pending->value)->update([
@@ -189,7 +189,7 @@ final readonly class OutboundEraser
                 ->update(['next_attempt_triggered_by' => null, 'updated_at' => $now]);
             // An attempt on the wire for them records no asker.
             $connection->table('webhook_deliveries')->whereIn('id', $askedForIds)->where('claimed_triggered_by', $userKey)
-                ->update(['claimed_triggered_by' => null]);
+                ->update(['claimed_triggered_by' => null, 'updated_at' => $now]);
         }
 
         return $changedCount;

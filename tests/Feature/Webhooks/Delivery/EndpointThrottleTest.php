@@ -105,6 +105,7 @@ it('halves the concurrency of an endpoint that answered a 429 or an overloaded 5
     'four, throttled' => [4, '2026-11-23 09:00:00', 2],
     'five, throttled' => [5, '2026-11-23 09:00:00', 2],
     'one, throttled' => [1, '2026-11-23 09:00:00', 1],
+    'paused, throttled' => [0, '2026-11-23 09:00:00', 0],
     'the default of two, throttled' => [null, '2026-11-23 09:00:00', 1],
 ]);
 
@@ -114,6 +115,29 @@ it('gives an endpoint that is not throttled its whole concurrency', function ():
     dispatchInvoices(5);
 
     expect(leasesGranted(WebhookEndpoint::query()->sole()))->toBe(4);
+});
+
+it('caps an endpoint override during candidate selection and at claim time', function (): void {
+    config()->set('outbound.webhooks.max_concurrency', 3);
+    $this->app->forgetInstance(DatabaseDeliveryStore::class);
+    $endpoint = throttledEndpoint(['max_concurrency' => 100]);
+    dispatchInvoices(5);
+
+    expect(app(DatabaseDeliveryStore::class)->dueCandidates(50, 2))->toHaveCount(3)
+        ->and(leasesGranted($endpoint))->toBe(3);
+});
+
+it('keeps the oldest due candidates across endpoints within the worker limit', function (): void {
+    $firstEndpoint = throttledEndpoint(['max_concurrency' => 2]);
+    $secondEndpoint = throttledEndpoint(['max_concurrency' => 2]);
+    dispatchInvoices(2);
+
+    $laterDue = $firstEndpoint->deliveries()->orderBy('id')->firstOrFail();
+    $earlierDue = $secondEndpoint->deliveries()->orderByDesc('id')->firstOrFail();
+    $laterDue->forceFill(['next_attempt_at' => '2026-11-23 09:30:00'])->save();
+    $earlierDue->forceFill(['next_attempt_at' => '2026-11-23 09:00:00'])->save();
+
+    expect(app(DatabaseDeliveryStore::class)->dueCandidates(2, 2))->toBe([$earlierDue->id, $laterDue->id]);
 });
 
 it('throttles an endpoint on 429, 502, 503 and 504, never on another failure, and lifts it on a success', function (int $status, bool $isThrottled): void {

@@ -77,7 +77,7 @@ it('refuses message ids with CR, LF, or other control characters', function (str
     $secret = WebhookSecret::generate(24);
 
     expect(fn () => (new StandardWebhookSigner)->sign($msgId, 1, '{}', [$secret]))
-        ->toThrow(WebhookException::class, 'Webhook id must not contain control characters.');
+        ->toThrow(WebhookException::class, 'Webhook id must contain only visible ASCII characters without spaces.');
 })->with([
     "msg\n1",
     "msg\r1",

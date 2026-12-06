@@ -57,6 +57,7 @@ final class PinnedHttpClient
         private OutboundHttpLimits $limits = new OutboundHttpLimits,
         private ?EgressProxy $egressProxy = null,
         private ?Dispatcher $events = null,
+        private HttpRequestOptions $defaultOptions = new HttpRequestOptions,
     ) {}
 
     /**
@@ -100,9 +101,10 @@ final class PinnedHttpClient
         string $method,
         string $url,
         callable $configure,
-        HttpRequestOptions $options = new HttpRequestOptions,
+        ?HttpRequestOptions $options = null,
         ?Closure $beforeTransport = null,
     ): Response {
+        $options ??= $this->defaultOptions;
         $this->assertTimeoutBounds($options);
 
         $builder = new OutboundRequest;

@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Tests\Support;
 
-use Qiick\Outbound\Retry\JitterSourceContract;
+use Qiick\Outbound\Contracts\JitterSourceContract;
 
 /**
  * Deterministic {@see JitterSourceContract} that yields a fixed sequence of integers.

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Ssrf\PortPolicyContract;
+use Qiick\Outbound\Contracts\PortPolicyContract;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;

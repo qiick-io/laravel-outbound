@@ -33,6 +33,26 @@ it('passes on a migrated database with a usable dedupe store', function (): void
         ->assertSuccessful();
 });
 
+it('flags former signing column types even after the tables are migrated', function (): void {
+    Schema::table('webhook_endpoint_secrets', function (Blueprint $table): void {
+        $table->string('scheme', 8)->default('v1')->change();
+        $table->string('key_ref', 191)->nullable()->change();
+    });
+    Schema::table('webhook_delivery_attempts', function (Blueprint $table): void {
+        $table->string('signature_schemes', 32)->change();
+    });
+
+    $check = $this->artisan('outbound:check')
+        ->expectsOutputToContain('webhook_endpoint_secrets.key_ref must be TEXT')
+        ->expectsOutputToContain('webhook_delivery_attempts.signature_schemes must be TEXT');
+
+    if (DB::connection()->getDriverName() !== 'sqlite') {
+        $check->expectsOutputToContain('webhook_endpoint_secrets.scheme must be VARCHAR(64)');
+    }
+
+    $check->assertFailed();
+});
+
 it('gives the probe a short TTL and releases the claim on success', function (): void {
     $cache = new class extends ArrayStore
     {
@@ -85,9 +105,13 @@ it('fails on a webhook schema from an older beta, naming each column and the fix
         ->expectsOutput("database: column webhook_deliveries.organisation_id must be nullable; {$fix}")
         ->expectsOutput("database: column webhook_deliveries.payload_hash must be nullable; {$fix}")
         ->expectsOutput("database: column webhook_deliveries.payload_hash must be VARCHAR(160) (unbounded varchar on SQLite); {$fix}")
+        ->expectsOutput("database: index on webhook_deliveries (subject_public_id) is missing; {$fix}")
+        ->expectsOutput("database: index on webhook_deliveries (claimed_triggered_by) is missing; {$fix}")
         ->expectsOutput("database: index on webhook_deliveries (organisation_id, subject_public_id) is missing; {$fix}")
         ->expectsOutput("database: column webhook_delivery_attempts.trace_id is missing; {$fix}")
+        ->expectsOutput("database: column webhook_delivery_attempts.signature_schemes is missing; {$fix}")
         ->expectsOutput("database: column webhook_delivery_attempts.response_excerpt was dropped; {$fix}")
+        ->expectsOutput("database: index on webhook_delivery_attempts (trace_id) is missing; {$fix}")
         ->assertFailed();
 });
 
@@ -150,6 +174,10 @@ it('inspects every package model table on its connection', function (string $tab
             $check->expectsOutputToContain('database: column webhook_deliveries.subject_public_id is missing')
                 ->expectsOutputToContain('database: column webhook_deliveries.payload_hash is missing')
                 ->doesntExpectOutputToContain('payload_hash must be');
+        }
+
+        if ($table !== 'webhook_endpoint_secrets') {
+            $check->expectsOutputToContain('database: column webhook_endpoint_secrets.scheme is missing');
         }
 
         $check->assertFailed()->run();

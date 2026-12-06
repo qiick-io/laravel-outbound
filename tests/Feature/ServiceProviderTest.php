@@ -3,27 +3,35 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Arr;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
+use Qiick\Outbound\Http\HttpRequestOptions;
+use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
+use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Ssrf\DnsHostResolver;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
+use Qiick\Outbound\Testing\FakeHostResolver;
+use Qiick\Outbound\Tests\Support\RecordingTransferHandler;
 use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
 use Qiick\Outbound\Webhooks\DatabaseWebhookSecretResolver;
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\UnsupportedWebhookIdCacheStoreException;
 use Qiick\Outbound\Webhooks\WebhookException;
+use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 it('merges the package defaults into the outbound config', function (): void {
     expect(config('outbound'))->toMatchArray([
@@ -32,7 +40,7 @@ it('merges the package defaults into the outbound config', function (): void {
         ],
         'ssrf' => [
             'allow_private_hosts' => false,
-            'https_only' => false,
+            'https_only' => true,
         ],
         'http' => [
             'timeout_seconds' => 5,
@@ -41,7 +49,6 @@ it('merges the package defaults into the outbound config', function (): void {
             'max_connect_timeout_seconds' => 30,
             'total_deadline_seconds' => 30,
             'max_response_bytes' => 1_048_576,
-            'max_redirects' => 0,
             'egress_proxy' => null,
         ],
         'webhooks' => [
@@ -56,6 +63,8 @@ it('merges the package defaults into the outbound config', function (): void {
             'respect_retry_after' => true,
             'retry_after_cap_seconds' => 86_400,
             'default_max_concurrency' => 2,
+            'max_attempts' => 10,
+            'max_concurrency' => 10,
             'payload_retention_days' => 30,
             'delivery_retention_days' => 90,
             'schedule' => true,
@@ -71,6 +80,46 @@ it('merges the package defaults into the outbound config', function (): void {
         ],
     ]);
 });
+
+it('uses the configured timeouts when the container client sends without explicit request options', function (): void {
+    config()->set('outbound.http.timeout_seconds', 8);
+    config()->set('outbound.http.connect_timeout_seconds', 2);
+    $this->app->instance(HostResolverContract::class, new FakeHostResolver(answers: ['example.com' => ['93.184.216.34']]));
+    $this->app->forgetInstance(RemoteUrlGuard::class);
+    $this->app->forgetInstance(PinnedHttpClient::class);
+    $client = $this->app->make(PinnedHttpClient::class);
+    $transfer = new RecordingTransferHandler;
+    (new ReflectionProperty(PinnedHttpClient::class, 'transferHandler'))->setValue($client, $transfer(...));
+    $configure = static fn (OutboundRequest $request) => $request->accept('application/json');
+
+    $client->send('GET', 'https://example.com', $configure);
+    $client->send('GET', 'https://example.com', $configure, new HttpRequestOptions(timeoutSeconds: 4, connectTimeoutSeconds: 1));
+
+    expect($transfer->transportOptions[0])->toMatchArray(['timeout' => 8, 'connect_timeout' => 2])
+        ->and($transfer->transportOptions[1])->toMatchArray(['timeout' => 4, 'connect_timeout' => 1])
+        ->and(config()->has('outbound.http.max_redirects'))->toBeFalse();
+});
+
+it('requires HTTPS for webhook deliveries using the container defaults', function (?bool $httpsOnly): void {
+    $endpoint = WebhookEndpoint::query()->create(['url' => 'http://example.com/receive', 'https_only' => $httpsOnly]);
+    $endpoint->subscriptions()->create(['event_type' => 'invoice.paid']);
+    $this->app->make(SecretRotator::class)->issue($endpoint);
+
+    $this->app->instance(HostResolverContract::class, new FakeHostResolver(answers: ['example.com' => ['93.184.216.34']]));
+    $this->app->forgetInstance(RemoteUrlGuard::class);
+    $this->app->forgetInstance(PinnedHttpClient::class);
+    $client = $this->app->make(PinnedHttpClient::class);
+    $http = (new ReflectionProperty(PinnedHttpClient::class, 'http'))->getValue($client);
+    expect($http)->toBeInstanceOf(HttpFactory::class);
+    $http->fake();
+
+    $coordinator = $this->app->make(WebhookDeliveryCoordinator::class);
+    $coordinator->dispatch(new WebhookMessage('msg_https', 'invoice.paid', new DateTimeImmutable, []));
+
+    expect($coordinator->work(1))->toBe(1)
+        ->and(WebhookDeliveryAttempt::query()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused);
+    $http->assertNothingSent();
+})->with(['inherit HTTPS' => [null], 'cannot loosen deployment policy' => [false]]);
 
 it('lets an app publish the config file', function (): void {
     $this->artisan('vendor:publish', ['--tag' => 'outbound-config', '--force' => true])

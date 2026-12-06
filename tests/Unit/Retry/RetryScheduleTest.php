@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Retry\JitterSourceContract;
+use Qiick\Outbound\Contracts\JitterSourceContract;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Retry\SystemRandomizer;
 use Qiick\Outbound\Tests\Support\FixedRandomizer;

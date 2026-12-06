@@ -14,6 +14,7 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Data\DeliveryOutcomeData;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
@@ -41,7 +42,6 @@ use Qiick\Outbound\Webhooks\SignedWebhook;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 use Qiick\Outbound\Webhooks\WebhookSigningSet;
 use Throwable;
 
@@ -142,7 +142,7 @@ final class WebhookDeliveryCoordinator
 
         foreach ($this->store->subscribedEndpoints($message->type, $scope, $organisationId === null ? null : strtolower($organisationId)) as $endpoint) {
             $retryDelays = $this->retryDelaysFor($endpoint);
-            $maxAttempts = $endpoint->max_attempts ?? count($retryDelays) + 1;
+            $maxAttempts = $this->store->boundMaxAttempts($endpoint->max_attempts ?? count($retryDelays) + 1);
             $delivery = $this->store->createDelivery($endpoint, $message, $body, $maxAttempts, $this->retryPolicy->longestPlanSeconds($retryDelays, $maxAttempts), $subjectPublicId === null ? null : strtolower($subjectPublicId));
 
             if ($delivery !== null) {
@@ -192,19 +192,18 @@ final class WebhookDeliveryCoordinator
                 return $attemptCount;
             }
 
-            $delivery = $this->store->claim($deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
-
-            if ($delivery === null) {
-                continue;
-            }
-
-            $attemptCount++;
-
             try {
+                $delivery = $this->store->claim($deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
+
+                if ($delivery === null) {
+                    continue;
+                }
+
+                $attemptCount++;
                 $this->attempt($delivery);
             } catch (Throwable $exception) {
-                // Even the minimal record failed (the database is gone): the
-                // lease expires and the delivery is sent again later.
+                // A failed claim leaves the delivery due. A failed write after
+                // transport leaves it due after the lease expires.
                 $this->exceptionHandler->report($exception);
             }
         }

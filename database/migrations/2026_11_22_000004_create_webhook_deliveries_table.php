@@ -19,9 +19,9 @@ use Illuminate\Support\Facades\Schema;
  *
  * `payload` is the exact raw body under the versioned encrypted envelope
  * (`VersionedEncryptedCast`: format, cipher and key id), kept until
- * `payload_expires_at` (the retention, 30 days at most; for a delivery about
- * a named person, the end of the retry plan if later; required, so the prune
- * can always delete the row) and then pruned to null;
+ * `payload_expires_at` (the retention, extendable to the end of the retry
+ * plan for a named subject, up to 30 days after dispatch). The prune uses
+ * this required timestamp to clear the body;
  * `payload_hash` and `payload_bytes` stay (review R5), except that the
  * eraser clears the hash of a delivery about the person. Retries are
  * driven by `next_attempt_at` through the (`status`, `next_attempt_at`)

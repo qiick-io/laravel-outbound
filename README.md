@@ -38,9 +38,8 @@ One canonical path for:
   `Retry-After`, and per-endpoint concurrency (see
   [Webhook delivery](#webhook-delivery)).
 
-Non-goals for v1: asymmetric Standard Webhooks (`v2a`; its columns are
-reserved), global helpers, a hard dependency on `laravel/framework`. The
-rest of the delivery layer required before 1.0 (the egress proxy) lands in a following pull request.
+The package supports a filtering egress proxy. Asymmetric Standard Webhooks
+(`v2a`) is reserved for a future release.
 
 ## Threat model
 
@@ -61,11 +60,26 @@ user-supplied fetch target) must not reach:
 `WebhookDeliveryCoordinator` enforces per-endpoint concurrency, the webhook
 timeout, `Retry-After`, 410 and auto-disable after repeated failures.
 
+The application owns endpoint authorization. Route binding by `public_id`
+loads a record by identifier. Before redelivery, disabling an endpoint or
+rotating a secret, the product's policy must authorize the action against the
+endpoint's immutable `organisation_id` and any finer product scope.
+
+Encrypted columns protect confidentiality and integrity under the application
+key. The database is trusted to keep each encrypted value associated with its
+row. DNS resolution uses the deployment's resolver, whose latency can exceed the
+configured HTTP deadline. The [cryptography inventory](docs/cryptography.md)
+describes the algorithms and key management in use.
+
 ## Requirements
 
 - PHP `^8.4` with `ext-curl`, `ext-intl`, and `ext-mbstring`
-- illuminate/contracts, illuminate/http, illuminate/support ^12 or ^13
-- guzzlehttp/guzzle ^7.15.2 or ^8.0.1
+- `illuminate/contracts`, `illuminate/database`, `illuminate/http`,
+  `illuminate/notifications` and `illuminate/support` ^12.71 or ^13.40
+- `guzzlehttp/guzzle` ^7.15.2 or ^8.0.1
+- SQLite, MySQL, MariaDB or PostgreSQL. The CI matrix includes MySQL 8.4,
+  MariaDB 11.4 and PostgreSQL 17. MySQL requires `utf8mb4_0900_bin` (8.0.17+)
+  and MariaDB requires `utf8mb4_nopad_bin`.
 
 ## Install
 
@@ -142,7 +156,12 @@ Content-Type). It never sees Laravel's `PendingRequest`, so it cannot change
 the URI, timeouts, proxy, pin, redirects, verify, or stream. Transport settings
 are re-applied by wrapping the curl handler.
 
-Transport never auto-follows; when `followRedirects` is on, each `Location` is
+Omitting request options uses the container's `outbound.http.timeout_seconds`,
+`connect_timeout_seconds` and `max_response_bytes` settings. Pass options to
+choose per-call values within the transport ceilings. Redirects require both
+`followRedirects: true` and an explicit, positive `maxRedirects`.
+
+Transport never auto-follows. When redirect following is on, each `Location` is
 resolved, SSRF-checked, and re-pinned. Cross-origin redirects are off by
 default; when opted in, only 301/302/303 are allowed (body dropped) — cross-origin
 307/308 are always refused, and only Accept / Accept-Language / User-Agent /
@@ -248,10 +267,10 @@ Release compares the owner token and deletes in one storage operation.
 A replacement owner keeps its lock if the previous owner releases after
 expiry. A store failure throws `WebhookIdStoreFailedException`.
 
-The signer and the verifier refuse a `webhook-id` that is empty, holds a `.`
-(it separates the signed fields) or a control character. `WebhookMessage`
-checks the same at construction, plus at most 191 bytes of valid UTF-8 (the
-stored `event_id`), and requires the event type to be at most 191 bytes of
+The signer, verifier and `WebhookMessage` require a non-empty `webhook-id`
+of visible ASCII characters (0x21–0x7E), excluding the `.` field separator.
+`WebhookMessage` limits the stored `event_id` to 191 bytes and requires the
+event type to be at most 191 bytes of
 dot-separated segments of letters, digits and underscores (`invoice.paid`,
 Standard Webhooks "Event types").
 
@@ -288,7 +307,7 @@ primary per endpoint, under a row lock on the endpoint:
 
 ```php
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 
 $rotator = app(SecretRotator::class);
 
@@ -347,8 +366,9 @@ schedule above, and a retry 24 h away survives a queue loss.
   Other outbound calls keep `http.timeout_seconds` (5 s).
 - **Failures:** every non-2xx answer (3xx included: redirects are never
   followed), timeout and connection error is retried on the schedule: the
-  endpoint's `retry_preset` or the configured one, `max_attempts` (10 for
-  `standard`: 75 h 35 min) snapshotted at dispatch. A guard or signer refusal
+  endpoint's `retry_preset` or the configured one, with `max_attempts` (10 for
+  `standard`: 75 h 35 min) bounded by `outbound.webhooks.max_attempts` and
+  snapshotted at dispatch. A guard or signer refusal
   is recorded as `refused` and retried the same way, and so is an endpoint row
   the request cannot be built from (`internal_error`). 410 Gone stops the
   delivery at once (`exhausted`, `gone`) and disables the endpoint (see
@@ -362,7 +382,7 @@ schedule above, and a retry 24 h away survives a queue loss.
   formats are read (`RetryAfter::parse()`).
 - **Concurrency and fairness:** at most the endpoint's `max_concurrency`
   (`default_max_concurrency`, 2) attempts in flight per endpoint, across
-  workers. Each delivery is leased atomically just before its send, for the
+  workers and within `outbound.webhooks.max_concurrency`. Each delivery is leased atomically just before its send, for the
   chain deadline plus a minute, so overlapping runs never send one twice, and
   a crashed worker's lease simply expires. A run takes at most each
   endpoint's concurrency from its backlog, so one busy endpoint (or tenant)
@@ -374,6 +394,8 @@ schedule above, and a retry 24 h away survives a queue loss.
   or 504 the endpoint's concurrency is halved (at least 1) until its next
   success. Both are decided under the same endpoint row lock as the
   concurrency, so parallel workers agree.
+- **HTTPS:** `outbound.ssrf.https_only` defaults to `true`. An endpoint can
+  require HTTPS even if the deployment allows HTTP.
 - **Private hosts:** `ssrf.allow_private_hosts` is the ceiling, and an
   endpoint reaches private hosts only when its `allow_private_hosts` is
   `true` too. The column is never null and defaults to `false`, so turning
@@ -529,13 +551,10 @@ dispatch by default (`outbound.webhooks.payload_retention_days`, from 1 to
 30, the boot fails outside; the maintainer's decision of 2026-11-22 and the
 fleet erasure decision). A delivery about a person named at dispatch
 (`subjectPublicId`) keeps it until its longest possible retry plan ends, plus
-an hour, if that is later; one about nobody named never longer than the
-retention, because the eraser cannot find it: prune exhausts it
-(`payload_expired`) even mid-schedule. The plan counts
-every retry at its delay plus the most jitter, or at the `Retry-After` cap
-when Retry-After is honoured, so a receiver that keeps answering `503` with
-a long `Retry-After`, or an endpoint with a higher `max_attempts`, never loses
-its body mid-schedule.
+an hour, if that is later, capped at 30 days after dispatch. A delivery
+without a named subject uses the configured retention. The plan counts each
+retry at its delay plus the most jitter, or at the `Retry-After` cap when
+honoured. Prune exhausts a pending delivery at body expiry (`payload_expired`).
 
 `outbound:prune-deliveries` then clears the body and keeps `payload_hash` and
 `payload_bytes`, so the delivery log still proves what was sent. It also
@@ -632,8 +651,6 @@ its export orchestrator next to the eraser.
 ### Retry schedule and delivery records
 
 ```php
-use Qiick\Outbound\Delivery\DeliveryAttempt;
-use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Retry\SystemRandomizer;
 
@@ -647,26 +664,14 @@ $wait = RetrySchedule::withJitter(
     (int) config('outbound.webhooks.retry_jitter_seconds'),
     new SystemRandomizer,
 );
-
-$attempt = new DeliveryAttempt(
-    eventId: $msgId,
-    eventType: 'order.created',
-    attempt: 1,
-    status: WebhookDeliveryStatusEnum::Failed,
-    httpStatus: 503,
-    errorMessage: 'upstream unavailable',
-    at: new DateTimeImmutable,
-    nextAttemptAt: new DateTimeImmutable('+'.$wait.' seconds'),
-);
 ```
 
 Prefer `standard` delays (5s, 5m, 30m, 2h, 5h, 10h, 14h, 20h, 24h — about
 **75.6 hours** end-to-end); each entry is the wait **from the previous attempt**.
 Bound `short` (`[10, 30, 60]`) to a migration window. Jitter is capped
 (configured and ±floor(delay/2)) so a positive delay is never immediate.
-`DeliveryAttempt` strips control characters and caps `errorMessage` length.
-These pieces are what `WebhookDeliveryCoordinator` uses; call them directly
-only for a delivery loop of your own.
+For package-owned delivery records, query the delivery's `attempts` relation
+to read its `WebhookDeliveryAttempt` rows.
 
 ## Webhook tables
 
@@ -808,25 +813,25 @@ claim under both namespaces for one signature tolerance window, or wait that
 long after draining receivers, so a webhook id claimed under the old key can
 never be claimed again under the new one.
 
-The in-place upgrade from `0.2.0-beta.5` also runs through `php artisan migrate`.
-See [UPGRADING.md](UPGRADING.md) for organisation attribution on existing rows
-and the steps for products that publish migrations. From `1.0.0` the migrations
-are frozen and change only additively.
+Reset the webhook tables when moving a disposable beta database to the RC
+schema. See [UPGRADING.md](UPGRADING.md) for the reset, organisation attribution
+and the steps for products that publish migrations. The migrations freeze at the
+first release candidate.
 
 ## Configuration
 
 | Config key | Env | Default |
 | --- | --- | --- |
 | `outbound.migrations.load` | `OUTBOUND_MIGRATIONS_LOAD` | `true` |
+| `outbound.encryption.previous_keys` | `OUTBOUND_PREVIOUS_KEYS` | `null` |
 | `outbound.ssrf.allow_private_hosts` | `OUTBOUND_ALLOW_PRIVATE_HOSTS` | `false` |
-| `outbound.ssrf.https_only` | `OUTBOUND_HTTPS_ONLY` | `false` |
+| `outbound.ssrf.https_only` | `OUTBOUND_HTTPS_ONLY` | `true` |
 | `outbound.http.timeout_seconds` | `OUTBOUND_TIMEOUT_SECONDS` | `5` |
 | `outbound.http.connect_timeout_seconds` | `OUTBOUND_CONNECT_TIMEOUT_SECONDS` | `3` |
 | `outbound.http.max_timeout_seconds` | `OUTBOUND_MAX_TIMEOUT_SECONDS` | `60` |
 | `outbound.http.max_connect_timeout_seconds` | `OUTBOUND_MAX_CONNECT_TIMEOUT_SECONDS` | `30` |
 | `outbound.http.total_deadline_seconds` | `OUTBOUND_TOTAL_DEADLINE_SECONDS` | `30` |
 | `outbound.http.max_response_bytes` | `OUTBOUND_MAX_RESPONSE_BYTES` | `1048576` |
-| `outbound.http.max_redirects` | `OUTBOUND_MAX_REDIRECTS` | `0` |
 | `outbound.http.egress_proxy` | `OUTBOUND_EGRESS_PROXY` | `null` |
 | `outbound.webhooks.replay_tolerance_seconds` | `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` | `300` |
 | `outbound.webhooks.max_payload_bytes` | `OUTBOUND_WEBHOOK_MAX_PAYLOAD_BYTES` | `1048576` |
@@ -839,6 +844,8 @@ are frozen and change only additively.
 | `outbound.webhooks.respect_retry_after` | `OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER` | `true` |
 | `outbound.webhooks.retry_after_cap_seconds` | `OUTBOUND_WEBHOOK_RETRY_AFTER_CAP_SECONDS` | `86400` |
 | `outbound.webhooks.default_max_concurrency` | `OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY` | `2` |
+| `outbound.webhooks.max_attempts` | `OUTBOUND_WEBHOOK_MAX_ATTEMPTS` | `10` (1–255) |
+| `outbound.webhooks.max_concurrency` | `OUTBOUND_WEBHOOK_MAX_CONCURRENCY` | `10` (1–65535) |
 | `outbound.webhooks.payload_retention_days` | `OUTBOUND_WEBHOOK_PAYLOAD_RETENTION_DAYS` | `30` |
 | `outbound.webhooks.delivery_retention_days` | `OUTBOUND_WEBHOOK_DELIVERY_RETENTION_DAYS` | `90` |
 | `outbound.webhooks.schedule` | `OUTBOUND_WEBHOOK_SCHEDULE` | `true` |
@@ -854,6 +861,7 @@ are frozen and change only additively.
 
 - [Public API](./docs/public-api.md)
 - [Security checklist](./docs/security-checklist.md)
+- [Cryptography inventory](./docs/cryptography.md)
 - [Dependency register](./docs/dependencies.md)
 - [Upgrade guide](./UPGRADING.md)
 
