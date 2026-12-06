@@ -105,9 +105,13 @@ it('fails on a webhook schema from an older beta, naming each column and the fix
         ->expectsOutput("database: column webhook_deliveries.organisation_id must be nullable; {$fix}")
         ->expectsOutput("database: column webhook_deliveries.payload_hash must be nullable; {$fix}")
         ->expectsOutput("database: column webhook_deliveries.payload_hash must be VARCHAR(160) (unbounded varchar on SQLite); {$fix}")
+        ->expectsOutput("database: index on webhook_deliveries (subject_public_id) is missing; {$fix}")
+        ->expectsOutput("database: index on webhook_deliveries (claimed_triggered_by) is missing; {$fix}")
         ->expectsOutput("database: index on webhook_deliveries (organisation_id, subject_public_id) is missing; {$fix}")
         ->expectsOutput("database: column webhook_delivery_attempts.trace_id is missing; {$fix}")
+        ->expectsOutput("database: column webhook_delivery_attempts.signature_schemes is missing; {$fix}")
         ->expectsOutput("database: column webhook_delivery_attempts.response_excerpt was dropped; {$fix}")
+        ->expectsOutput("database: index on webhook_delivery_attempts (trace_id) is missing; {$fix}")
         ->assertFailed();
 });
 
@@ -170,6 +174,10 @@ it('inspects every package model table on its connection', function (string $tab
             $check->expectsOutputToContain('database: column webhook_deliveries.subject_public_id is missing')
                 ->expectsOutputToContain('database: column webhook_deliveries.payload_hash is missing')
                 ->doesntExpectOutputToContain('payload_hash must be');
+        }
+
+        if ($table !== 'webhook_endpoint_secrets') {
+            $check->expectsOutputToContain('database: column webhook_endpoint_secrets.scheme is missing');
         }
 
         $check->assertFailed()->run();
