@@ -144,15 +144,23 @@ it('stores named timezones and reads UTC wall time across an app daylight-saving
     date_default_timezone_set('Europe/Rome');
 
     try {
+        $rome = new DateTimeZone('Europe/Rome');
         $endpoint = createEndpointModel([
             'verified_at' => '2026-07-01 12:00:00 Europe/Rome',
             'disabled_at' => '2026-03-29 02:30:00',
+            'failing_since' => (string) (new DateTimeImmutable('2026-07-01T10:00:00Z'))->getTimestamp(),
+            // These instants share a local clock reading when daylight saving ends.
+            'last_success_at' => (new DateTimeImmutable('2026-10-25T00:30:00Z'))->setTimezone($rome),
+            'last_failure_at' => (new DateTimeImmutable('2026-10-25T01:30:00Z'))->setTimezone($rome),
         ])->refresh();
 
         expect($endpoint->getRawOriginal('verified_at'))->toBe('2026-07-01 10:00:00')
             ->and($endpoint->verified_at?->toIso8601String())->toBe('2026-07-01T10:00:00+00:00')
             ->and($endpoint->getRawOriginal('disabled_at'))->toBe('2026-03-29 02:30:00')
-            ->and($endpoint->disabled_at?->toIso8601String())->toBe('2026-03-29T02:30:00+00:00');
+            ->and($endpoint->disabled_at?->toIso8601String())->toBe('2026-03-29T02:30:00+00:00')
+            ->and($endpoint->getRawOriginal('failing_since'))->toBe('2026-07-01 10:00:00')
+            ->and($endpoint->getRawOriginal('last_success_at'))->toBe('2026-10-25 00:30:00')
+            ->and($endpoint->getRawOriginal('last_failure_at'))->toBe('2026-10-25 01:30:00');
     } finally {
         date_default_timezone_set($previousTimezone);
     }
