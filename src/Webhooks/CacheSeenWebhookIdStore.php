@@ -11,6 +11,7 @@ use Illuminate\Cache\RedisStore;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Cache\Store;
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Throwable;
 
 /**

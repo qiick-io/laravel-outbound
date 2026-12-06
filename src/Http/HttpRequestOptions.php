@@ -7,7 +7,8 @@ namespace Qiick\Outbound\Http;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 
 /**
- * Per-call options for {@see PinnedHttpClient}. Defaults match `outbound.http`.
+ * Per-call options for {@see PinnedHttpClient}. Omit the options to use the
+ * client's defaults, which come from `outbound.http` for the Laravel binding.
  *
  * Timeouts must be ≥ 1 second and ≤ the config-owned
  * {@see OutboundHttpLimits} ceilings. The total redirect-chain deadline is

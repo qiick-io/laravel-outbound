@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Reset the five webhook tables on disposable beta databases to pick up the RC
+  create migrations. Run `outbound:check` after the reset. See
+  [Upgrading from a beta](UPGRADING.md#upgrading-from-a-beta) for the reset and
+  options for product-managed databases.
+
+### Changed
+
+- Require HTTPS by default and use the configured HTTP timeouts when the
+  container client sends without explicit request options.
+- Bound endpoint attempts and concurrency by deployment settings. Set payload
+  expiry no later than 30 days after dispatch.
+- Widen signing scheme names, recorded scheme lists and KMS references in the
+  create migrations. Check the new column types in `outbound:check`.
+- Move all interfaces into `Qiick\Outbound\Contracts` and mark the former
+  `DeliveryAttempt` value object internal.
+
+### Fixed
+
+- Require portable visible ASCII webhook ids. Write erasure timestamps in UTC
+  and honour explicitly named timezones when parsing a model date.
+- Retry transient lease conflicts and continue the worker batch if a claim
+  fails.
+
 ### Added
 
 - `webhook_endpoints.organisation_id` (the fleet's standard tenant column) and
@@ -23,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The unused `outbound.http.max_redirects` key and `OUTBOUND_MAX_REDIRECTS`.
+  Redirect following remains an explicit per-call choice.
 - The legacy webhook bridge, including `LegacyWebhookProfileContract`,
   `WebhookSecret::parseAllowingLegacyRaw()`, and the `allow_raw_legacy_secret`
   and `legacy_profiles` configuration keys. Delivery uses Standard Webhooks and

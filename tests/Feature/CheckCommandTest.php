@@ -33,6 +33,26 @@ it('passes on a migrated database with a usable dedupe store', function (): void
         ->assertSuccessful();
 });
 
+it('flags former signing column types even after the tables are migrated', function (): void {
+    Schema::table('webhook_endpoint_secrets', function (Blueprint $table): void {
+        $table->string('scheme', 8)->default('v1')->change();
+        $table->string('key_ref', 191)->nullable()->change();
+    });
+    Schema::table('webhook_delivery_attempts', function (Blueprint $table): void {
+        $table->string('signature_schemes', 32)->change();
+    });
+
+    $check = $this->artisan('outbound:check')
+        ->expectsOutputToContain('webhook_endpoint_secrets.key_ref must be TEXT')
+        ->expectsOutputToContain('webhook_delivery_attempts.signature_schemes must be TEXT');
+
+    if (DB::connection()->getDriverName() !== 'sqlite') {
+        $check->expectsOutputToContain('webhook_endpoint_secrets.scheme must be VARCHAR(64)');
+    }
+
+    $check->assertFailed();
+});
+
 it('gives the probe a short TTL and releases the claim on success', function (): void {
     $cache = new class extends ArrayStore
     {

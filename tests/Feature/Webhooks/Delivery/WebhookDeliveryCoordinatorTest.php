@@ -18,6 +18,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
@@ -44,7 +45,6 @@ use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 /*
  * Standards review M9 (the coordinator over the package tables), R4/R9 (retry
@@ -1276,6 +1276,27 @@ it('reports a delivery whose attempt cannot be stored at all, and carries on wit
         ->and($spy->reported)->toHaveCount(1)
         ->and($spy->reported[0]->getMessage())->toBe('The database is gone.')
         ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
+it('reports a failed lease and continues with the next delivery in the batch', function (): void {
+    $spy = reportingSpy();
+    $this->app->instance(ExceptionHandler::class, $spy);
+    deliveryEndpoint();
+    deliveryEndpoint(['url' => 'https://other.example.com/receive']);
+    $first = coordinator()->dispatch(invoicePaidMessage())->firstOrFail();
+    DB::connection()->beforeExecuting(static function (string $query, array $bindings) use ($first): void {
+        if (str_starts_with($query, 'update ') && str_contains($query, 'claimed_until') && ($bindings[0] ?? null) instanceof DateTimeInterface && in_array($first->id, $bindings, true)) {
+            throw new RuntimeException('Lease write failed.');
+        }
+    });
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($spy->reported)->toHaveCount(1)
+        ->and($spy->reported[0]->getMessage())->toBe('Lease write failed.')
+        ->and($first->refresh()->claimed_until)->toBeNull()
+        ->and($first->status)->toBe(WebhookDeliveryStatusEnum::Pending)
+        ->and($this->transfer->requests)->toHaveCount(1)
+        ->and($this->transfer->requests[0]->getUri()->getHost())->toBe('other.example.com');
 });
 
 it('reports nothing for a delivery deleted while it was being sent', function (): void {

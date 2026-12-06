@@ -71,6 +71,19 @@ it('keeps a dispatched body about a person until 30 days after dispatch, or the 
     'configured, longer than the retry plan' => [12, '2026-12-05 10:00:00'],
 ]);
 
+it('bounds the snapshotted attempt budget and caps subject payload retention at 30 days', function (): void {
+    config()->set('outbound.webhooks.max_attempts', 8);
+    config()->set('outbound.webhooks.retry_after_cap_seconds', 7 * 86_400);
+    $this->app->forgetInstance(DatabaseDeliveryStore::class);
+    $endpoint = retentionEndpoint();
+    $endpoint->update(['max_attempts' => 100]);
+
+    $delivery = retainedDelivery('msg_bounded', subjectPublicId: (string) Str::uuid());
+
+    expect($delivery->max_attempts)->toBe(8)
+        ->and($delivery->payload_expires_at?->toDateTimeString())->toBe('2026-12-23 10:00:00');
+});
+
 it('keeps a body about nobody the product named for the retention only, even when the retry plan is longer', function (): void {
     config()->set('outbound.webhooks.payload_retention_days', 7);
     $this->app->forgetInstance(DatabaseDeliveryStore::class);

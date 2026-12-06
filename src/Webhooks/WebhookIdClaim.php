@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Webhooks;
 
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
+
 /**
  * Proof that one request won the claim on a `(scope, webhook-id)`.
  *

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Retry;
 
+use Qiick\Outbound\Contracts\JitterSourceContract;
+
 /**
  * Cryptographically secure {@see JitterSourceContract} backed by {@see random_int()}.
  *

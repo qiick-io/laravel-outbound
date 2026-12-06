@@ -67,6 +67,32 @@ function eraseSubject(string $userId, string $userPublicId, array $publicIds = [
     return app(OutboundEraser::class)->erase($userId, $userPublicId, $mode, $publicIds, ['person@example.com'], dryRun: $isDryRun);
 }
 
+it('stamps erasure writes in UTC when the app timezone is Asia/Tokyo', function (): void {
+    $previousTimezone = date_default_timezone_get();
+    config()->set('app.timezone', 'Asia/Tokyo');
+    date_default_timezone_set('Asia/Tokyo');
+
+    try {
+        CarbonImmutable::setTestNow('2026-11-26T09:00:00+09:00');
+        $userId = erasureUserId();
+        $userPublicId = (string) Str::uuid();
+        $endpoint = erasureEndpoint($userId);
+        $subject = erasureDelivery('msg_subject_utc', $userPublicId);
+        $requested = erasureDelivery('msg_requested_utc', null, ['next_attempt_triggered_by' => $userId]);
+        $claimed = erasureDelivery('msg_claimed_utc', null, ['claimed_triggered_by' => $userId]);
+        CarbonImmutable::setTestNow('2026-11-26T10:00:00+09:00');
+
+        eraseSubject((string) $userId, $userPublicId);
+
+        expect($endpoint->refresh()->getRawOriginal('updated_at'))->toBe('2026-11-26 01:00:00')
+            ->and($subject->refresh()->getRawOriginal('updated_at'))->toBe('2026-11-26 01:00:00')
+            ->and($requested->refresh()->getRawOriginal('updated_at'))->toBe('2026-11-26 01:00:00')
+            ->and($claimed->refresh()->getRawOriginal('updated_at'))->toBe('2026-11-26 01:00:00');
+    } finally {
+        date_default_timezone_set($previousTimezone);
+    }
+});
+
 it('cancels the pending deliveries about the person and drops the payload of every delivery about them', function (): void {
     $userPublicId = (string) Str::uuid();
     $apiKeyPublicId = (string) Str::uuid();

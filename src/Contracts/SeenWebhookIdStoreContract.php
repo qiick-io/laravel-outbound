@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Outbound\Webhooks;
+namespace Qiick\Outbound\Contracts;
+
+use Qiick\Outbound\Webhooks\WebhookException;
+use Qiick\Outbound\Webhooks\WebhookIdClaim;
 
 /**
  * Optional webhook-id dedupe for the replay tolerance window.

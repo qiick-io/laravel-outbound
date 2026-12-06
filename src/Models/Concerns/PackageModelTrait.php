@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Models\Concerns;
 
 use Carbon\CarbonInterface;
+use DateTimeInterface;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
+use Illuminate\Support\Facades\Date;
 
 /**
  * Shared rules of the package's webhook models.
@@ -88,12 +90,14 @@ trait PackageModelTrait
      */
     protected function asDateTime($value): CarbonInterface
     {
-        $dateTime = parent::asDateTime($value);
-
-        if (is_string($value) && ! is_numeric($value) && $dateTime->getTimezone()->getName() === date_default_timezone_get()) {
-            return $dateTime->shiftTimezone('UTC');
+        if ($value instanceof DateTimeInterface) {
+            return Date::instance($value)->utc();
         }
 
-        return $dateTime->utc();
+        if (is_string($value) && ! is_numeric($value)) {
+            return Date::parse($value, 'UTC')->utc();
+        }
+
+        return parent::asDateTime($value)->utc();
     }
 }

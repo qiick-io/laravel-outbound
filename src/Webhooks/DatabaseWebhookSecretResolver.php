@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Webhooks;
 
 use Carbon\CarbonImmutable;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Models\WebhookEndpointSecret;
 

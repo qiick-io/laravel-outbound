@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Testing;
 
-use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\WebhookIdClaim;
 use Qiick\Outbound\Webhooks\WebhookIdStoreFailedException;
 use RuntimeException;

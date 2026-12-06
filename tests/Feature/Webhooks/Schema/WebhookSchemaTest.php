@@ -93,6 +93,33 @@ it('indexes the attempt trace id, so a trace finds its attempts', function (): v
     expect(Schema::hasIndex('webhook_delivery_attempts', ['trace_id']))->toBeTrue();
 });
 
+it('round trips future-sized signing metadata and algorithm-tagged digests', function (): void {
+    $endpointId = insertEndpointRow();
+    $deliveryId = insertDeliveryRow($endpointId);
+    $attemptId = insertAttemptRow($deliveryId);
+    $scheme = 'v3-mldsa65';
+    $keyReference = 'kms://'.str_repeat('key-version/', 50);
+    $signingSchemes = implode(',', array_fill(0, 8, $scheme));
+    $taggedDigest = 'sha3-512:'.str_repeat('a', 128);
+
+    $secretId = DB::table('webhook_endpoint_secrets')->insertGetId([
+        'public_id' => (string) Str::uuid7(),
+        'endpoint_id' => $endpointId,
+        'scheme' => $scheme,
+        'key_ref' => $keyReference,
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
+    ]);
+    DB::table('webhook_delivery_attempts')->where('id', $attemptId)->update(['signature_schemes' => $signingSchemes]);
+    DB::table('webhook_deliveries')->where('id', $deliveryId)->update(['payload_hash' => $taggedDigest]);
+
+    expect(DB::table('webhook_endpoint_secrets')->where('id', $secretId)->first())->toMatchObject([
+        'scheme' => $scheme,
+        'key_ref' => $keyReference,
+    ])->and(DB::table('webhook_delivery_attempts')->where('id', $attemptId)->value('signature_schemes'))->toBe($signingSchemes)
+        ->and(DB::table('webhook_deliveries')->where('id', $deliveryId)->value('payload_hash'))->toBe($taggedDigest);
+});
+
 it('omits response bodies and excerpts from the attempt schema', function (): void {
     expect(Schema::hasColumn('webhook_delivery_attempts', 'response_excerpt'))->toBeFalse();
 });

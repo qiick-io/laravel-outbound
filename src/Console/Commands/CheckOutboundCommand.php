@@ -167,8 +167,8 @@ final class CheckOutboundCommand extends Command
     }
 
     /**
-     * Tables may be present even when an existing beta database has not run
-     * the schema repair. Report the shape that the running code depends on.
+     * Recorded beta migrations may predate the final create migrations.
+     * Report the affected fields even when all five tables exist.
      *
      * @return list<string>
      */
@@ -181,6 +181,7 @@ final class CheckOutboundCommand extends Command
         // The columns added or changed since beta.4 can all be null.
         $nullableColumns = match ($table) {
             'webhook_endpoints' => ['organisation_id'],
+            'webhook_endpoint_secrets' => ['key_ref'],
             'webhook_deliveries' => ['subject_public_id', 'claimed_triggered_by', 'organisation_id', 'payload_hash'],
             'webhook_delivery_attempts' => ['trace_id'],
             default => [],
@@ -197,6 +198,27 @@ final class CheckOutboundCommand extends Command
         if ($table === 'webhook_deliveries' && isset($columnsByName['payload_hash'])
             && ! in_array($columnsByName['payload_hash']['type'], ['varchar', 'varchar(160)', 'character varying(160)'], true)) {
             $problems[] = "database: column webhook_deliveries.payload_hash must be VARCHAR(160) (unbounded varchar on SQLite); {$fix}";
+        }
+
+        $signingColumns = match ($table) {
+            'webhook_endpoint_secrets' => [
+                'scheme' => ['VARCHAR(64) (unbounded varchar on SQLite)', ['varchar', 'varchar(64)', 'character varying(64)']],
+                'key_ref' => ['TEXT', ['text']],
+            ],
+            'webhook_delivery_attempts' => ['signature_schemes' => ['TEXT', ['text']]],
+            default => [],
+        };
+
+        foreach ($signingColumns as $column => [$expectedType, $types]) {
+            if (! isset($columnsByName[$column])) {
+                if (! in_array($column, $nullableColumns, true)) {
+                    $problems[] = "database: column {$table}.{$column} is missing; {$fix}";
+                }
+            } elseif (! in_array($columnsByName[$column]['type'], $types, true)) {
+                $problems[] = "database: column {$table}.{$column} must be {$expectedType}; {$fix}";
+            } elseif (! in_array($column, $nullableColumns, true) && $columnsByName[$column]['nullable']) {
+                $problems[] = "database: column {$table}.{$column} must be required; {$fix}";
+            }
         }
 
         if ($table === 'webhook_delivery_attempts' && isset($columnsByName['response_excerpt'])) {

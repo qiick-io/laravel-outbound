@@ -26,9 +26,9 @@ to date with product migrations.
   A product that also installs OIDC must use an OIDC constraint that allows
   the chosen Outbound tag. OIDC on `develop` accepts `^0.2.0-beta.5 || ^1.0`.
   The OIDC release candidate requires stable Outbound `^1.0`.
-- For a database already on `0.2.0-beta.5`, follow the in-place migration below.
-  Verify the five package tables on a disposable copy before upgrading the live
-  database. An older beta schema may still need the changes in its upgrade notes.
+- For a database already on `0.2.0-beta.5`, follow the beta reset below.
+  Verify the five package tables on a disposable copy before upgrading a
+  database that the product needs to preserve.
 - Schedule `outbound:work-deliveries`. Keep the package's daily prune, or
   turn it off with `OUTBOUND_WEBHOOK_SCHEDULE=false` and schedule
   `outbound:prune-deliveries` yourself if the product needs its own timing
@@ -51,13 +51,29 @@ to date with product migrations.
 
 ## To 1.0.0-rc.1 (unreleased)
 
-- **Upgrade in place from `0.2.0-beta.5`.** Back up the database, run
-  `php artisan migrate`, then run `php artisan outbound:check` before resuming
-  dispatch or delivery work. If the product owns the published migrations,
-  add `2026_12_04_000001_upgrade_beta_webhook_schema.php` to its migrations
-  after the original webhook migrations. Keep the migration names already
-  recorded in the database. The repair preserves rows and leaves the expanded
-  schema in place on rollback, since removing it could discard new data.
+- **Reset disposable beta tables.** The five create migrations define the RC
+  schema. The signing scheme grows to `VARCHAR(64)`, and the key reference
+  and scheme list use `TEXT`. Refresh the published create migrations if you
+  own a copy. Follow [Upgrading from a beta](#upgrading-from-a-beta) to reset
+  a disposable database and run `php artisan outbound:check` before resuming
+  dispatch or delivery. For a database the product must preserve, back up
+  first and use product-owned migrations to bring the five tables to the same
+  shape.
+- **Transport defaults.** HTTPS is required unless the deployment explicitly
+  allows HTTP. Refresh an older published config to pick up the default.
+  `OUTBOUND_TIMEOUT_SECONDS` applies when the container client sends without
+  explicit request options. Remove `OUTBOUND_MAX_REDIRECTS` and
+  `outbound.http.max_redirects`. For calls that need redirects, set
+  `followRedirects` and a positive `maxRedirects` in the request options.
+- **Delivery limits.** The endpoint's overrides are bounded by
+  `outbound.webhooks.max_attempts` and `outbound.webhooks.max_concurrency`,
+  both defaulting to 10. Encrypted bodies for named subjects expire within
+  30 days, even if a retry plan is longer. Use visible ASCII webhook ids
+  without spaces or dots.
+- **Contract imports.** Import `JitterSourceContract`, `PortPolicyContract`,
+  `SeenWebhookIdStoreContract` and `WebhookSecretResolverContract` from
+  `Qiick\Outbound\Contracts`. Use the package delivery and attempt models
+  for persisted records. The old `DeliveryAttempt` value object is internal.
 
 - **Removed the legacy webhook bridge.** Remove `outbound.webhooks.allow_raw_legacy_secret`,
   `outbound.webhooks.legacy_profiles`, and `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET`.
@@ -151,7 +167,7 @@ to date with product migrations.
   `docs/public-api.md` is app-implemented; adding a method requires a major
   release. Within 1.x, add a separate optional interface instead. Products
   implementing `HostResolverContract`, `MetadataPolicyContract`,
-  `PortPolicyContract`, `JitterSourceContract`, `LegacyWebhookProfileContract`,
+  `PortPolicyContract`, `JitterSourceContract`,
   `WebhookEndpointNoticeRecipientsContract`, `WebhookSecretResolverContract` or
   `SeenWebhookIdStoreContract` must match the RC signatures.
 

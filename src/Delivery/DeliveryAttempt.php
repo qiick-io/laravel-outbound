@@ -15,7 +15,7 @@ use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
  * must still remove URLs, tokens, signing secrets, and other credentials
  * before construction.
  *
- * @api
+ * @internal
  */
 final readonly class DeliveryAttempt
 {

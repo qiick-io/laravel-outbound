@@ -19,8 +19,10 @@ use Qiick\Outbound\Console\Commands\ReencryptOutboundCommand;
 use Qiick\Outbound\Console\Commands\WorkWebhookDeliveriesCommand;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
@@ -28,6 +30,7 @@ use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\EgressProxy;
+use Qiick\Outbound\Http\HttpRequestOptions;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
@@ -39,11 +42,9 @@ use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
 use Qiick\Outbound\Webhooks\DatabaseWebhookSecretResolver;
 use Qiick\Outbound\Webhooks\EndpointCreatorRecipients;
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookException;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 /**
  * Auto-discovered Laravel service provider for qiick/laravel-outbound.
@@ -96,7 +97,8 @@ final class OutboundServiceProvider extends ServiceProvider
         });
 
         $this->app->singleton(PinnedHttpClient::class, function (Application $app): PinnedHttpClient {
-            $egressProxy = $app->make(ConfigRepository::class)->get('outbound.http.egress_proxy');
+            $config = $app->make(ConfigRepository::class);
+            $egressProxy = $config->get('outbound.http.egress_proxy');
 
             return new PinnedHttpClient(
                 new HttpFactory,
@@ -106,6 +108,11 @@ final class OutboundServiceProvider extends ServiceProvider
                 // other value, a boolean or an array included, is refused.
                 egressProxy: $egressProxy === null || $egressProxy === '' ? null : EgressProxy::fromUrl(is_string($egressProxy) ? $egressProxy : ''),
                 events: $app->make(EventDispatcher::class),
+                defaultOptions: new HttpRequestOptions(
+                    timeoutSeconds: $this->configInt($config, 'outbound.http.timeout_seconds'),
+                    connectTimeoutSeconds: $this->configInt($config, 'outbound.http.connect_timeout_seconds'),
+                    maxResponseBytes: $this->configInt($config, 'outbound.http.max_response_bytes'),
+                ),
             );
         });
     }
@@ -178,6 +185,8 @@ final class OutboundServiceProvider extends ServiceProvider
                 scopeColumn: $scopeColumn !== null && $scopeColumn !== '' ? $scopeColumn : null,
                 payloadRetentionDays: $this->configInt($config, 'outbound.webhooks.payload_retention_days'),
                 deliveryRetentionDays: $this->configInt($config, 'outbound.webhooks.delivery_retention_days'),
+                maxAttempts: $this->configInt($config, 'outbound.webhooks.max_attempts'),
+                maxConcurrency: $this->configInt($config, 'outbound.webhooks.max_concurrency'),
             );
         });
 
@@ -326,7 +335,6 @@ final class OutboundServiceProvider extends ServiceProvider
         yield 'outbound.http.max_connect_timeout_seconds' => 'int';
         yield 'outbound.http.total_deadline_seconds' => 'int';
         yield 'outbound.http.max_response_bytes' => 'int';
-        yield 'outbound.http.max_redirects' => 'int';
         yield 'outbound.http.egress_proxy' => '?string';
         yield 'outbound.webhooks.replay_tolerance_seconds' => 'int';
         yield 'outbound.webhooks.max_payload_bytes' => 'int';
@@ -339,6 +347,8 @@ final class OutboundServiceProvider extends ServiceProvider
         yield 'outbound.webhooks.respect_retry_after' => 'bool';
         yield 'outbound.webhooks.retry_after_cap_seconds' => 'int';
         yield 'outbound.webhooks.default_max_concurrency' => 'int';
+        yield 'outbound.webhooks.max_attempts' => 'int';
+        yield 'outbound.webhooks.max_concurrency' => 'int';
         yield 'outbound.webhooks.payload_retention_days' => 'int';
         yield 'outbound.webhooks.delivery_retention_days' => 'int';
         yield 'outbound.webhooks.schedule' => 'bool';

@@ -32,15 +32,21 @@ expose their tables, columns, casts, relations and scopes.
 ### `Qiick\Outbound\Contracts`
 
 - `HostResolverContract` (interface)
+- `JitterSourceContract` (interface)
 - `MetadataPolicyContract` (interface)
+- `PortPolicyContract` (interface)
+- `SeenWebhookIdStoreContract` (interface)
 - `UserPublicIdResolverContract` (interface)
 - `WebhookEndpointNoticeRecipientsContract` (interface)
+- `WebhookSecretResolverContract` (interface)
 
-All four are app-implemented seams: a product binds or registers its own class. The package binds `UserPublicIdResolverContract` to a database default that reads `outbound.webhooks.users_table`, checking for the column once per process; a product with another user store binds its own resolver. `WebhookEndpointNoticeRecipientsContract` is bound to the endpoint's creator by the package only while the owner notice is on.
+Every contract can be implemented by the product. The package provides defaults
+for host resolution, jitter, id claims, user public id resolution, owner
+notices when enabled, and database-backed webhook signing secrets. A product
+supplies a metadata or port policy when it needs additional restrictions.
 
 ### `Qiick\Outbound\Delivery`
 
-- `DeliveryAttempt` (class)
 - `DuplicateWebhookDeliveryException` (class)
 - `WebhookDeliveryConcurrencyException` (class)
 - `WebhookDeliveryCoordinator` (class)
@@ -105,25 +111,19 @@ All four are app-implemented seams: a product binds or registers its own class. 
 
 ### `Qiick\Outbound\Retry`
 
-- `JitterSourceContract` (interface)
 - `RetryAfter` (class)
 - `RetryDecision` (class)
 - `RetryPolicy` (class)
 - `RetrySchedule` (class)
 - `SystemRandomizer` (class)
 
-`JitterSourceContract` is app-implemented: the package binds `SystemRandomizer`, and a product may replace it.
-
 ### `Qiick\Outbound\Ssrf`
 
 - `AuthorizedDestination` (class)
 - `DnsHostResolver` (class)
-- `PortPolicyContract` (interface)
 - `RemoteUrlGuard` (class)
 - `UnsafeUrlException` (class)
 - `UrlGuardOptions` (class)
-
-`PortPolicyContract` is app-implemented: with no product binding, the guard allows any port that passed its SSRF checks.
 
 ### `Qiick\Outbound\Testing`
 
@@ -138,7 +138,6 @@ All four are app-implemented seams: a product binds or registers its own class. 
 - `DuplicateWebhookIdException` (class)
 - `InvalidWebhookSignatureException` (class)
 - `SecretRotator` (class)
-- `SeenWebhookIdStoreContract` (interface)
 - `SignedWebhook` (class)
 - `StandardWebhookSigner` (class)
 - `StandardWebhookVerifier` (class)
@@ -148,10 +147,7 @@ All four are app-implemented seams: a product binds or registers its own class. 
 - `WebhookIdStoreFailedException` (class)
 - `WebhookMessage` (class)
 - `WebhookSecret` (class)
-- `WebhookSecretResolverContract` (interface)
 - `WebhookSigningSet` (class)
-
-`SeenWebhookIdStoreContract` and `WebhookSecretResolverContract` are app-implemented: the package binds `CacheSeenWebhookIdStore` and `DatabaseWebhookSecretResolver`, and a product may replace either. No Contract in this package is consumed-only.
 
 ## Config keys and environment variables
 
@@ -169,7 +165,6 @@ Every key of `config/outbound.php` (types and defaults in the README, "Configura
 | `outbound.http.max_connect_timeout_seconds` | `OUTBOUND_MAX_CONNECT_TIMEOUT_SECONDS` |
 | `outbound.http.total_deadline_seconds` | `OUTBOUND_TOTAL_DEADLINE_SECONDS` |
 | `outbound.http.max_response_bytes` | `OUTBOUND_MAX_RESPONSE_BYTES` |
-| `outbound.http.max_redirects` | `OUTBOUND_MAX_REDIRECTS` |
 | `outbound.http.egress_proxy` | `OUTBOUND_EGRESS_PROXY` |
 | `outbound.webhooks.replay_tolerance_seconds` | `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` |
 | `outbound.webhooks.max_payload_bytes` | `OUTBOUND_WEBHOOK_MAX_PAYLOAD_BYTES` |
@@ -182,6 +177,8 @@ Every key of `config/outbound.php` (types and defaults in the README, "Configura
 | `outbound.webhooks.respect_retry_after` | `OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER` |
 | `outbound.webhooks.retry_after_cap_seconds` | `OUTBOUND_WEBHOOK_RETRY_AFTER_CAP_SECONDS` |
 | `outbound.webhooks.default_max_concurrency` | `OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY` |
+| `outbound.webhooks.max_attempts` | `OUTBOUND_WEBHOOK_MAX_ATTEMPTS` |
+| `outbound.webhooks.max_concurrency` | `OUTBOUND_WEBHOOK_MAX_CONCURRENCY` |
 | `outbound.webhooks.payload_retention_days` | `OUTBOUND_WEBHOOK_PAYLOAD_RETENTION_DAYS` |
 | `outbound.webhooks.delivery_retention_days` | `OUTBOUND_WEBHOOK_DELIVERY_RETENTION_DAYS` |
 | `outbound.webhooks.schedule` | `OUTBOUND_WEBHOOK_SCHEDULE` |
@@ -224,9 +221,23 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 | --- | --- |
 | `webhook_delivery_attempts.receiver_request_id` | `string(128)`, the receiver's `X-Request-Id`, sanitised to the token alphabet (`A-Z a-z 0-9 . _ : -`), then stored whole or null and never silently truncated. The old `request_id` name is gone. |
 | `webhook_endpoints.payload_version`, `webhook_deliveries.payload_version`, `webhook_endpoint_secrets.scheme` | The version fields. There is no generic `schema_version` column: no consumer reads a generic row-format value. |
+| `webhook_endpoint_secrets.scheme` | `VARCHAR(64)`, with `v1` for HMAC-SHA256 and `v2a` reserved. |
+| `webhook_endpoint_secrets.public_key`, `key_ref` | Nullable `TEXT`, reserved for public keys and external key-version references. |
+| `webhook_delivery_attempts.signature_schemes` | `TEXT` containing the comma-separated schemes recorded for an attempt. |
+| `webhook_deliveries.payload_hash` | Nullable `VARCHAR(160)` with a tagged digest such as `sha256:<hex>`. |
+| `webhook_endpoints.verified_at`, `webhook_delivery_attempts.pinned_address` | Reserved for endpoint verification and transport diagnostics, respectively. |
 | Every date column | `dateTime`, including `created_at`, `updated_at`, `deleted_at` and `attempted_at` (millisecond precision); PHP writes UTC. `created_at` and `updated_at` are explicit non-null columns with no database default; `deleted_at` stays nullable for soft deletes. |
 
 `created_by`, `triggered_by`, `next_attempt_triggered_by` and `claimed_triggered_by` reference `outbound.webhooks.users_table` (bigint `id`); with the key null or empty they are plain nullable columns without a foreign key, the option for a product whose user ids are not bigints. The publish tags `outbound-config` and `outbound-migrations` are public too.
+
+The package reserves `WebhookDeliveryStatusEnum::Failed` and `::Refused`,
+`WebhookDeliveryTriggerEnum::Manual`, `::Bulk` and `::Test`, and
+`WebhookAttemptTriggerEnum::Test`. Workers record individual failures on the
+attempt; the delivery moves from pending to delivered, exhausted or cancelled.
+
+Product policies must authorize actions against the record's immutable
+`organisation_id` before using a route-bound model for redelivery, disablement
+or secret rotation.
 
 The 1.0 schema has one create migration per table. It includes the delivery
 subject reference, nullable payload hash and active-claim initiator in the

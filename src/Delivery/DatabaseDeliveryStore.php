@@ -35,6 +35,21 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
  */
 final class DatabaseDeliveryStore
 {
+    private const MAX_PAYLOAD_RETENTION_DAYS = 30;
+
+    private const SECONDS_PER_DAY = 86_400;
+
+    private const RETRY_PLAN_GRACE_SECONDS = 3_600;
+
+    /** A claim can race with attempt recording or erasure over the same rows. */
+    private const CLAIM_TRANSACTION_ATTEMPTS = 3;
+
+    /** Attempts are stored in an unsigned tiny integer. */
+    private const MAX_STORED_ATTEMPTS = 255;
+
+    /** Concurrency is stored in an unsigned small integer. */
+    private const MAX_STORED_CONCURRENCY = 65_535;
+
     /**
      * @param  string|null  $scopeColumn  `outbound.webhooks.scope_column`
      * @param  int  $payloadRetentionDays  `outbound.webhooks.payload_retention_days`
@@ -48,14 +63,14 @@ final class DatabaseDeliveryStore
         private readonly ?string $scopeColumn,
         private readonly int $payloadRetentionDays,
         private readonly int $deliveryRetentionDays,
+        private readonly int $maxAttempts = 10,
+        private readonly int $maxConcurrency = 10,
     ) {
         if ($payloadRetentionDays < 1) {
             throw new InvalidArgumentException('outbound.webhooks.payload_retention_days must be at least 1.');
         }
 
-        // The fleet erasure decision: a body the eraser cannot attribute is
-        // kept 30 days at most.
-        if ($payloadRetentionDays > 30) {
+        if ($payloadRetentionDays > self::MAX_PAYLOAD_RETENTION_DAYS) {
             throw new InvalidArgumentException('outbound.webhooks.payload_retention_days must be at most 30.');
         }
 
@@ -63,6 +78,20 @@ final class DatabaseDeliveryStore
         if ($deliveryRetentionDays < $payloadRetentionDays) {
             throw new InvalidArgumentException('outbound.webhooks.delivery_retention_days must be at least outbound.webhooks.payload_retention_days.');
         }
+
+        if ($maxAttempts < 1 || $maxAttempts > self::MAX_STORED_ATTEMPTS) {
+            throw new InvalidArgumentException('outbound.webhooks.max_attempts must be between 1 and '.self::MAX_STORED_ATTEMPTS.'.');
+        }
+
+        if ($maxConcurrency < 1 || $maxConcurrency > self::MAX_STORED_CONCURRENCY) {
+            throw new InvalidArgumentException('outbound.webhooks.max_concurrency must be between 1 and '.self::MAX_STORED_CONCURRENCY.'.');
+        }
+    }
+
+    /** Apply the deployment ceiling before calculating and snapshotting the retry plan. */
+    public function boundMaxAttempts(int $attempts): int
+    {
+        return max(1, min($attempts, $this->maxAttempts));
     }
 
     /**
@@ -98,10 +127,9 @@ final class DatabaseDeliveryStore
     /**
      * A pending delivery, due now. Its body is kept for the retention period.
      * A delivery about a named person keeps it until its longest possible
-     * retry plan ends, plus an hour for the worker's own schedule, if that is
-     * later, so it never expires mid-schedule: the eraser can still find it.
-     * One about nobody named never outlives the retention (30 days at most):
-     * a retry plan longer than that is cut short, and prune exhausts it.
+     * retry plan ends plus an hour for the worker's own schedule, up to 30
+     * days after dispatch. One about nobody named never outlives the
+     * configured retention. Prune exhausts a plan that outlasts its body.
      *
      * @return WebhookDelivery|null null when the endpoint already has this event
      *
@@ -109,6 +137,16 @@ final class DatabaseDeliveryStore
      */
     public function createDelivery(WebhookEndpoint $endpoint, WebhookMessage $message, string $rawBody, int $maxAttempts, int $retryPlanSeconds, ?string $subjectPublicId = null): ?WebhookDelivery
     {
+        $now = CarbonImmutable::now('UTC');
+        $retentionSeconds = $this->payloadRetentionDays * self::SECONDS_PER_DAY;
+
+        if ($subjectPublicId !== null) {
+            $retentionSeconds = min(
+                self::MAX_PAYLOAD_RETENTION_DAYS * self::SECONDS_PER_DAY,
+                max($retentionSeconds, $retryPlanSeconds + self::RETRY_PLAN_GRACE_SECONDS),
+            );
+        }
+
         $delivery = $endpoint->deliveries()->make([
             'event_id' => $message->id,
             'event_type' => $message->type,
@@ -116,12 +154,10 @@ final class DatabaseDeliveryStore
             'payload_version' => $endpoint->payload_version,
             'max_attempts' => $maxAttempts,
         ])->usePayload($rawBody)->forceFill([
-            'next_attempt_at' => CarbonImmutable::now(),
+            'next_attempt_at' => $now,
             'subject_public_id' => $subjectPublicId,
             'organisation_id' => $endpoint->organisation_id,
-            'payload_expires_at' => CarbonImmutable::now()->addSeconds($subjectPublicId === null
-                ? $this->payloadRetentionDays * 86_400
-                : max($this->payloadRetentionDays * 86_400, $retryPlanSeconds + 3_600)),
+            'payload_expires_at' => $now->addSeconds($retentionSeconds),
         ]);
 
         try {
@@ -179,7 +215,7 @@ final class DatabaseDeliveryStore
                 ->where('next_attempt_at', '<=', $now)
                 ->orderBy('next_attempt_at')
                 ->orderBy('id')
-                ->limit(min(self::concurrencyOf($endpoint, $defaultMaxConcurrency), self::attemptsLeftInWindow($endpoint, $now) ?? PHP_INT_MAX))
+                ->limit(min($limit, $this->concurrencyOf($endpoint, $defaultMaxConcurrency), self::attemptsLeftInWindow($endpoint, $now) ?? PHP_INT_MAX))
                 ->get(['id', 'next_attempt_at']));
         }
 
@@ -221,7 +257,7 @@ final class DatabaseDeliveryStore
 
             $attemptsLeft = self::attemptsLeftInWindow($endpoint, $now);
 
-            if ($leasedCount >= self::concurrencyOf($endpoint, $defaultMaxConcurrency) || $attemptsLeft === 0) {
+            if ($leasedCount >= $this->concurrencyOf($endpoint, $defaultMaxConcurrency) || $attemptsLeft === 0) {
                 return null;
             }
 
@@ -249,7 +285,7 @@ final class DatabaseDeliveryStore
             }
 
             return WebhookDelivery::query()->findOrFail($deliveryId)->setRelation('endpoint', $endpoint);
-        });
+        }, attempts: self::CLAIM_TRANSACTION_ATTEMPTS);
 
         return $claimedDelivery;
     }
@@ -601,11 +637,13 @@ final class DatabaseDeliveryStore
      * answer throttles it, until its next success: an overloaded receiver
      * gets fewer parallel requests.
      */
-    private static function concurrencyOf(WebhookEndpoint $endpoint, int $defaultMaxConcurrency): int
+    private function concurrencyOf(WebhookEndpoint $endpoint, int $defaultMaxConcurrency): int
     {
-        $maxConcurrency = $endpoint->max_concurrency ?? $defaultMaxConcurrency;
+        $maxConcurrency = max(0, min($endpoint->max_concurrency ?? $defaultMaxConcurrency, $this->maxConcurrency));
 
-        return $endpoint->throttled_at === null ? $maxConcurrency : max(1, intdiv($maxConcurrency, 2));
+        return $maxConcurrency === 0 || $endpoint->throttled_at === null
+            ? $maxConcurrency
+            : max(1, intdiv($maxConcurrency, 2));
     }
 
     /**
