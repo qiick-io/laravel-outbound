@@ -84,6 +84,13 @@ it('bounds the snapshotted attempt budget and caps subject payload retention at 
         ->and($delivery->payload_expires_at?->toDateTimeString())->toBe('2026-12-23 10:00:00');
 });
 
+it('gives a configured zero retry budget its first attempt', function (): void {
+    $endpoint = retentionEndpoint();
+    $endpoint->update(['max_attempts' => 0]);
+
+    expect(retainedDelivery('msg_first_attempt')->max_attempts)->toBe(1);
+});
+
 it('keeps a body about nobody the product named for the retention only, even when the retry plan is longer', function (): void {
     config()->set('outbound.webhooks.payload_retention_days', 7);
     $this->app->forgetInstance(DatabaseDeliveryStore::class);
@@ -181,6 +188,19 @@ it('rejects invalid delivery ceilings at boot', function (string $key, int $valu
     'concurrency above column range' => ['outbound.webhooks.max_concurrency', 65_536, 65_535],
 ]);
 
+it('accepts the boundaries of the delivery ceiling ranges at boot', function (int $attempts, int $concurrency): void {
+    $this->configBeforeBoot = [
+        'outbound.webhooks.max_attempts' => $attempts,
+        'outbound.webhooks.max_concurrency' => $concurrency,
+    ];
+    $this->refreshApplication();
+
+    expect($this->app->make(DatabaseDeliveryStore::class))->toBeInstanceOf(DatabaseDeliveryStore::class);
+})->with([
+    'minimum' => [1, 1],
+    'column capacity' => [255, 65_535],
+]);
+
 it('drops a pending redelivery request when the body expires', function (): void {
     retentionEndpoint();
     $operatorId = (int) DB::table('users')->insertGetId(['name' => 'Operator', 'email' => 'op@example.com', 'password' => 'x']);
@@ -264,10 +284,15 @@ it('prunes in blocks, so a large backlog never takes one long transaction', func
         DB::table('webhook_deliveries')->insert($chunk);
     }
     $bodyUpdates = 0;
-    DB::listen(function ($query) use (&$bodyUpdates): void {
+    $rowDeletes = 0;
+    DB::listen(function ($query) use (&$bodyUpdates, &$rowDeletes): void {
         // SQLite and PostgreSQL quote identifiers with ", MySQL and MariaDB with `.
         if (preg_match('/^update .*[`"]payload[`"] = \?/', $query->sql) === 1) {
             $bodyUpdates++;
+        }
+
+        if (preg_match('/^delete from [`"]webhook_deliveries[`"]/', $query->sql) === 1) {
+            $rowDeletes++;
         }
     });
 
@@ -275,6 +300,13 @@ it('prunes in blocks, so a large backlog never takes one long transaction', func
 
     expect(WebhookDelivery::query()->whereNotNull('payload')->count())->toBe(0)
         ->and($bodyUpdates)->toBe(3);
+
+    $rowDeletes = 0;
+    CarbonImmutable::setTestNow('2027-01-30 10:00:00');
+    $this->artisan('outbound:prune-deliveries')->expectsOutput('Pruned 0 webhook delivery bodies and deleted 1001 webhook deliveries.')->assertSuccessful();
+
+    expect(WebhookDelivery::query()->count())->toBe(0)
+        ->and($rowDeletes)->toBe(3);
 });
 
 it('refuses to redeliver a body that has expired but is not pruned yet', function (): void {
@@ -320,7 +352,17 @@ it('reports what it would prune with --dry-run and changes nothing', function ()
     retentionEndpoint();
     $delivered = retainedDelivery('msg_dry_run', ['status' => 'delivered', 'next_attempt_at' => null], (string) Str::uuid());
     $pending = retainedDelivery('msg_dry_pending', ['payload_expires_at' => '2026-11-23 09:00:00', 'next_attempt_at' => '2026-11-23 11:00:00']);
+    $leased = retainedDelivery('msg_dry_leased', [
+        'payload_expires_at' => '2026-11-23 09:00:00',
+        'claimed_until' => '2026-12-03 10:00:00',
+    ]);
     CarbonImmutable::setTestNow('2026-12-02 11:04:30');
+    $store = app(DatabaseDeliveryStore::class);
+    $beforeExpiry = CarbonImmutable::parse('2026-11-23 08:00:00', 'UTC');
+
+    expect($store->countExpired($beforeExpiry))->toBe(['payloads' => 0, 'deliveries' => 0])
+        ->and($store->pruneExpiredPayloads($beforeExpiry))->toBe(0)
+        ->and($store->deleteExpiredDeliveries($beforeExpiry))->toBe(0);
 
     $this->artisan('outbound:prune-deliveries', ['--dry-run' => true])
         ->expectsOutput('Would prune 2 webhook delivery bodies and delete 2 webhook deliveries (dry run, nothing changed).')
@@ -334,4 +376,6 @@ it('reports what it would prune with --dry-run and changes nothing', function ()
     $this->artisan('outbound:prune-deliveries')
         ->expectsOutput('Pruned 2 webhook delivery bodies and deleted 2 webhook deliveries.')
         ->assertSuccessful();
+
+    expect($leased->refresh()->payload)->not->toBeNull();
 });

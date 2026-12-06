@@ -37,10 +37,6 @@ final class DatabaseDeliveryStore
 {
     private const MAX_PAYLOAD_RETENTION_DAYS = 30;
 
-    private const SECONDS_PER_DAY = 86_400;
-
-    private const RETRY_PLAN_GRACE_SECONDS = 3_600;
-
     /** A claim can race with attempt recording or erasure over the same rows. */
     private const CLAIM_TRANSACTION_ATTEMPTS = 3;
 
@@ -63,8 +59,8 @@ final class DatabaseDeliveryStore
         private readonly ?string $scopeColumn,
         private readonly int $payloadRetentionDays,
         private readonly int $deliveryRetentionDays,
-        private readonly int $maxAttempts = 10,
-        private readonly int $maxConcurrency = 10,
+        private readonly int $maxAttempts,
+        private readonly int $maxConcurrency,
     ) {
         if ($payloadRetentionDays < 1) {
             throw new InvalidArgumentException('outbound.webhooks.payload_retention_days must be at least 1.');
@@ -138,13 +134,11 @@ final class DatabaseDeliveryStore
     public function createDelivery(WebhookEndpoint $endpoint, WebhookMessage $message, string $rawBody, int $maxAttempts, int $retryPlanSeconds, ?string $subjectPublicId = null): ?WebhookDelivery
     {
         $now = CarbonImmutable::now('UTC');
-        $retentionSeconds = $this->payloadRetentionDays * self::SECONDS_PER_DAY;
+        $expiresAt = $now->addDays($this->payloadRetentionDays);
 
         if ($subjectPublicId !== null) {
-            $retentionSeconds = min(
-                self::MAX_PAYLOAD_RETENTION_DAYS * self::SECONDS_PER_DAY,
-                max($retentionSeconds, $retryPlanSeconds + self::RETRY_PLAN_GRACE_SECONDS),
-            );
+            $retryExpiresAt = $now->addSeconds($retryPlanSeconds)->addHour();
+            $expiresAt = $expiresAt->max($retryExpiresAt)->min($now->addDays(self::MAX_PAYLOAD_RETENTION_DAYS));
         }
 
         $delivery = $endpoint->deliveries()->make([
@@ -157,7 +151,7 @@ final class DatabaseDeliveryStore
             'next_attempt_at' => $now,
             'subject_public_id' => $subjectPublicId,
             'organisation_id' => $endpoint->organisation_id,
-            'payload_expires_at' => $now->addSeconds($retentionSeconds),
+            'payload_expires_at' => $expiresAt,
         ]);
 
         try {
