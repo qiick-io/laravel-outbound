@@ -169,6 +169,18 @@ it('boots with a retention of one day and rows kept as long as bodies', function
     $this->refreshApplication();
 });
 
+it('rejects invalid delivery ceilings at boot', function (string $key, int $value, int $maximum): void {
+    $this->configBeforeBoot = [$key => $value];
+
+    expect(fn () => $this->refreshApplication())
+        ->toThrow(InvalidArgumentException::class, "{$key} must be between 1 and {$maximum}.");
+})->with([
+    'no attempts' => ['outbound.webhooks.max_attempts', 0, 255],
+    'attempt count above column range' => ['outbound.webhooks.max_attempts', 256, 255],
+    'no concurrent sends' => ['outbound.webhooks.max_concurrency', 0, 65_535],
+    'concurrency above column range' => ['outbound.webhooks.max_concurrency', 65_536, 65_535],
+]);
+
 it('drops a pending redelivery request when the body expires', function (): void {
     retentionEndpoint();
     $operatorId = (int) DB::table('users')->insertGetId(['name' => 'Operator', 'email' => 'op@example.com', 'password' => 'x']);

@@ -121,17 +121,6 @@ it('requires HTTPS for webhook deliveries using the container defaults', functio
     $http->assertNothingSent();
 })->with(['inherit HTTPS' => [null], 'cannot loosen deployment policy' => [false]]);
 
-it('rejects invalid deployment ceilings at boot', function (string $key, int $value): void {
-    $this->configBeforeBoot = [$key => $value];
-
-    expect(fn () => $this->refreshApplication())->toThrow(InvalidArgumentException::class, "{$key} must be between");
-})->with([
-    'no attempts' => ['outbound.webhooks.max_attempts', 0],
-    'attempt count above column range' => ['outbound.webhooks.max_attempts', 256],
-    'no concurrent sends' => ['outbound.webhooks.max_concurrency', 0],
-    'concurrency above column range' => ['outbound.webhooks.max_concurrency', 65_536],
-]);
-
 it('lets an app publish the config file', function (): void {
     $this->artisan('vendor:publish', ['--tag' => 'outbound-config', '--force' => true])
         ->assertSuccessful();

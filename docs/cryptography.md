@@ -7,7 +7,7 @@
 | Encryption key id | First 64 bits of HMAC-SHA256 under the encryption key over a fixed domain label. Stored as hex in the envelope. | Changes with the encryption key. The identifier selects a configured key. |
 | Delivery body digest | SHA-256 stored as `sha256:<hex>` in `webhook_deliveries.payload_hash`. | Unkeyed. Readers support the historical bare SHA-256 form and reject unknown tags. |
 | Replay claim key | SHA-256 over the scope, a NUL delimiter and the webhook id. The cache key uses the versioned `outbound:whid:v1:` namespace. The claim owner is 128 random bits. | A claim lasts for the verification tolerance window. Release compares the owner token before deleting the claim. |
-| Receiver TLS | cURL's TLS backend negotiates the TLS version, cipher and key exchange. HTTPS requests verify the certificate and receiver hostname. | Trust roots are supplied by the deployment. Egress proxy credentials, when configured, come from `OUTBOUND_EGRESS_PROXY`. |
+| Receiver TLS | cURL's TLS backend negotiates the TLS version, cipher and key exchange. The Laravel binding uses a private HTTP factory and verifies HTTPS certificates and receiver hostnames. | Trust roots are supplied by the deployment. Egress proxy credentials, when configured, come from `OUTBOUND_EGRESS_PROXY`. |
 | Public identifiers | UUID v7 for persisted rows. | These are record identifiers. |
 
 ## Post-quantum readiness
