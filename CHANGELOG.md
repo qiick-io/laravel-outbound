@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Require Guzzle `^7.17.4 || ^8.6.4` to include the fix for
+  [PKSA-3vmw-783p-b41f](https://github.com/guzzle/guzzle/security/advisories/GHSA-q8xj-qg45-4pvq).
 - Encrypted columns (`secret`, `headers`, `payload`) name their envelope
   version, cipher and `APP_KEY` fingerprint, so an `APP_KEY` rotation or an
   `app.cipher` change keeps old rows readable without a table migration;
