@@ -51,6 +51,8 @@ to date with product migrations.
 
 ## To 1.0.0-rc.1 (unreleased)
 
+- **Guzzle.** Run `composer update guzzlehttp/guzzle` if the app still locks a
+  release below 7.17.4 on the 7.x line or 8.6.4 on the 8.x line.
 - **Reset disposable beta tables.** The five create migrations define the RC
   schema. The signing scheme grows to `VARCHAR(64)`, and the key reference
   and scheme list use `TEXT`. Refresh the published create migrations if you
