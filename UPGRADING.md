@@ -1,28 +1,43 @@
 # Upgrading
 
-This package has not published a stable release yet. Until `1.0.0`, treat every
-public surface as unstable: read the release's section of `CHANGELOG.md` and
-the approved design before upgrading, and prefer a tagged release to a commit
-from `develop`.
+Start with the release's section of [CHANGELOG.md](CHANGELOG.md) and use a
+tagged release. Starting with `1.0.0-rc.1`, the
+[public API](docs/public-api.md) and published migrations are frozen.
 
 ## Upgrading from a beta
 
-Published betas used disposable databases. Laravel records migration file
-names, so `php artisan migrate` will not replay a create migration that ran
-on a beta.
+This procedure applies to `0.2.0-beta.2` through `0.2.0-beta.5` and earlier
+beta builds. If your deployment identifies itself as `0.1.0-beta.2`, check
+the package commit in its Composer lockfile. The published beta.2 tag is
+`v0.2.0-beta.2`. Laravel records migration filenames, so
+`php artisan migrate` only runs pending migrations.
 
-1. Select the disposable beta database in the application's configuration.
-   `php artisan migrate:fresh --seed` drops **every** table on that connection.
-2. Run `php artisan migrate:fresh --seed` with the new package installed.
+1. Stop the delivery workers and confirm the application's effective database
+   connection in the environment and cached configuration. A beta database
+   is disposable only if **every** table on that connection can be dropped.
+2. With the new package installed and any published create migrations
+   refreshed, run `php artisan migrate:fresh --seed` on that disposable
+   connection.
 3. Run `php artisan outbound:check` before serving traffic. It compares the
    live package schema against the current migrations and names each mismatch.
 
-If the product owns populated tables, keep the data and bring the schema up
-to date with product migrations.
+For a database that contains data you need to keep, take a backup, prove you
+can restore it, and rehearse a product-owned migration on the restored copy.
+Preserve the application encryption keys and verify row counts and
+decryption before and after the migration. Keep the delivery workers stopped
+until the migrated schema passes `outbound:check`.
 
 If the database already ran `2026_12_04_000001_upgrade_beta_webhook_schema`,
 its entry in the `migrations` table is harmless for future upgrades. You can
 remove that history entry after verifying the schema with `outbound:check`.
+
+## After the RC
+
+Keep published migration files unchanged. Put schema changes in new,
+additive migrations that preserve existing rows and keep the previous
+version usable during deployment. Test the upgrade from the previous
+tagged schema with populated data and verify the data remains readable.
+The disposable beta reset ends with the RC.
 
 ## Product adoption checks
 
@@ -55,6 +70,8 @@ remove that history entry after verifying the schema with `outbound:check`.
 
 ## To 1.0.0-rc.1
 
+- **PHP.** Update the web, CLI and queue worker runtimes to PHP 8.4 or later
+  before installing this release.
 - **Guzzle.** Run `composer update guzzlehttp/guzzle` if the app still locks a
   release below 7.17.4 on the 7.x line or 8.6.4 on the 8.x line.
 - **Reset disposable beta tables.** The five create migrations define the RC
@@ -431,8 +448,9 @@ reached.
   `OUTBOUND_WEBHOOK_SCOPE_COLUMN` (see the README, "Webhook tables").
 - Add the new `DeliveryStatus` cases (`Pending`, `Exhausted`, `Cancelled`) to
   any exhaustive `match`.
-- Until `1.0.0` the package edits its `create_` migrations instead of adding
-  new ones, so recreate the database after each pre-1.0 upgrade.
+- This beta changed the `create_` migrations. Follow the
+  [beta upgrade procedure](#upgrading-from-a-beta) for the applicable
+  disposable reset or product-owned migration.
 
 ## To 0.1.1 (webhook id stores)
 
@@ -454,5 +472,4 @@ reached.
 
 - Externa legacy `X-Externa-*` webhook headers: dual-send with Standard Webhooks
   for **6 months or two minor releases, whichever is longer** (core-hardening
-  decision, 2026-11-20). Pair with `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET`
-  until secrets are `whsec_`.
+  decision, 2026-11-20).

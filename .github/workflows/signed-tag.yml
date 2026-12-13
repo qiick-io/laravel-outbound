@@ -1,0 +1,12 @@
+name: Signed release tag
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  signed-tag:
+    uses: qiick-io/app-ui/.github/workflows/signed-tag.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360

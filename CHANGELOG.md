@@ -7,9 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0-rc.1]
-
-<!-- The release PR adds the publication date and switches the compare links to the RC tag. -->
+## [1.0.0-rc.1] - 2026-12-13
 
 ### Upgrade notes
 
@@ -21,9 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint settings before resuming workers. Remove retired environment
   variables and published keys, and rebuild the config cache. See
   [Upgrading](UPGRADING.md#to-100-rc1).
+- The RC freezes published migrations. Later upgrades use additive, lossless
+  migrations with a tested path from the previous release.
 
 ### Changed
 
+- Raise the minimum PHP version from 8.3 to 8.4.
 - Require HTTPS by default and use the configured HTTP timeouts when the
   container client sends without explicit request options.
 - Bound endpoint attempts and concurrency by deployment settings. Set payload
@@ -93,6 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Document private-network and plain-HTTP access as deployment trust
   exceptions with public-only, HTTPS defaults. `outbound:check` warns when
   either exception is active.
+- Store each egress proxy's transport URL in an instance-local PHP
+  `SensitiveParameterValue`. This replaces the process-wide weak map and
+  keeps credentials redacted in diagnostic output.
 - Refuse webhook timestamp tolerances outside 1–3600 seconds at boot. The
   default remains 300 seconds.
 - Require Guzzle `^7.17.4 || ^8.6.4` to include the fix for
@@ -116,8 +120,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Qiick\Outbound\Delivery\DeliveryStatus` must drain before upgrading.
 
 ### Changed
-
-- Require PHP 8.4 or later.
 
 - **Public class names follow the qiick suffixes** before 1.0. Interfaces are
   now `HostResolverContract`, `JitterSourceContract`, `PortPolicyContract`,
@@ -654,8 +656,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/commits/develop
-[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...develop
+[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
 [0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.2...v0.2.0-beta.3

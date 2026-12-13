@@ -47,7 +47,8 @@ jobs:
           tools: composer:v2
 
       - name: Validate composer.json
-        run: composer validate --strict
+        # Release preparation sets an explicit version for the candidate.
+        run: composer validate --strict --no-check-version
 
       - name: Install dependencies
         run: |
@@ -320,6 +321,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -338,24 +340,23 @@ jobs:
               process.exitCode = 1;
             }
           '
-      - name: Check package conventions F14, F25 and F44
+      - name: Check frozen migrations
+        env:
+          BASE_REF: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
         run: |
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            import { CONVENTION_CHECKS, findConventionViolations } from "./.app-ui/standards/scripts/check-conventions.mjs";
-            const config = JSON.parse(readFileSync("qiick-standards.json", "utf8"));
-            const ids = ["F14", "F25", "F44"];
-            const checks = CONVENTION_CHECKS.filter(({ id }) => ids.includes(id));
-            if (checks.length !== ids.length) throw new Error("Missing package convention checks.");
-            const errors = findConventionViolations(process.cwd(), { ...config, conventions: { adopted: ["F44"] } }, { checks });
-            if (errors.length) {
-              console.error(errors.join("\n"));
-              process.exitCode = 1;
-            }
-          '
+          test -s database/migrations/.frozen
+          # main still points to a disposable beta even though v0.1.1 is
+          # stable. The shared checker uses any stable tag to freeze main.
+          # Exclude only the published beta.5 tip in this CI checkout.
+          beta=$(git rev-parse 'v0.2.0-beta.5^{commit}')
+          if [ "$(git rev-parse --verify --quiet origin/main)" = "$beta" ]; then
+            git update-ref -d refs/remotes/origin/main "$beta"
+            trap 'git update-ref refs/remotes/origin/main "$beta"' EXIT
+          fi
+          bash .app-ui/standards/scripts/migrations-frozen.sh "$BASE_REF"
 
   nightly-failure:
-    needs: [package-matrix, tests, databases, real-transport, redis-claims, mutate, standards, workflow-pins]
+    needs: [package-matrix, tests, databases, real-transport, redis-claims, mutate, standards, reuse, workflow-pins]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5

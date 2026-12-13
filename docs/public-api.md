@@ -4,7 +4,8 @@ The deprecation policy below governs the public API. Everything else in `src/` i
 
 ## Frozen contracts other packages build on
 
-`qiick/laravel-oidc` and `qiick/laravel-mcp-oauth` require these at 1.0; they change only in a major release.
+`qiick/laravel-oidc` and `qiick/laravel-mcp-oauth` build on these contracts.
+They freeze at `1.0.0-rc.1` and change incompatibly only in a major release.
 
 - **URL guard:** `RemoteUrlGuard::authorize()`, `tryAuthorize()` (`['ok' => true, 'destination' => AuthorizedDestination]` or `['ok' => false, 'reason' => string]`) and `assertBrowserUrlIsSafe()`, with `UrlGuardOptions`, `PortPolicyContract`, `UnsafeUrlException` and the `HostResolverContract` / `MetadataPolicyContract` seams. What it refuses is the contract (README, "Threat model", and `docs/security-checklist.md`); the order of its checks and the wording of a `reason` are not. A policy can only add blocked hosts.
   `AuthorizedDestination::normalizedUrl` uses a lowercased scheme and canonical host, elides the default port, and percent-encodes path, query and fragment bytes as needed. The pinned client sends that URL, with any first-hop query parameters supplied by the caller.
@@ -302,4 +303,6 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 - **Deprecation in minor releases:** a deprecated public API (class, method, interface, config key, environment variable, command, event) is marked `@deprecated`, listed in `CHANGELOG.md` under `Deprecated` and in `UPGRADING.md` with its replacement, and keeps working for at least one minor release.
 - **Removal in major releases only:** nothing public is removed or changed incompatibly within a major version; removals wait for the next major.
 - **Contracts:** adding a method to an app-implemented Contract is a breaking change that requires a major release, because product classes must implement it. New capabilities within a major go in a separate optional interface. All Contracts listed above are app-implemented; none is consumed-only.
-- **Before 1.0.0:** a minor may break; every break is in `UPGRADING.md` before the tag. From `1.0.0` on, the API and the migrations are frozen and follow SemVer.
+- **Release candidate:** beta upgrades can break and are documented in
+  `UPGRADING.md`. The public API freezes at `1.0.0-rc.1`, and later schema
+  changes use new migrations with a tested upgrade path.
