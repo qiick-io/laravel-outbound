@@ -58,7 +58,7 @@ user-supplied fetch target) must not reach:
   `192.0.0.192`, `metadata` / `metadata.google.internal`)
 - Loopback, private, CGNAT, link-local, ULA, or unspecified addresses when
   private hosts are disallowed
-- Transition prefixes that re-embed IPv4 (NAT64, 6to4, Teredo)
+- IPv4-translated IPv6 addresses and transition prefixes (NAT64, 6to4, Teredo)
 - DNS-rebinding races (pin the checked address with `CURLOPT_CONNECT_TO` on
   every hop; redirects never use transport auto-follow)
 - Signature forgery on inbound Standard Webhooks (exact raw body, integer
@@ -71,7 +71,7 @@ timeout, `Retry-After`, 410 and auto-disable after repeated failures.
 The application owns endpoint authorization. Route binding by `public_id`
 loads a record by identifier. Before redelivery, disabling an endpoint or
 rotating a secret, the product's policy must authorize the action against the
-endpoint's immutable `organisation_id` and any finer product scope.
+endpoint's current `organisation_id` and any finer product scope.
 
 Encrypted columns protect confidentiality and integrity under the application
 key. The database is trusted to keep each encrypted value associated with its
@@ -122,8 +122,8 @@ $destination = $guard->authorize('https://example.test/hook');
 // $destination->guzzleCurlOptions() → CURLOPT_CONNECT_TO pin only
 ```
 
-`assertBrowserUrlIsSafe()` checks scheme and credentials for URLs the server
-never connects to (browser redirects).
+`assertBrowserUrlIsSafe()` checks URL shape, scheme and credentials for
+browser redirects. Both guard entry points refuse raw ASCII control characters.
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
@@ -394,7 +394,8 @@ schedule above, and a retry 24 h away survives a queue loss.
   chain deadline plus a minute, so overlapping runs never send one twice, and
   a crashed worker's lease simply expires. A run takes at most each
   endpoint's concurrency from its backlog, so one busy endpoint (or tenant)
-  cannot starve the others.
+  cannot starve the others. Setting an endpoint's concurrency to zero pauses
+  new sends and leaves room in the batch for other endpoints.
 - **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
   caps the attempts started for it in a fixed one-minute window; a delivery

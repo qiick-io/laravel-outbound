@@ -618,6 +618,26 @@ it('keeps each endpoint within its concurrency, counting deliveries other worker
         ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->count())->toBe(2);
 });
 
+it('skips the oldest endpoint with zero concurrency so a limit of one still serves another endpoint', function (): void {
+    $paused = deliveryEndpoint(['max_concurrency' => 0]);
+    coordinator()->dispatch(invoicePaidMessage('msg_paused'));
+    $paused->subscriptions()->delete();
+
+    CarbonImmutable::setTestNow('2026-11-23 10:00:05');
+    $healthy = deliveryEndpoint(['url' => 'https://other.example.com/receive']);
+    coordinator()->dispatch(invoicePaidMessage('msg_healthy'));
+
+    expect(coordinator()->work(limit: 1))->toBe(1)
+        ->and($healthy->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and($paused->deliveries()->sole()->attempts_count)->toBe(0)
+        ->and(coordinator()->work(limit: 1))->toBe(0);
+
+    $paused->update(['max_concurrency' => 1]);
+
+    expect(coordinator()->work(limit: 1))->toBe(1)
+        ->and($paused->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
 it('takes a delivery back once a crashed worker\'s lease expires', function (): void {
     deliveryEndpoint();
     coordinator()->dispatch(invoicePaidMessage());

@@ -30,7 +30,7 @@ remove that history entry after verifying the schema with `outbound:check`.
   A product that also installs OIDC must use an OIDC constraint that allows
   the chosen Outbound tag. OIDC on `develop` accepts `^0.2.0-beta.5 || ^1.0`.
   The OIDC release candidate requires stable Outbound `^1.0`.
-- For a database already on `0.2.0-beta.5`, follow the beta reset below.
+- For a database already on `0.2.0-beta.5`, follow [Upgrading from a beta](#upgrading-from-a-beta).
   Verify the five package tables on a disposable copy before upgrading a
   database that the product needs to preserve.
 - Schedule `outbound:work-deliveries`. Keep the package's daily prune, or
@@ -53,7 +53,7 @@ remove that history entry after verifying the schema with `outbound:check`.
   and run `outbound:check`. The versioned encryption and the
   `organisation_id` entries of that section come after this beta.
 
-## To 1.0.0-rc.1 (unreleased)
+## To 1.0.0-rc.1
 
 - **Guzzle.** Run `composer update guzzlehttp/guzzle` if the app still locks a
   release below 7.17.4 on the 7.x line or 8.6.4 on the 8.x line.
@@ -99,9 +99,10 @@ remove that history entry after verifying the schema with `outbound:check`.
   seconds. Boot refuses values outside that range. The default is 300 seconds.
 - **Delivery limits.** The endpoint's overrides are bounded by
   `outbound.webhooks.max_attempts` and `outbound.webhooks.max_concurrency`,
-  both defaulting to 10. Encrypted bodies for named subjects expire within
-  30 days, even if a retry plan is longer. Use visible ASCII webhook ids
-  without spaces or dots.
+  both defaulting to 10. A concurrency of zero pauses new sends for that
+  endpoint while other endpoints remain eligible. Encrypted bodies for named
+  subjects expire within 30 days, even if a retry plan is longer. Use visible
+  ASCII webhook ids without spaces or dots.
 - **Contract imports.** Import `JitterSourceContract`, `PortPolicyContract`,
   `SeenWebhookIdStoreContract` and `WebhookSecretResolverContract` from
   `Qiick\Outbound\Contracts`. Use the package delivery and attempt models
@@ -115,10 +116,10 @@ remove that history entry after verifying the schema with `outbound:check`.
   move receivers to Standard Webhooks, drain pending deliveries that used legacy
   bodies, and rotate or convert raw signing keys. To keep the same key bytes,
   prepend `whsec_` to the stored base64 and validate it with `WebhookSecret::parse()`.
-  Fresh installs omit `webhook_endpoints.legacy_profile`. For a database
-  carried forward from beta, clear that column after migrating the receiver.
-  An endpoint that still has a non-null value in that column is refused at
-  send time.
+  Fresh installs omit `webhook_endpoints.legacy_profile` and
+  `webhook_endpoint_secrets.is_legacy_raw`. For a database carried forward
+  from beta, remove both columns through a product migration after migrating
+  the receiver and converting or rotating the signing keys.
 
 - **Standard `organisation_id`.** `webhook_endpoints.organisation_id` and the
   delivery snapshot `webhook_deliveries.organisation_id` are nullable and indexed.

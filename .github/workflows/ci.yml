@@ -310,6 +310,9 @@ jobs:
       standards: true
       registry: false
 
+  reuse:
+    uses: qiick-io/app-ui/.github/workflows/reuse.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
+
   workflow-pins:
     name: Workflow action pins
     runs-on: ubuntu-latest
@@ -322,7 +325,7 @@ jobs:
         with:
           persist-credentials: false
           repository: qiick-io/app-ui
-          ref: 0d97ae1429a856411c76e6de1ec258cae0eabab6 # v0.15.0
+          ref: 7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
           path: .app-ui
           sparse-checkout: standards/scripts
       - name: Check F15 workflow references
@@ -330,6 +333,21 @@ jobs:
           node --input-type=module -e '
             import { findUnpinnedWorkflowReferences } from "./.app-ui/standards/scripts/check-conventions.mjs";
             const errors = findUnpinnedWorkflowReferences(process.cwd());
+            if (errors.length) {
+              console.error(errors.join("\n"));
+              process.exitCode = 1;
+            }
+          '
+      - name: Check package conventions F14, F25 and F44
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { CONVENTION_CHECKS, findConventionViolations } from "./.app-ui/standards/scripts/check-conventions.mjs";
+            const config = JSON.parse(readFileSync("qiick-standards.json", "utf8"));
+            const ids = ["F14", "F25", "F44"];
+            const checks = CONVENTION_CHECKS.filter(({ id }) => ids.includes(id));
+            if (checks.length !== ids.length) throw new Error("Missing package convention checks.");
+            const errors = findConventionViolations(process.cwd(), { ...config, conventions: { adopted: ["F44"] } }, { checks });
             if (errors.length) {
               console.error(errors.join("\n"));
               process.exitCode = 1;

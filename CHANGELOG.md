@@ -7,9 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
+## [1.0.0-rc.1]
 
 ### Upgrade notes
 
@@ -20,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Migrate webhook defaults and owner notices to the product bindings or
   endpoint settings before resuming workers. Remove retired environment
   variables and published keys, and rebuild the config cache. See
-  [Upgrading](UPGRADING.md#to-100-rc1-unreleased).
+  [Upgrading](UPGRADING.md#to-100-rc1).
 
 ### Changed
 
@@ -41,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Send the URL normalised by the guard, including lowercased scheme and host,
+  omitted default ports and percent-encoded path and query text.
+- Skip paused webhook endpoints when selecting a batch so they leave room
+  for other endpoints' deliveries.
 - Report errors reading the product's auto-disable settings and apply the
   package defaults so an unavailable settings source cannot prevent a disable.
 - Require portable visible ASCII webhook ids. Write erasure timestamps in UTC
@@ -50,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
 - `webhook_endpoints.organisation_id` (the fleet's standard tenant column) and
   its snapshot on `webhook_deliveries`; `dispatch(..., organisationId:)` reaches
   only that organisation's endpoints; erasure and export narrow to an
@@ -70,7 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `WebhookSecret::parseAllowingLegacyRaw()`, and the `allow_raw_legacy_secret`
   and `legacy_profiles` configuration keys. Delivery uses Standard Webhooks and
   requires `whsec_` signing secrets. Fresh installs omit
-  `webhook_endpoints.legacy_profile`. See `UPGRADING.md` for existing endpoints.
+  `webhook_endpoints.legacy_profile` and `webhook_endpoint_secrets.is_legacy_raw`.
+  See `UPGRADING.md` for existing endpoints.
 - `OrganisationScopeUnsupportedException`: erasure and export now honour an
   organisation.
 - The package beta upgrade migration. The five create migrations define
@@ -80,6 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Refuse raw ASCII control characters in server and browser URLs, and block
+  IPv4-translated IPv6 addresses for both literal hosts and DNS answers.
 - Document private-network and plain-HTTP access as deployment trust
   exceptions with public-only, HTTPS defaults. `outbound:check` warns when
   either exception is active.
@@ -644,7 +650,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...develop
+[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
 [0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.2...v0.2.0-beta.3

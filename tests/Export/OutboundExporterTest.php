@@ -822,7 +822,6 @@ function exportSeedSecret(WebhookEndpoint $endpoint, string $publicId, string $s
         'endpoint_id' => $endpoint->id,
         'scheme' => 'v1',
         'secret' => encrypt($secretValue, false),
-        'is_legacy_raw' => false,
         'is_primary' => true,
         'created_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:00:00'),
         'updated_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:00:00'),

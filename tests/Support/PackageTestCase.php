@@ -6,6 +6,8 @@ namespace Qiick\Outbound\Tests\Support;
 
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
 use Orchestra\Testbench\Attributes\WithMigration;
 use Orchestra\Testbench\TestCase;
 use Qiick\Outbound\Laravel\OutboundServiceProvider;
@@ -32,6 +34,14 @@ abstract class PackageTestCase extends TestCase
      * @var array<string, mixed>
      */
     protected array $configBeforeBoot = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        Http::preventStrayRequests();
+        Process::preventStrayProcesses();
+    }
 
     /**
      * @param  Application  $app

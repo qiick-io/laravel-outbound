@@ -32,7 +32,6 @@ use Qiick\Outbound\Webhooks\WebhookSecret;
  * @property int $endpoint_id
  * @property WebhookSignatureSchemeEnum $scheme
  * @property string|null $secret
- * @property bool $is_legacy_raw
  * @property string|null $public_key
  * @property string|null $key_ref
  * @property bool $is_primary
@@ -75,15 +74,12 @@ class WebhookEndpointSecret extends Model
     }
 
     /**
-     * Set the canonical `whsec_` value in memory and clear the historical
-     * raw-secret marker when replacing an older row. Does not save.
+     * Set the canonical `whsec_` value in memory. The caller saves it as part
+     * of the secret lifecycle operation.
      */
     public function useSecret(WebhookSecret $secret): static
     {
-        return $this->forceFill([
-            'secret' => $secret->serialized(),
-            'is_legacy_raw' => false,
-        ]);
+        return $this->forceFill(['secret' => $secret->serialized()]);
     }
 
     /**
@@ -128,7 +124,6 @@ class WebhookEndpointSecret extends Model
     {
         return [
             'scheme' => 'v1',
-            'is_legacy_raw' => false,
             'is_primary' => false,
         ];
     }
@@ -141,7 +136,6 @@ class WebhookEndpointSecret extends Model
         return [
             'scheme' => WebhookSignatureSchemeEnum::class,
             'secret' => VersionedEncryptedCast::class,
-            'is_legacy_raw' => 'boolean',
             'is_primary' => 'boolean',
             'expires_at' => 'immutable_datetime',
             'revoked_at' => 'immutable_datetime',

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Ssrf;
 
+use GuzzleHttp\Psr7\Uri;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Symfony\Component\HttpFoundation\IpUtils;
@@ -42,10 +43,15 @@ final class RemoteUrlGuard
     {
         // The guard's setting (ssrf.allow_private_hosts) is the ceiling: a call can only narrow it.
         $allowPrivate = $this->allowPrivateHosts && ($options->allowPrivateHosts ?? true);
-        $trimmed = trim($url);
-        $parsed = $this->parsedUrl($trimmed, $options->httpsOnly || $this->httpsOnly);
-
+        $parsed = $this->parsedUrl($url, $options->httpsOnly || $this->httpsOnly);
         $host = $this->normalizeHost($parsed['host']);
+        // Build from the checked components so PSR-7 encoding and default
+        // port removal cannot change which authority the guard evaluates.
+        $normalizedUrl = (string) Uri::fromParts([
+            ...$parsed,
+            'host' => $this->formatCurlAddress($host),
+            'path' => $parsed['path'] ?? '/',
+        ]);
 
         $this->assertHostAndPortAllowed($host, $parsed['port'], $parsed['scheme'], $options);
 
@@ -57,7 +63,7 @@ final class RemoteUrlGuard
                 throw new UnsafeUrlException('Host is not allowed.');
             }
 
-            return $this->destination($trimmed, $host, $parsed['port'], $host);
+            return $this->destination($normalizedUrl, $host, $parsed['port'], $host);
         }
 
         // Blocked names only when private hosts are off (oidc/signaculum): with
@@ -78,19 +84,27 @@ final class RemoteUrlGuard
             }
         }
 
-        return $this->destination($trimmed, $host, $parsed['port'], $this->preferredPinnedAddress($resolvedAddresses));
+        return $this->destination($normalizedUrl, $host, $parsed['port'], $this->preferredPinnedAddress($resolvedAddresses));
     }
 
     /**
      * Shape, credentials and scheme checks, in that order: a malformed URL is
      * reported as such before any host or policy check can read from it.
      *
-     * @return array{host: string, port: int, scheme: string}
+     * @return array{host: string, port: int, scheme: string, path?: string, query?: string, fragment?: string}
      *
      * @throws UnsafeUrlException
      */
-    private function parsedUrl(string $trimmed, bool $httpsOnly): array
+    private function parsedUrl(string $url, bool $httpsOnly): array
     {
+        // parse_url replaces controls with underscores, and trim can hide them
+        // entirely. Reject them before either operation alters the input.
+        if (preg_match('/[\x00-\x1f\x7f]/', $url) === 1) {
+            throw new UnsafeUrlException('URL is invalid.');
+        }
+
+        $trimmed = trim($url);
+
         if ($trimmed === '') {
             throw new UnsafeUrlException('URL is required.');
         }
@@ -120,9 +134,16 @@ final class RemoteUrlGuard
             throw new UnsafeUrlException('Only http and https URLs are allowed.');
         }
 
+        $port = $parts['port'] ?? ($scheme === 'https' ? self::HTTPS_PORT : self::HTTP_PORT);
+
+        if ($port === 0) {
+            throw new UnsafeUrlException('URL is invalid.');
+        }
+
         return [
+            ...$parts,
             'host' => strtolower($parts['host']),
-            'port' => $parts['port'] ?? ($scheme === 'https' ? self::HTTPS_PORT : self::HTTP_PORT),
+            'port' => $port,
             'scheme' => $scheme,
         ];
     }
@@ -164,7 +185,7 @@ final class RemoteUrlGuard
     }
 
     /**
-     * Browser target the server never connects to. Scheme and credentials only:
+     * Browser target the server never connects to. Check URL syntax and scheme:
      * stops a hostile document from redirecting to javascript: or plain http
      * when httpsOnly is on.
      *
@@ -175,7 +196,7 @@ final class RemoteUrlGuard
         // A browser never connects through this guard; only the shape and the
         // scheme matter, so a hostile document cannot redirect to javascript:
         // or to plain http when httpsOnly is on.
-        $this->parsedUrl(trim($url), $options->httpsOnly || $this->httpsOnly);
+        $this->parsedUrl($url, $options->httpsOnly || $this->httpsOnly);
     }
 
     /**
@@ -278,7 +299,7 @@ final class RemoteUrlGuard
     }
 
     /**
-     * NAT64 / 6to4 / Teredo: the whole prefix is rejected rather than the
+     * IPv4 translation / NAT64 / 6to4 / Teredo: the whole prefix is rejected rather than the
      * embedded IPv4 address extracted and re-checked, so no decoding mistake
      * can let a private address through.
      * IpUtils matches IPv6 prefixes only against IPv6 addresses, so a name or
@@ -549,6 +570,7 @@ final class RemoteUrlGuard
     private static function alwaysBlockedTransitionNetworks(): array
     {
         return [
+            '::ffff:0:0:0/96', // IPv4-translated IPv6 addresses (RFC 2765 §2.1)
             '64:ff9b::/96', // NAT64 well-known prefix (RFC 6052)
             '64:ff9b:1::/48', // local-use NAT64 (RFC 8215); always — embedded metadata via local gateway
             '2002::/16', // 6to4 (RFC 3056) — rejected outright

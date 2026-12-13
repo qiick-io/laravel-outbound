@@ -204,13 +204,11 @@ it('encrypts the secret at rest and casts every secret attribute', function (): 
     $fresh = new WebhookEndpointSecret;
 
     expect($fresh->scheme)->toBe(WebhookSignatureSchemeEnum::V1)
-        ->and($fresh->is_legacy_raw)->toBeFalse()
         ->and($fresh->is_primary)->toBeFalse();
 
     $secret = forceCreateModel($endpoint->secrets()->make(), [
         'secret' => 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw',
         'scheme' => 'v1',
-        'is_legacy_raw' => 1,
         'is_primary' => 1,
         'expires_at' => '2026-11-23 10:00:00',
         'revoked_at' => '2026-11-22 10:00:00',
@@ -225,7 +223,6 @@ it('encrypts the secret at rest and casts every secret attribute', function (): 
         ->and($secret->secret)->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
         ->and($secret->endpoint_id)->toBe($endpoint->id)
         ->and($secret->scheme)->toBe(WebhookSignatureSchemeEnum::V1)
-        ->and($secret->is_legacy_raw)->toBeTrue()
         ->and($secret->is_primary)->toBeTrue()
         ->and($secret->expires_at)->toBeInstanceOf(CarbonImmutable::class)
         ->and($secret->revoked_at)->toBeInstanceOf(CarbonImmutable::class)

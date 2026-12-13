@@ -167,7 +167,7 @@ final class PinnedHttpClient
             }
 
             [$currentUrl, $currentMethod, $snapshot, $includeBody] = $this->nextHop(
-                $currentUrl,
+                $destination->normalizedUrl,
                 $currentMethod,
                 $snapshot,
                 $includeBody,

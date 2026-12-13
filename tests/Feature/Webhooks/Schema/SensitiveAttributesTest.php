@@ -95,11 +95,10 @@ it('never shows a sensitive attribute in arrays or JSON', function (string $mode
 
 it('stores a secret only through useSecret, in canonical whsec_ form', function (): void {
     $secret = WebhookSecret::parse('whsec_'.base64_encode(str_repeat('k', 32)));
-    $endpointSecret = (new WebhookEndpointSecret)->forceFill(['is_legacy_raw' => true]);
+    $endpointSecret = new WebhookEndpointSecret;
 
     expect($endpointSecret->useSecret($secret))->toBe($endpointSecret)
-        ->and($endpointSecret->secret)->toBe($secret->serialized())
-        ->and($endpointSecret->is_legacy_raw)->toBeFalse();
+        ->and($endpointSecret->secret)->toBe($secret->serialized());
 });
 
 it('stores a body only through usePayload, with its tagged SHA-256 hash and byte length', function (): void {
