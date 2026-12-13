@@ -7,9 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.0-rc.1]
-
-<!-- The release PR adds the publication date and switches the compare links to the RC tag. -->
+## [1.0.0-rc.1] - 2026-12-13
 
 ### Upgrade notes
 
@@ -21,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   endpoint settings before resuming workers. Remove retired environment
   variables and published keys, and rebuild the config cache. See
   [Upgrading](UPGRADING.md#to-100-rc1).
+- The RC freezes published migrations. Later upgrades use additive, lossless
+  migrations with a tested path from the previous release.
 
 ### Changed
 
@@ -654,8 +654,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/commits/develop
-[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...develop
+[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
 [0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.2...v0.2.0-beta.3

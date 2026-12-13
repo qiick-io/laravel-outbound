@@ -4,7 +4,8 @@ The deprecation policy below governs the public API. Everything else in `src/` i
 
 ## Frozen contracts other packages build on
 
-`qiick/laravel-oidc` and `qiick/laravel-mcp-oauth` require these at 1.0; they change only in a major release.
+`qiick/laravel-oidc` and `qiick/laravel-mcp-oauth` build on these contracts.
+They freeze at `1.0.0-rc.1` and change incompatibly only in a major release.
 
 - **URL guard:** `RemoteUrlGuard::authorize()`, `tryAuthorize()` (`['ok' => true, 'destination' => AuthorizedDestination]` or `['ok' => false, 'reason' => string]`) and `assertBrowserUrlIsSafe()`, with `UrlGuardOptions`, `PortPolicyContract`, `UnsafeUrlException` and the `HostResolverContract` / `MetadataPolicyContract` seams. What it refuses is the contract (README, "Threat model", and `docs/security-checklist.md`); the order of its checks and the wording of a `reason` are not. A policy can only add blocked hosts.
   `AuthorizedDestination::normalizedUrl` uses a lowercased scheme and canonical host, elides the default port, and percent-encodes path, query and fragment bytes as needed. The pinned client sends that URL, with any first-hop query parameters supplied by the caller.

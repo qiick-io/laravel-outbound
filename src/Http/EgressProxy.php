@@ -6,6 +6,7 @@ namespace Qiick\Outbound\Http;
 
 use InvalidArgumentException;
 use LogicException;
+use SensitiveParameterValue;
 
 /**
  * The deployment's egress proxy (`outbound.http.egress_proxy`): a filtering
@@ -25,20 +26,19 @@ use LogicException;
 final class EgressProxy
 {
     /**
-     * The URLs with their credentials, kept outside the instances: dump(),
-     * dd(), Telescope, an `(array)` cast and var_export() read every
-     * instance property, whatever __debugInfo() says.
+     * Keep the transport URL opaque when a diagnostic tool inspects
+     * instance properties directly instead of using __debugInfo().
      *
-     * @var \WeakMap<self, string>|null
+     * @var SensitiveParameterValue<string>
      */
-    private static ?\WeakMap $urlsByProxy = null;
+    private readonly SensitiveParameterValue $transportUrl;
 
     private function __construct(
         #[\SensitiveParameter]
         string $url,
         private readonly string $redactedUrl,
     ) {
-        self::urlsByProxy()[$this] = $url;
+        $this->transportUrl = new SensitiveParameterValue($url);
     }
 
     /**
@@ -74,7 +74,7 @@ final class EgressProxy
      */
     public function url(): string
     {
-        return self::urlsByProxy()[$this];
+        return $this->transportUrl->getValue();
     }
 
     public function __toString(): string
@@ -100,18 +100,8 @@ final class EgressProxy
         throw new LogicException('An egress proxy must not be serialized.');
     }
 
-    /**
-     * A clone would have no URL: the map holds the original only.
-     */
+    /** Keep control of how objects holding proxy credentials are created. */
     private function __clone() {}
-
-    /**
-     * @return \WeakMap<self, string>
-     */
-    private static function urlsByProxy(): \WeakMap
-    {
-        return self::$urlsByProxy ??= new \WeakMap;
-    }
 
     /**
      * The message never repeats the value, which may hold credentials.

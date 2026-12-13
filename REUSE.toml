@@ -2,6 +2,6 @@ version = 1
 
 [[annotations]]
 path = ["**"]
-precedence = "aggregate"
+precedence = "closest"
 SPDX-FileCopyrightText = "2026 qiick.io"
 SPDX-License-Identifier = "MIT"

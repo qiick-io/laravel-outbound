@@ -70,7 +70,7 @@ it('flags former signing column types even after the tables are migrated', funct
     }
 
     $check->assertFailed();
-});
+})->group('schema-validation');
 
 it('gives the probe a short TTL and releases the claim on success', function (): void {
     $cache = new class extends ArrayStore
@@ -132,7 +132,7 @@ it('fails on a webhook schema from an older beta, naming each column and the fix
         ->expectsOutput("database: column webhook_delivery_attempts.response_excerpt was dropped; {$fix}")
         ->expectsOutput("database: index on webhook_delivery_attempts (trace_id) is missing; {$fix}")
         ->assertFailed();
-});
+})->group('schema-validation');
 
 it('fails on the latest beta organisation schema even though all webhook tables exist', function (): void {
     Schema::table('webhook_endpoints', function (Blueprint $table): void {
@@ -150,7 +150,7 @@ it('fails on the latest beta organisation schema even though all webhook tables 
         ->expectsOutputToContain('database: index on webhook_endpoints (organisation_id) is missing')
         ->expectsOutputToContain('database: index on webhook_deliveries (organisation_id, subject_public_id) is missing')
         ->assertFailed();
-});
+})->group('schema-validation');
 
 it('requires the delivery organisation index to lead with the organisation', function (): void {
     Schema::table('webhook_deliveries', function (Blueprint $table): void {
@@ -169,7 +169,7 @@ it('fails on a missing webhook table, naming it', function (): void {
     $this->artisan('outbound:check')
         ->expectsOutput('database: table webhook_delivery_attempts is missing (run the migrations).')
         ->assertFailed();
-});
+})->group('schema-validation');
 
 it('inspects every package model table on its connection', function (string $table): void {
     $originalConnection = DB::getDefaultConnection();

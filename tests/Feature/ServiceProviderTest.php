@@ -5,6 +5,8 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
@@ -34,6 +36,18 @@ use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookIdClaim;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
+
+it('blocks stray HTTP requests and processes on each test application', function (): void {
+    expect(Http::preventingStrayRequests())->toBeTrue()
+        ->and(Process::preventingStrayProcesses())->toBeTrue()
+        ->and(Process::isRecording())->toBeTrue();
+
+    $this->refreshApplication();
+
+    expect(Http::preventingStrayRequests())->toBeTrue()
+        ->and(Process::preventingStrayProcesses())->toBeTrue()
+        ->and(Process::isRecording())->toBeTrue();
+});
 
 it('merges the package defaults into the outbound config', function (): void {
     expect(config('outbound'))->toMatchArray([

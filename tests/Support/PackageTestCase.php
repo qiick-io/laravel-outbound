@@ -35,11 +35,16 @@ abstract class PackageTestCase extends TestCase
      */
     protected array $configBeforeBoot = [];
 
-    protected function setUp(): void
+    /**
+     * Reapply the guards when a test rebuilds the container or facades.
+     */
+    protected function refreshApplication(): void
     {
-        parent::setUp();
+        parent::refreshApplication();
 
         Http::preventStrayRequests();
+        // Laravel only refuses an unmatched process while recording fakes.
+        Process::fake([]);
         Process::preventStrayProcesses();
     }
 
