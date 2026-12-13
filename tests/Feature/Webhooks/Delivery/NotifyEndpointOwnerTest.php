@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Contracts\Notifications\Dispatcher as NotificationDispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Foundation\Auth\User;
@@ -271,6 +272,7 @@ it('emails the recipients a product binds instead of the creator', function (): 
 
 it('emails nobody when the bound recipients are none', function (): void {
     $ownerId = ownerUserId();
+    $this->mock(NotificationDispatcher::class)->shouldNotReceive('send');
     app()->instance(WebhookEndpointNoticeRecipientsContract::class, new class implements WebhookEndpointNoticeRecipientsContract
     {
         public function recipientsFor(WebhookEndpoint $endpoint): iterable

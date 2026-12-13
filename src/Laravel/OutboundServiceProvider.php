@@ -29,6 +29,7 @@ use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Delivery\WebhookEndpointDisableSettingsData;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\EgressProxy;
@@ -36,6 +37,7 @@ use Qiick\Outbound\Http\HttpRequestOptions;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
+use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Retry\SystemRandomizer;
 use Qiick\Outbound\Ssrf\DnsHostResolver;
@@ -203,7 +205,10 @@ final class OutboundServiceProvider extends ServiceProvider
         });
 
         $this->app->singleton(EndpointDisablePolicy::class, static fn (Application $app): EndpointDisablePolicy => new EndpointDisablePolicy(
-            $app->bound(WebhookEndpointDisableSettingsContract::class) ? $app->make(WebhookEndpointDisableSettingsContract::class) : null,
+            // Resolve scoped product bindings per decision, including in long-lived workers.
+            static fn (WebhookEndpoint $endpoint): ?WebhookEndpointDisableSettingsData => $app->bound(WebhookEndpointDisableSettingsContract::class)
+                ? $app->make(WebhookEndpointDisableSettingsContract::class)->settingsFor($endpoint)
+                : null,
         ));
 
         $this->app->singleton(UserPublicIdResolverContract::class, DatabaseUserPublicIdResolver::class);

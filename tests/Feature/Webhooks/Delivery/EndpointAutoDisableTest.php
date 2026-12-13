@@ -164,6 +164,26 @@ it('reads the product thresholds once for the failure decision and guarded updat
     expect($endpoint->refresh()->disabled_reason)->toBe(WebhookEndpointDisabledReasonEnum::AutoFailure);
 });
 
+it('resolves scoped product settings again in a long-lived delivery coordinator', function (): void {
+    $isAutoDisableEnabled = false;
+    $this->app->scoped(WebhookEndpointDisableSettingsContract::class, static function () use (&$isAutoDisableEnabled): WebhookEndpointDisableSettingsContract {
+        $settings = Mockery::mock(WebhookEndpointDisableSettingsContract::class);
+        $settings->shouldReceive('settingsFor')->once()->andReturn(new WebhookEndpointDisableSettingsData(isEnabled: $isAutoDisableEnabled));
+
+        return $settings;
+    });
+    $endpoint = failingEndpoint();
+    $this->transfer->respond(410)->respond(410);
+
+    sendOneAttempt();
+    expect($endpoint->refresh()->is_active)->toBeTrue();
+
+    $isAutoDisableEnabled = true;
+    $this->app->forgetScopedInstances();
+    sendOneAttempt('msg_2');
+    expect($endpoint->refresh()->disabled_reason)->toBe(WebhookEndpointDisabledReasonEnum::GoneHttp410);
+});
+
 it('does not decide on an attempt another worker already recorded', function (): void {
     // Already failing: a 410 the worker did record would disable it.
     $endpoint = failingEndpoint(['consecutive_failures' => 3, 'failing_since' => '2026-11-22 10:00:00']);
