@@ -31,6 +31,7 @@ use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\UnsupportedWebhookIdCacheStoreException;
 use Qiick\Outbound\Webhooks\WebhookException;
+use Qiick\Outbound\Webhooks\WebhookIdClaim;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
 
@@ -429,3 +430,37 @@ it('refuses a malformed boolean or integer variable instead of casting it', func
 it('does not register the deprecated delivery status alias', function (): void {
     expect(class_exists('Qiick\\Outbound\\Delivery\\DeliveryStatus', false))->toBeFalse();
 });
+
+it('validates the webhook replay tolerance at boot', function (int $seconds, bool $isAllowed): void {
+    putenv("OUTBOUND_WEBHOOK_TOLERANCE_SECONDS={$seconds}");
+
+    try {
+        if ($isAllowed) {
+            $this->refreshApplication();
+            expect(config('outbound.webhooks.replay_tolerance_seconds'))->toBe($seconds);
+            $secret = WebhookSecret::generate();
+            $now = CarbonImmutable::parse('2026-12-01 10:00:00', 'UTC');
+            $timestamp = $now->getTimestamp() - $seconds;
+            $signedWebhook = $this->app->make(StandardWebhookSigner::class)->sign('msg_tolerance', $timestamp, '{}', [$secret]);
+            $verifier = $this->app->make(StandardWebhookVerifier::class);
+            $verify = static fn (CarbonImmutable $receivedAt): WebhookIdClaim => $verifier->verify(
+                '{}', 'msg_tolerance', (string) $timestamp, $signedWebhook->headers['webhook-signature'], [$secret], $receivedAt, 'tolerance-test',
+            );
+
+            expect(fn () => $verify($now->addSecond()))->toThrow(WebhookException::class, 'outside the replay tolerance window')
+                ->and($verify($now))->toBeInstanceOf(WebhookIdClaim::class);
+        } else {
+            expect(fn () => $this->refreshApplication())->toThrow(
+                InvalidArgumentException::class, 'OUTBOUND_WEBHOOK_TOLERANCE_SECONDS) must be between 1 and 3600 seconds.',
+            );
+        }
+    } finally {
+        putenv('OUTBOUND_WEBHOOK_TOLERANCE_SECONDS');
+        $this->refreshApplication();
+    }
+})->with([
+    'zero seconds' => [0, false],
+    'minimum' => [1, true],
+    'maximum' => [3600, true],
+    'above the maximum' => [3601, false],
+]);

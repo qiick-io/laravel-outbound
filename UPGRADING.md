@@ -20,6 +20,10 @@ on a beta.
 If the product owns populated tables, keep the data and bring the schema up
 to date with product migrations.
 
+If the database already ran `2026_12_04_000001_upgrade_beta_webhook_schema`,
+its entry in the `migrations` table is harmless for future upgrades. You can
+remove that history entry after verifying the schema with `outbound:check`.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.
@@ -89,6 +93,10 @@ to date with product migrations.
   explicit request options. Remove `OUTBOUND_MAX_REDIRECTS` and
   `outbound.http.max_redirects`. For calls that need redirects, set
   `followRedirects` and a positive `maxRedirects` in the request options.
+  `outbound:check` warns when either transport exception is active.
+- **Inbound timestamp tolerance.** Set `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS`
+  or `outbound.webhooks.replay_tolerance_seconds` to an integer from 1 to 3600
+  seconds. Boot refuses values outside that range. The default is 300 seconds.
 - **Delivery limits.** The endpoint's overrides are bounded by
   `outbound.webhooks.max_attempts` and `outbound.webhooks.max_concurrency`,
   both defaulting to 10. Encrypted bodies for named subjects expire within

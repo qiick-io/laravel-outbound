@@ -52,7 +52,8 @@ and 10 consecutive failures. A product can bind
 endpoint's authorised product settings. It supplies
 `WebhookEndpointDisableSettingsData` for each recorded receiver failure.
 Both thresholds must be at least one. Return null to use the package defaults when
-settings are unavailable. An explicit `webhook_endpoints.auto_disable`
+settings are unavailable. The worker reports exceptions raised while resolving
+settings and uses those same defaults. An explicit `webhook_endpoints.auto_disable`
 value overrides `isEnabled`. When enabled, HTTP 410 disables immediately.
 The same threshold values guard the atomic update against concurrent success.
 
@@ -180,8 +181,11 @@ the deployment requires a broader network policy.
 
 | Deployment exception | Default | When the host supplies it |
 | --- | --- | --- |
-| `OUTBOUND_ALLOW_PRIVATE_HOSTS` | `false` | A deployment intentionally routes Outbound to internal peers. This sets the package-wide ceiling. A webhook endpoint also needs explicit product-side opt-in. Non-webhook callers inherit the ceiling and can narrow it per call. The guard still blocks cloud metadata and prohibited address types. |
-| `OUTBOUND_HTTPS_ONLY` | `true` | A deployment with a legacy peer that can only speak HTTP may set `false`. This relaxes the package-wide scheme requirement. Callers and endpoints can still require HTTPS. |
+| `OUTBOUND_ALLOW_PRIVATE_HOSTS` | `false` | A deployment intentionally routes Outbound to internal peers. This sets the package-wide ceiling. A webhook endpoint also needs explicit product-side opt-in. Non-webhook callers inherit the ceiling and can narrow it per call. The guard still blocks cloud metadata and prohibited address types. `outbound:check` warns when this exception is active. |
+| `OUTBOUND_HTTPS_ONLY` | `true` | A deployment with a legacy peer that can only speak HTTP may set `false`. This relaxes the package-wide scheme requirement. Callers and endpoints can still require HTTPS. `outbound:check` warns when this exception is active. |
+| `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` | `300` | Override only for a deployment with a different acceptable clock skew. The tolerance applies to past and future timestamps. Boot accepts integers from 1 to 3600 seconds. A wider window accepts older signed messages and retains id claims longer. |
+| `OUTBOUND_EGRESS_PROXY` | unset | Use a deployment-managed filtering forward proxy when outbound traffic must pass through it. The guard still authorises and pins each destination. |
+| `OUTBOUND_PREVIOUS_KEYS` | unset | Provide old keys during an encryption key-size change when they cannot go in Laravel's `APP_PREVIOUS_KEYS`. Keep them available until `outbound:reencrypt` succeeds and retained backups have a recovery path. |
 | `OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL` | unset | A host with an endpoint management page can provide its URL template for email links. With no template, the notification has no link. |
 
 Other environment-backed entries below control deployment wiring, resource
@@ -229,7 +233,7 @@ honours `Retry-After` on 429, 502, 503 and 504 within its retry budget.
 - `outbound:work-deliveries {--limit=50} {--max-seconds=}`: sends the due attempts.
 - `outbound:prune-deliveries {--dry-run}`: clears expired bodies and deletes settled rows past their retention; scheduled by the package daily on one server unless `outbound.webhooks.schedule` is off.
 - `outbound:reencrypt {--dry-run}`: rewrites encrypted secrets, headers and bodies that are not under the current envelope, `APP_KEY` and `app.cipher`; exit `1` when a row cannot be decrypted (README, "Encryption at rest and key rotation").
-- `outbound:check`: the deploy check (exit `1` on any problem, including an old command name still scheduled). The beta names `outbound:webhooks:work` and `outbound:webhooks:prune` were removed in `1.0.0-rc.1`; the check names their replacement.
+- `outbound:check` exits `1` on deploy problems, including old command names still scheduled. It reports active private-network and plain-HTTP exceptions as warnings. It also names the replacements for `outbound:webhooks:work` and `outbound:webhooks:prune`.
 
 ## Events
 

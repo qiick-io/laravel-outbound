@@ -96,8 +96,9 @@ configured users table are missing, when a webhook table still has the
 columns of an older beta, or when the cache cannot atomically
 release a webhook id claim by its owner. It also flags schedules
 that still use the removed beta name `outbound:webhooks:work` or
-`outbound:webhooks:prune`, with the replacement. A config value of the wrong type already
-stops the boot, naming the key.
+`outbound:webhooks:prune`, with the replacement. Active private-network
+and plain-HTTP exceptions appear as warnings. Boot refuses invalid
+config and names the key.
 
 ## Public API
 
@@ -832,7 +833,7 @@ first release candidate.
 | `outbound.http.total_deadline_seconds` | `OUTBOUND_TOTAL_DEADLINE_SECONDS` | `30` |
 | `outbound.http.max_response_bytes` | `OUTBOUND_MAX_RESPONSE_BYTES` | `1048576` |
 | `outbound.http.egress_proxy` | `OUTBOUND_EGRESS_PROXY` | `null` |
-| `outbound.webhooks.replay_tolerance_seconds` | `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` | `300` |
+| `outbound.webhooks.replay_tolerance_seconds` | `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` | `300` (1–3600 seconds) |
 | `outbound.webhooks.max_payload_bytes` | `OUTBOUND_WEBHOOK_MAX_PAYLOAD_BYTES` | `1048576` |
 | `outbound.webhooks.max_signatures` | `OUTBOUND_WEBHOOK_MAX_SIGNATURES` | `8` |
 | `outbound.webhooks.max_secrets` | `OUTBOUND_WEBHOOK_MAX_SECRETS` | `4` |

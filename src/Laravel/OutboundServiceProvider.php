@@ -57,6 +57,10 @@ use Qiick\Outbound\Webhooks\WebhookException;
  */
 final class OutboundServiceProvider extends ServiceProvider
 {
+    private const int MIN_WEBHOOK_REPLAY_TOLERANCE_SECONDS = 1;
+
+    private const int MAX_WEBHOOK_REPLAY_TOLERANCE_SECONDS = 3_600;
+
     /** @var array<mixed>|null */
     private ?array $defaults = null;
 
@@ -150,7 +154,7 @@ final class OutboundServiceProvider extends ServiceProvider
             $config = $app->make(ConfigRepository::class);
 
             return new StandardWebhookVerifier(
-                replayToleranceSeconds: $this->configInt($config, 'outbound.webhooks.replay_tolerance_seconds'),
+                replayToleranceSeconds: $this->webhookReplayToleranceSeconds($config),
                 maxPayloadBytes: $this->configInt($config, 'outbound.webhooks.max_payload_bytes'),
                 maxSignatures: $this->configInt($config, 'outbound.webhooks.max_signatures'),
                 maxSecrets: $this->configInt($config, 'outbound.webhooks.max_secrets'),
@@ -270,8 +274,9 @@ final class OutboundServiceProvider extends ServiceProvider
         $this->app->make(PinnedHttpClient::class);
         // The other services are built on first use, after a test or a
         // product has changed the config or a binding; their values are
-        // checked here against their shipped types.
+        // checked here against their shipped types and security limits.
         $this->assertConfigTypes($config);
+        $this->webhookReplayToleranceSeconds($config);
 
         // A disabled published default is harmless. Active settings must
         // be removed explicitly so a deployment cannot silently lose its format.
@@ -414,6 +419,25 @@ final class OutboundServiceProvider extends ServiceProvider
                 throw new InvalidArgumentException("{$key} was removed. Update config/outbound.php and rebuild the config cache. See UPGRADING.md for webhook settings.");
             }
         }
+    }
+
+    /**
+     * Bound the time a signed message can remain eligible for verification,
+     * including when the verifier has yet to be resolved.
+     */
+    private function webhookReplayToleranceSeconds(ConfigRepository $config): int
+    {
+        $seconds = $this->configInt($config, 'outbound.webhooks.replay_tolerance_seconds');
+
+        if ($seconds < self::MIN_WEBHOOK_REPLAY_TOLERANCE_SECONDS || $seconds > self::MAX_WEBHOOK_REPLAY_TOLERANCE_SECONDS) {
+            throw new InvalidArgumentException(sprintf(
+                'outbound.webhooks.replay_tolerance_seconds (OUTBOUND_WEBHOOK_TOLERANCE_SECONDS) must be between %d and %d seconds.',
+                self::MIN_WEBHOOK_REPLAY_TOLERANCE_SECONDS,
+                self::MAX_WEBHOOK_REPLAY_TOLERANCE_SECONDS,
+            ));
+        }
+
+        return $seconds;
     }
 
     /**

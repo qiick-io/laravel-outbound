@@ -100,6 +100,7 @@ return [
 
     'webhooks' => [
 
+        // Clock skew accepted on either side of the current time, limited to 1–3600 seconds.
         'replay_tolerance_seconds' => $integer(env('OUTBOUND_WEBHOOK_TOLERANCE_SECONDS', 300)),
 
         'max_payload_bytes' => $integer(env('OUTBOUND_WEBHOOK_MAX_PAYLOAD_BYTES', 1_048_576)),

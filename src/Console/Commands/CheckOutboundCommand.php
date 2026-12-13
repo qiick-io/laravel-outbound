@@ -41,6 +41,14 @@ final class CheckOutboundCommand extends Command
 
     public function handle(Schedule $schedule): int
     {
+        if (config('outbound.ssrf.https_only') === false) {
+            $this->warn('WARNING OUTBOUND_HTTPS_ONLY=false allows unencrypted HTTP requests.');
+        }
+
+        if (config('outbound.ssrf.allow_private_hosts') === true) {
+            $this->warn('WARNING OUTBOUND_ALLOW_PRIVATE_HOSTS=true allows requests to private-network destinations.');
+        }
+
         // A failed database-backed cache query can abort the current
         // transaction on PostgreSQL. Inspect the schema before the probe.
         $problems = [...$this->tableProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
@@ -175,7 +183,7 @@ final class CheckOutboundCommand extends Command
     private function schemaDriftProblems(string $table, Builder $schema): array
     {
         $columnsByName = array_column($schema->getColumns($table), null, 'name');
-        $fix = 'run the migrations and see UPGRADING.md if the problem persists.';
+        $fix = 'see UPGRADING.md#upgrading-from-a-beta for a beta reset or product-owned migrations.';
         $problems = [];
 
         // The columns added or changed since beta.4 can all be null.

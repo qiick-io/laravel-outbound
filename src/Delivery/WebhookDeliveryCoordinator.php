@@ -266,7 +266,15 @@ final class WebhookDeliveryCoordinator
         // package's side, decides nothing.
         if ($isRecorded && $isReceiverOutcome && ! $isSuccess) {
             $endpoint->refresh();
-            $disableSettings = $this->disablePolicy->settingsFor($endpoint);
+
+            try {
+                $disableSettings = $this->disablePolicy->settingsFor($endpoint);
+            } catch (Throwable $settingsException) {
+                // A failed settings read must not leave a gone endpoint active.
+                $this->exceptionHandler->report($settingsException);
+                $disableSettings = new WebhookEndpointDisableSettingsData;
+            }
+
             $disableReason = $this->disablePolicy->reasonToDisable($endpoint, $httpStatus, $attemptedAt, $disableSettings);
 
             if ($disableReason !== null) {

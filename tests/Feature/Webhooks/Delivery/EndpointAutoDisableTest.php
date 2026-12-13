@@ -184,6 +184,30 @@ it('resolves scoped product settings again in a long-lived delivery coordinator'
     expect($endpoint->refresh()->disabled_reason)->toBe(WebhookEndpointDisabledReasonEnum::GoneHttp410);
 });
 
+it('reports a product settings failure and still applies the package disable policy', function (Closure $readSettings, string $exceptionClass, int $status, WebhookEndpointDisabledReasonEnum $reason): void {
+    $settings = Mockery::mock(WebhookEndpointDisableSettingsContract::class);
+    $settings->shouldReceive('settingsFor')->once()->andReturnUsing($readSettings);
+    $this->app->instance(WebhookEndpointDisableSettingsContract::class, $settings);
+    $this->mock(ExceptionHandler::class)->shouldReceive('report')->once()
+        ->with(Mockery::on(static fn (Throwable $exception): bool => $exception instanceof $exceptionClass));
+    $endpoint = failingEndpoint(['consecutive_failures' => 9, 'failing_since' => '2026-11-18 10:00:00']);
+    $this->transfer->respond($status);
+
+    sendOneAttempt();
+
+    expect($endpoint->refresh()->disabled_reason)->toBe($reason);
+    Event::assertDispatchedTimes(WebhookEndpointDisabledEvent::class, 1);
+})->with([
+    'unreadable settings on 410' => [
+        static fn () => throw new RuntimeException('Product settings are unavailable.'),
+        RuntimeException::class, 410, WebhookEndpointDisabledReasonEnum::GoneHttp410,
+    ],
+    'invalid thresholds on a sustained failure' => [
+        static fn () => new WebhookEndpointDisableSettingsData(noSuccessDays: 0),
+        InvalidArgumentException::class, 500, WebhookEndpointDisabledReasonEnum::AutoFailure,
+    ],
+]);
+
 it('does not decide on an attempt another worker already recorded', function (): void {
     // Already failing: a 410 the worker did record would disable it.
     $endpoint = failingEndpoint(['consecutive_failures' => 3, 'failing_since' => '2026-11-22 10:00:00']);

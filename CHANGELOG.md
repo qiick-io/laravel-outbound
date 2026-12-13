@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Report errors reading the product's auto-disable settings and apply the
+  package defaults so an unavailable settings source cannot prevent a disable.
 - Require portable visible ASCII webhook ids. Write erasure timestamps in UTC
   and honour explicitly named timezones when parsing a model date.
 - Retry transient lease conflicts and continue the worker batch if a claim
@@ -75,7 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Document private-network and plain-HTTP access as deployment trust
-  exceptions with public-only, HTTPS defaults.
+  exceptions with public-only, HTTPS defaults. `outbound:check` warns when
+  either exception is active.
+- Refuse webhook timestamp tolerances outside 1–3600 seconds at boot. The
+  default remains 300 seconds.
 - Require Guzzle `^7.17.4 || ^8.6.4` to include the fix for
   [PKSA-3vmw-783p-b41f](https://github.com/guzzle/guzzle/security/advisories/GHSA-q8xj-qg45-4pvq).
 - Encrypted columns (`secret`, `headers`, `payload`) name their envelope
