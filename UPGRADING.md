@@ -70,6 +70,8 @@ The disposable beta reset ends with the RC.
 
 ## To 1.0.0-rc.1
 
+- **PHP.** Update the web, CLI and queue worker runtimes to PHP 8.4 or later
+  before installing this release.
 - **Guzzle.** Run `composer update guzzlehttp/guzzle` if the app still locks a
   release below 7.17.4 on the 7.x line or 8.6.4 on the 8.x line.
 - **Reset disposable beta tables.** The five create migrations define the RC
@@ -470,5 +472,4 @@ reached.
 
 - Externa legacy `X-Externa-*` webhook headers: dual-send with Standard Webhooks
   for **6 months or two minor releases, whichever is longer** (core-hardening
-  decision, 2026-11-20). Pair with `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET`
-  until secrets are `whsec_`.
+  decision, 2026-11-20).

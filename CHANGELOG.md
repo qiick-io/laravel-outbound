@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Raise the minimum PHP version from 8.3 to 8.4.
 - Require HTTPS by default and use the configured HTTP timeouts when the
   container client sends without explicit request options.
 - Bound endpoint attempts and concurrency by deployment settings. Set payload
@@ -93,6 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Document private-network and plain-HTTP access as deployment trust
   exceptions with public-only, HTTPS defaults. `outbound:check` warns when
   either exception is active.
+- Store each egress proxy's transport URL in an instance-local PHP
+  `SensitiveParameterValue`. This replaces the process-wide weak map and
+  keeps credentials redacted in diagnostic output.
 - Refuse webhook timestamp tolerances outside 1–3600 seconds at boot. The
   default remains 300 seconds.
 - Require Guzzle `^7.17.4 || ^8.6.4` to include the fix for
@@ -116,8 +120,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Qiick\Outbound\Delivery\DeliveryStatus` must drain before upgrading.
 
 ### Changed
-
-- Require PHP 8.4 or later.
 
 - **Public class names follow the qiick suffixes** before 1.0. Interfaces are
   now `HostResolverContract`, `JitterSourceContract`, `PortPolicyContract`,
