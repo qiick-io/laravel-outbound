@@ -117,7 +117,8 @@ remove that history entry after verifying the schema with `outbound:check`.
   bodies, and rotate or convert raw signing keys. To keep the same key bytes,
   prepend `whsec_` to the stored base64 and validate it with `WebhookSecret::parse()`.
   Fresh installs omit `webhook_endpoints.legacy_profile` and
-  `webhook_endpoint_secrets.is_legacy_raw`. For a database carried forward
+  `webhook_endpoint_secrets.is_legacy_raw`. An endpoint with a non-null
+  `legacy_profile` is refused at send time. For a database carried forward
   from beta, remove both columns through a product migration after migrating
   the receiver and converting or rotating the signing keys.
 

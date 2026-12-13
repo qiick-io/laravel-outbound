@@ -90,6 +90,7 @@ it('sends the same canonical URL the guard authorises', function (string $url, s
     $resolver = new FakeHostResolver(answers: [
         'example.test' => ['93.184.216.34'],
         'xn--exmple-cua.test' => ['93.184.216.34'],
+        'xn--wgv71a.test' => ['93.184.216.34'],
     ]);
     $transfer = new RecordingTransferHandler;
     $destination = (new RemoteUrlGuard($resolver))->authorize($url);
@@ -110,6 +111,9 @@ it('sends the same canonical URL the guard authorises', function (string $url, s
     'HTTP default port' => ['http://example.test:80/receive', 'http://example.test/receive', 'example.test', 80],
     'space in path' => ['https://example.test/a b', 'https://example.test/a%20b', 'example.test', 443],
     'UTF-8 path' => ['https://example.test/é', 'https://example.test/%C3%A9', 'example.test', 443],
+    'multibyte path and query' => ['https://example.test/日本/hook?名=文&encoded=%2F', 'https://example.test/%E6%97%A5%E6%9C%AC/hook?%E5%90%8D=%E6%96%87&encoded=%2F', 'example.test', 443],
+    'UTF-8 continuation bytes in path and fragment' => ['https://example.test/À#日本', 'https://example.test/%C3%80#%E6%97%A5%E6%9C%AC', 'example.test', 443],
+    'IDN with multibyte path' => ['https://日本.test/日本', 'https://xn--wgv71a.test/%E6%97%A5%E6%9C%AC', 'xn--wgv71a.test', 443],
     'brackets in query' => ['https://example.test/x?a=[1]', 'https://example.test/x?a=%5B1%5D', 'example.test', 443],
     'braces in path' => ['https://example.test/{tenant}/hook', 'https://example.test/%7Btenant%7D/hook', 'example.test', 443],
     'IDN and existing encoding' => ['https://exämple.test:8443/a%2Fb?value=a%20b#é', 'https://xn--exmple-cua.test:8443/a%2Fb?value=a%20b#%C3%A9', 'xn--exmple-cua.test', 8443],
@@ -131,6 +135,37 @@ it('resolves a relative redirect from the canonical URL sent on the previous hop
     expect($response->status())->toBe(200)
         ->and((string) $transfer->requests[1]->getUri())->toBe('https://example.test/base/next%20path');
 });
+
+it('preserves the method, credentials and body across equivalent redirect origins', function (string $start, string $location, string $canonicalHost, string $canonicalLocation): void {
+    $resolver = (new FakeHostResolver)->queue($canonicalHost, [['93.184.216.34'], ['93.184.216.35']]);
+    $transfer = (new RecordingTransferHandler)->respond(307, ['Location' => $location]);
+
+    pinnedClient($resolver, transferHandler: $transfer)->send('POST', $start, static function (OutboundRequest $request): void {
+        $request->withHeader('Authorization', 'Bearer example')->withBody('body', 'text/plain');
+    }, new HttpRequestOptions(followRedirects: true, maxRedirects: 1));
+
+    $request = $transfer->requests[1];
+
+    expect((string) $request->getUri())->toBe($canonicalLocation)
+        ->and($request->getMethod())->toBe('POST')
+        ->and($request->getHeaderLine('Authorization'))->toBe('Bearer example')
+        ->and((string) $request->getBody())->toBe('body')
+        ->and($transfer->transportOptions[1]['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.35:443']);
+})->with([
+    'root dot' => ['https://example.test./start', 'https://EXAMPLE.test.:443/next', 'example.test', 'https://example.test/next'],
+    'Unicode host' => ['https://xn--bcher-kva.example/start', 'https://bücher.example/日本?名=文', 'xn--bcher-kva.example', 'https://xn--bcher-kva.example/%E6%97%A5%E6%9C%AC?%E5%90%8D=%E6%96%87'],
+]);
+
+it('keeps redirects with a distinct canonical host or port cross-origin', function (string $location): void {
+    $resolver = new FakeHostResolver(answers: ['example.test' => ['93.184.216.34'], 'other.test' => ['93.184.216.34']]);
+    $transfer = (new RecordingTransferHandler)->respond(307, ['Location' => $location]);
+
+    expect(fn () => pinnedClient($resolver, transferHandler: $transfer)->send(
+        'POST', 'https://example.test/start', noopConfigure(),
+        new HttpRequestOptions(followRedirects: true, maxRedirects: 1),
+    ))->toThrow(OutboundHttpException::class, 'Cross-origin redirect is not allowed.')
+        ->and($transfer->requests)->toHaveCount(1);
+})->with(['https://other.test./next', 'https://example.test.:8443/next']);
 
 it('applies timeouts from HttpRequestOptions', function (): void {
     Http::fake(['https://example.test/' => Http::response('{}', 200)]);

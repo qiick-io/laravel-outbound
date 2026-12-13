@@ -17,6 +17,7 @@ use Illuminate\Http\Client\Response;
 use InvalidArgumentException;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\UriInterface;
 use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Events\OutboundRequestBlockedEvent;
 use Qiick\Outbound\Ssrf\AuthorizedDestination;
@@ -129,7 +130,7 @@ final class PinnedHttpClient
                 $destination = $this->guard->authorize($currentUrl, $options->urlOptions);
             } catch (UnsafeUrlException $unsafeUrl) {
                 // The host and the reason only: a path or a query can carry a token.
-                $this->events?->dispatch(new OutboundRequestBlockedEvent((string) parse_url($currentUrl, PHP_URL_HOST), $unsafeUrl->getMessage()));
+                $this->events?->dispatch(new OutboundRequestBlockedEvent(RemoteUrlGuard::parseUrlBytes($currentUrl)['host'] ?? '', $unsafeUrl->getMessage()));
 
                 throw $unsafeUrl;
             }
@@ -167,7 +168,7 @@ final class PinnedHttpClient
             }
 
             [$currentUrl, $currentMethod, $snapshot, $includeBody] = $this->nextHop(
-                $destination->normalizedUrl,
+                $destination,
                 $currentMethod,
                 $snapshot,
                 $includeBody,
@@ -188,7 +189,7 @@ final class PinnedHttpClient
      * @throws OutboundHttpException
      */
     private function nextHop(
-        string $currentUrl,
+        AuthorizedDestination $destination,
         string $currentMethod,
         array $snapshot,
         bool $includeBody,
@@ -196,10 +197,20 @@ final class PinnedHttpClient
         HttpRequestOptions $options,
     ): array {
         $status = $response->status();
-        $nextUrl = $this->nextRedirectUrl($currentUrl, $response);
-        $this->assertNoHttpsDowngrade($currentUrl, $nextUrl);
+        $currentUri = new Uri($destination->normalizedUrl);
+        $nextUri = $this->nextRedirectUri($currentUri, $response);
+        $currentScheme = $currentUri->getScheme();
+        $nextScheme = $nextUri->getScheme();
 
-        if ($this->isCrossOrigin($currentUrl, $nextUrl)) {
+        if ($currentScheme === 'https' && $nextScheme === 'http') {
+            throw new OutboundHttpException('HTTPS to HTTP redirect downgrade is not allowed.');
+        }
+
+        $isCrossOrigin = $currentScheme !== $nextScheme
+            || $currentUri->getPort() !== $nextUri->getPort()
+            || $destination->host !== $this->guard->hostForComparison($nextUri->getHost());
+
+        if ($isCrossOrigin) {
             if (! $options->allowCrossOriginRedirects) {
                 throw new OutboundHttpException('Cross-origin redirect is not allowed.');
             }
@@ -222,7 +233,7 @@ final class PinnedHttpClient
             $snapshot['body'] = null;
         }
 
-        return [$nextUrl, $nextMethod, $snapshot, $includeBody];
+        return [(string) $nextUri, $nextMethod, $snapshot, $includeBody];
     }
 
     /**
@@ -510,7 +521,7 @@ final class PinnedHttpClient
     /**
      * @throws OutboundHttpException
      */
-    private function nextRedirectUrl(string $currentUrl, Response $response): string
+    private function nextRedirectUri(UriInterface $currentUri, Response $response): UriInterface
     {
         $location = trim($response->header('Location'));
 
@@ -519,57 +530,24 @@ final class PinnedHttpClient
         }
 
         try {
-            $resolved = (string) UriResolver::resolve(new Uri($currentUrl), new Uri($location));
+            $resolved = UriResolver::resolve($currentUri, new Uri($location));
         } catch (InvalidArgumentException) {
             throw new OutboundHttpException('Redirect Location is not a valid URI.', previous: new RuntimeException('Invalid redirect URI.'));
         }
 
-        $parts = parse_url($resolved);
-
-        // UriResolver emits absolute URLs; parse_url does not return false for them.
-        if ($parts === false || ! isset($parts['scheme'], $parts['host'])) {
+        if ($resolved->getScheme() === '' || $resolved->getHost() === '') {
             throw new OutboundHttpException('Redirect Location is not an absolute http(s) URL.');
         }
 
-        $scheme = strtolower((string) $parts['scheme']);
-
-        if (! in_array($scheme, ['http', 'https'], true)) {
+        if (! in_array($resolved->getScheme(), ['http', 'https'], true)) {
             throw new OutboundHttpException('Redirect Location scheme is not allowed.');
         }
 
-        if (isset($parts['user']) || isset($parts['pass'])) {
+        if ($resolved->getUserInfo() !== '') {
             throw new OutboundHttpException('Redirect Location must not contain credentials.');
         }
 
         return $resolved;
-    }
-
-    /**
-     * @throws OutboundHttpException
-     */
-    private function assertNoHttpsDowngrade(string $fromUrl, string $toUrl): void
-    {
-        $fromScheme = strtolower((string) (parse_url($fromUrl, PHP_URL_SCHEME) ?? ''));
-        $toScheme = strtolower((string) (parse_url($toUrl, PHP_URL_SCHEME) ?? ''));
-
-        if ($fromScheme === 'https' && $toScheme === 'http') {
-            throw new OutboundHttpException('HTTPS to HTTP redirect downgrade is not allowed.');
-        }
-    }
-
-    private function isCrossOrigin(string $fromUrl, string $toUrl): bool
-    {
-        return $this->originKey($fromUrl) !== $this->originKey($toUrl);
-    }
-
-    private function originKey(string $url): string
-    {
-        $parts = parse_url($url) ?: [];
-        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        $host = strtolower((string) ($parts['host'] ?? ''));
-        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
-
-        return sprintf('%s://%s:%d', $scheme, $host, $port);
     }
 
     /**

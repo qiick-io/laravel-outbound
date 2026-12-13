@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.0-rc.1]
 
+<!-- The release PR adds the publication date and switches the compare links to the RC tag. -->
+
 ### Upgrade notes
 
 - Reset the five webhook tables on disposable beta databases to pick up the RC
@@ -41,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Send the URL normalised by the guard, including lowercased scheme and host,
   omitted default ports and percent-encoded path and query text.
+- Preserve UTF-8 bytes during URL parsing and use the canonical host when
+  checking the origin of redirects.
 - Skip paused webhook endpoints when selecting a batch so they leave room
   for other endpoints' deliveries.
 - Report errors reading the product's auto-disable settings and apply the
@@ -650,8 +654,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...develop
-[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/commits/develop
+[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...develop
 [0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.2...v0.2.0-beta.3

@@ -113,8 +113,7 @@ final class RemoteUrlGuard
             throw new UnsafeUrlException('URL is too long.');
         }
 
-        // isset() on the false parse_url() returns for a malformed URL is false too.
-        $parts = parse_url($trimmed);
+        $parts = self::parseUrlBytes($trimmed);
 
         if (! isset($parts['scheme'], $parts['host'])) {
             throw new UnsafeUrlException('URL is not absolute.');
@@ -149,6 +148,33 @@ final class RemoteUrlGuard
     }
 
     /**
+     * Escape bytes before PHP's locale-dependent parser can replace them.
+     * Escaping literal percent signs lets us recover the original components
+     * without interpreting any percent escapes supplied in the URL.
+     *
+     * @internal Shared with the client for reporting the host of a refused URL.
+     *
+     * @return array{scheme?: string, host?: string, port?: int, user?: string, pass?: string, path?: string, query?: string, fragment?: string}|false
+     */
+    public static function parseUrlBytes(string $url): array|false
+    {
+        $encoded = preg_replace_callback('/[%\x80-\xff]+/', static fn (array $bytes): string => rawurlencode($bytes[0]), $url);
+        $parts = parse_url($encoded ?? '');
+
+        if ($parts === false) {
+            return false;
+        }
+
+        foreach (['host', 'user', 'pass', 'path', 'query', 'fragment'] as $component) {
+            if (isset($parts[$component])) {
+                $parts[$component] = rawurldecode($parts[$component]);
+            }
+        }
+
+        return $parts;
+    }
+
+    /**
      * @throws UnsafeUrlException
      */
     private function assertHostAndPortAllowed(string $host, int $port, string $scheme, UrlGuardOptions $options): void
@@ -165,7 +191,7 @@ final class RemoteUrlGuard
             return;
         }
 
-        $allowed = array_map($this->allowlistForm(...), $options->hostAllowlist);
+        $allowed = array_map($this->hostForComparison(...), $options->hostAllowlist);
 
         if ($allowed === [] || ! in_array($host, $allowed, true)) {
             throw new UnsafeUrlException('Host is not on the allowlist.');
@@ -200,21 +226,22 @@ final class RemoteUrlGuard
     }
 
     /**
-     * An allowlist entry in the form normalizeHost() gives the URL host, so
-     * `Bücher.example` and `example.test.` match the hosts they name. An
-     * entry that is not a valid host (a typo, an empty string) keeps its
-     * lowercased spelling, which no normalized host ever equals.
+     * Use the same host form for allowlists, redirect origins and connections.
+     * An invalid host keeps its lowercased spelling, which cannot match a
+     * canonical host. The destination guard still checks every redirect hop.
+     *
+     * @internal
      */
-    private function allowlistForm(string $entry): string
+    public function hostForComparison(string $host): string
     {
-        if (filter_var($entry, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
-            return self::canonicalIp($entry);
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            return self::canonicalIp($host);
         }
 
         try {
-            return $this->normalizeHost(strtolower($entry));
+            return $this->normalizeHost(strtolower($host));
         } catch (UnsafeUrlException) {
-            return strtolower($entry);
+            return strtolower($host);
         }
     }
 

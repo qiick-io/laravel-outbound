@@ -299,6 +299,7 @@ it('refuses a host that is not dot-separated letters, digits, hyphens and unders
     'an opening bracket' => 'https://a[b/token',
     'an unterminated ipv6 literal' => 'https://[::1/token',
     'a symbol' => 'https://exa!mple.com/token',
+    'a percent-encoded host character' => 'https://%65xample.test/token',
     'an empty label' => 'https://a..b/token',
 ]);
 
