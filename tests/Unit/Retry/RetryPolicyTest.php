@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
+use Qiick\Outbound\Contracts\JitterSourceContract;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
-use Qiick\Outbound\Retry\JitterSourceContract;
 use Qiick\Outbound\Retry\RetryDecision;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Retry\RetrySchedule;

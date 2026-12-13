@@ -13,8 +13,8 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
-use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Data\DeliveryOutcomeData;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
@@ -42,7 +42,6 @@ use Qiick\Outbound\Webhooks\SignedWebhook;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 use Qiick\Outbound\Webhooks\WebhookSigningSet;
 use Throwable;
 
@@ -81,7 +80,6 @@ final class WebhookDeliveryCoordinator
      * @param  int|null  $maxResponseBytes  `outbound.http.max_response_bytes`
      * @param  UserPublicIdResolverContract  $userPublicIdResolver  resolves the asking user's public id
      * @param  (Closure(): int)|null  $nanosecondClock  monotonic clock for `duration_ms`
-     * @param  array<string, LegacyWebhookProfileContract>  $legacyProfiles  `outbound.webhooks.legacy_profiles`, by name
      *
      * @internal Resolve the coordinator from the container: the constructor
      *           takes internal collaborators and may change in any release.
@@ -103,7 +101,6 @@ final class WebhookDeliveryCoordinator
         private readonly EventDispatcher $events,
         private readonly UserPublicIdResolverContract $userPublicIdResolver,
         private readonly ?Closure $nanosecondClock = null,
-        private readonly array $legacyProfiles = [],
     ) {}
 
     /**
@@ -118,27 +115,34 @@ final class WebhookDeliveryCoordinator
      *                                        event is about, if any: the
      *                                        eraser cancels their pending
      *                                        deliveries; it is never sent
+     * @param  string|null  $organisationId  the organisation the event belongs to:
+     *                                       only its endpoints receive it, and
+     *                                       null reaches only instance-level
+     *                                       endpoints
      * @return Collection<int, WebhookDelivery> the deliveries created
      *
      * @throws InvalidArgumentException when a scope is given without a scope
-     *                                  column, or the subject is not a UUID
+     *                                  column, or the subject or the
+     *                                  organisation is not a UUID
      * @throws WebhookException when the message cannot be encoded
      * @throws WebhookDeliveryStorageException when a row cannot be written
      */
-    public function dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null): Collection
+    public function dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null, ?string $organisationId = null): Collection
     {
         if ($subjectPublicId !== null && ! Str::isUuid($subjectPublicId)) {
             throw new InvalidArgumentException('The subject public id must be a UUID.');
         }
 
-        $rawBody = $message->toPayloadJson();
+        if ($organisationId !== null && ! Str::isUuid($organisationId)) {
+            throw new InvalidArgumentException('The organisation id must be a UUID.');
+        }
+
+        $body = $message->toPayloadJson();
         $createdDeliveries = new Collection;
 
-        foreach ($this->store->subscribedEndpoints($message->type, $scope) as $endpoint) {
+        foreach ($this->store->subscribedEndpoints($message->type, $scope, $organisationId === null ? null : strtolower($organisationId)) as $endpoint) {
             $retryDelays = $this->retryDelaysFor($endpoint);
-            $maxAttempts = $endpoint->max_attempts ?? count($retryDelays) + 1;
-            // An unknown profile keeps the plain body; every attempt is refused.
-            $body = $this->legacyProfileOf($endpoint)?->body($message, $rawBody) ?? $rawBody;
+            $maxAttempts = $this->store->boundMaxAttempts($endpoint->max_attempts ?? count($retryDelays) + 1);
             $delivery = $this->store->createDelivery($endpoint, $message, $body, $maxAttempts, $this->retryPolicy->longestPlanSeconds($retryDelays, $maxAttempts), $subjectPublicId === null ? null : strtolower($subjectPublicId));
 
             if ($delivery !== null) {
@@ -188,19 +192,18 @@ final class WebhookDeliveryCoordinator
                 return $attemptCount;
             }
 
-            $delivery = $this->store->claim($deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
-
-            if ($delivery === null) {
-                continue;
-            }
-
-            $attemptCount++;
-
             try {
+                $delivery = $this->store->claim($deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
+
+                if ($delivery === null) {
+                    continue;
+                }
+
+                $attemptCount++;
                 $this->attempt($delivery);
             } catch (Throwable $exception) {
-                // Even the minimal record failed (the database is gone): the
-                // lease expires and the delivery is sent again later.
+                // A failed claim leaves the delivery due. A failed write after
+                // transport leaves it due after the lease expires.
                 $this->exceptionHandler->report($exception);
             }
         }
@@ -223,10 +226,12 @@ final class WebhookDeliveryCoordinator
             if ($outcome === null) {
                 return;
             }
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
             // An endpoint row the request cannot be built from (a non-string
             // header, a value encrypted under a lost APP_KEY): the attempt
-            // still counts, so the delivery moves towards exhausted.
+            // still counts, so the delivery moves towards exhausted, and the
+            // operator hears of it. The package's messages carry no value.
+            $this->exceptionHandler->report($exception);
             $outcome = $this->outcome(WebhookAttemptStatusEnum::Refused, 'internal_error', 'The attempt could not be prepared.');
         }
 
@@ -260,10 +265,20 @@ final class WebhookDeliveryCoordinator
         // An attempt another worker already recorded, or a refusal on the
         // package's side, decides nothing.
         if ($isRecorded && $isReceiverOutcome && ! $isSuccess) {
-            $disableReason = $this->disablePolicy->reasonToDisable($endpoint->refresh(), $httpStatus, $attemptedAt);
+            $endpoint->refresh();
+
+            try {
+                $disableSettings = $this->disablePolicy->settingsFor($endpoint);
+            } catch (Throwable $settingsException) {
+                // A failed settings read must not leave a gone endpoint active.
+                $this->exceptionHandler->report($settingsException);
+                $disableSettings = new WebhookEndpointDisableSettingsData;
+            }
+
+            $disableReason = $this->disablePolicy->reasonToDisable($endpoint, $httpStatus, $attemptedAt, $disableSettings);
 
             if ($disableReason !== null) {
-                $this->disable($endpoint, $disableReason, $attemptedAt, $this->disablePolicy->streakStillRequired($disableReason, $attemptedAt));
+                $this->disable($endpoint, $disableReason, $attemptedAt, $this->disablePolicy->streakStillRequired($disableReason, $attemptedAt, $disableSettings));
             }
         }
     }
@@ -346,8 +361,9 @@ final class WebhookDeliveryCoordinator
      *                                 only their public id reaches the event
      * @return bool false when the delivery no longer exists
      *
-     * @throws WebhookException when the endpoint is disabled or deleted, or
-     *                          the body has been pruned
+     * @throws WebhookException when the endpoint is disabled or deleted, has
+     *                          moved to another organisation, or the body has
+     *                          been pruned
      */
     public function redeliver(WebhookDelivery $delivery, ?int $triggeredBy = null): bool
     {
@@ -355,6 +371,10 @@ final class WebhookDeliveryCoordinator
 
         if ($delivery->status === WebhookDeliveryStatusEnum::Cancelled) {
             throw new WebhookException('A cancelled delivery was withdrawn and cannot be redelivered.');
+        }
+
+        if ($delivery->organisation_id !== $delivery->endpoint->organisation_id) {
+            throw new WebhookException('The endpoint has moved to another organisation since this delivery; it cannot be redelivered.');
         }
 
         if ($delivery->payload === null || $delivery->payload_expires_at->lessThanOrEqualTo(CarbonImmutable::now())) {
@@ -391,7 +411,8 @@ final class WebhookDeliveryCoordinator
      * Send again every delivery of the endpoint created in [`$from`,
      * `$until`) whose status is one of `$statuses` ("Redeliver failed
      * since…"), as {@see redeliver()} does one. Deliveries whose body has been
-     * pruned are skipped. The worker's fairness keeps a large range from
+     * pruned, or that were dispatched while the endpoint belonged to another
+     * organisation, are skipped. The worker's fairness keeps a large range from
      * starving other endpoints.
      *
      * Side effect: fires {@see WebhookRedeliveryRequestedEvent} when any
@@ -532,6 +553,12 @@ final class WebhookDeliveryCoordinator
      */
     private function send(WebhookDelivery $delivery, WebhookEndpoint $endpoint, int $webhookTimestamp): ?DeliveryOutcomeData
     {
+        // A beta row can still expect a different wire format. Read the stored
+        // value directly because current schemas have no such attribute.
+        if ($endpoint->getRawOriginal('legacy_profile') !== null) {
+            return $this->outcome(WebhookAttemptStatusEnum::Refused, 'legacy_profile', 'Webhook endpoint still names a removed legacy profile.');
+        }
+
         try {
             $signingSet = $this->secretResolver->signingSetFor($endpoint);
             $signedWebhook = $this->sign($delivery, $signingSet, $webhookTimestamp);
@@ -543,18 +570,11 @@ final class WebhookDeliveryCoordinator
         $secretPublicIds = $signingSet->secretPublicIds();
 
         try {
-            $legacyHeaders = $this->legacyHeadersFor($endpoint, $signedWebhook, $signingSet);
-        } catch (WebhookException $exception) {
-            return $this->outcome(WebhookAttemptStatusEnum::Refused, 'legacy_profile', $exception->getMessage(), null, $secretPublicIds);
-        }
-
-        try {
             $response = $this->client->send(
                 'POST',
                 $endpoint->url,
-                function (OutboundRequest $request) use ($endpoint, $signedWebhook, $legacyHeaders): void {
+                function (OutboundRequest $request) use ($endpoint, $signedWebhook): void {
                     $request->withHeaders($this->staticHeadersOf($endpoint))
-                        ->withHeaders($legacyHeaders)
                         ->withHeaders($signedWebhook->headers)
                         ->withBody($signedWebhook->rawBody, 'application/json');
                 },
@@ -592,41 +612,6 @@ final class WebhookDeliveryCoordinator
         $errorCode = $response->status() === self::GONE_HTTP_STATUS ? 'gone' : 'http_status';
 
         return $this->outcome(WebhookAttemptStatusEnum::Failed, $errorCode, 'HTTP '.$response->status(), $response, $secretPublicIds);
-    }
-
-    /**
-     * The headers of the endpoint's legacy profile, none without one.
-     *
-     * @return array<string, string>
-     *
-     * @throws WebhookException when the profile is not registered, or names a
-     *                          Standard Webhooks header
-     */
-    private function legacyHeadersFor(WebhookEndpoint $endpoint, SignedWebhook $signedWebhook, WebhookSigningSet $signingSet): array
-    {
-        if ($endpoint->legacy_profile === null) {
-            return [];
-        }
-
-        $profile = $this->legacyProfileOf($endpoint) ?? throw new WebhookException('The endpoint names a legacy profile that is not registered.');
-        $headers = $profile->headers($signedWebhook, $signingSet->secrets());
-
-        foreach (array_keys($headers) as $name) {
-            if (in_array(strtolower($name), ['webhook-id', 'webhook-timestamp', 'webhook-signature'], true)) {
-                throw new WebhookException('A legacy profile must not set a Standard Webhooks header.');
-            }
-        }
-
-        return $headers;
-    }
-
-    /**
-     * The registered profile the endpoint's `legacy_profile` names; null
-     * without one, or when the name is not registered.
-     */
-    private function legacyProfileOf(WebhookEndpoint $endpoint): ?LegacyWebhookProfileContract
-    {
-        return $endpoint->legacy_profile === null ? null : $this->legacyProfiles[$endpoint->legacy_profile] ?? null;
     }
 
     /**

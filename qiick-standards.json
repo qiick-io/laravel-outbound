@@ -1,16 +1,37 @@
 {
-    "$comment": "qiick standards pack: https://github.com/qiick-io/app-ui/tree/v0.15.0/standards. Sync: node <app-ui>/scripts/sync-standards.mjs --target .",
-    "ref": "v0.15.0",
+    "$comment": "qiick standards pack: https://github.com/qiick-io/app-ui/tree/7b508f81e9c12b4b1156dc11901090b7703e8b0f/standards. Sync: node <app-ui>/scripts/sync-standards.mjs --target .",
+    "ref": "7b508f81e9c12b4b1156dc11901090b7703e8b0f",
     "php": true,
     "erasure": true,
+    "conventions": {
+        "adopted": ["F36", "F37", "F38", "F41", "F43", "F44", "F45"],
+        "divergences": {
+            "F9": {
+                "reason": "The command delegates to DatabaseDeliveryStore, where both retention operations already run in 500-row batches. PayloadRetentionTest observes three updates and three deletes for 1,001 expired deliveries. The checker only scans the command source for the limit.",
+                "decision": "README.md#webhook-delivery",
+                "review_by": "2027-03-01"
+            },
+            "F21": {
+                "reason": "The required Workflow action pins job runs the shared migration checker directly. It excludes only the exact beta.5 main ref in the CI checkout because the historical v0.1.1 tag otherwise causes the shared workflow to freeze disposable beta migrations. The RC baseline, release tags and any later main tip still apply.",
+                "decision": "UPGRADING.md#after-the-rc",
+                "review_by": "2027-03-01"
+            },
+            "F38": {
+                "reason": "The historical 0.1.x releases trigger the check but have reached end of support. The current candidate receives fixes in subsequent releases. The maintainer sets the 1.0 support end date at stable release.",
+                "decision": "SECURITY.md#supported-versions",
+                "review_by": "2027-03-01"
+            }
+        }
+    },
     "requiredChecks": [
         "package-matrix / export",
         "PHP 8.5 Laravel 13 stable",
         "Pest on PostgreSQL 17",
+        "Pest on PostgreSQL 17 Laravel 12 lowest",
         "Pest on MySQL 8.4",
         "Pest on MariaDB 11.4",
-        "Real transport Guzzle 7.15.2",
-        "Real transport Guzzle 8.0.1",
+        "Real transport Guzzle 7.17.4",
+        "Real transport Guzzle 8.6.4",
         "Redis webhook claims",
         "Mutation (per-class ≥95%)",
         "standards / standards",

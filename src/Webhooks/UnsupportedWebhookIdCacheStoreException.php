@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Webhooks;
 
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
+
 /**
  * {@see CacheSeenWebhookIdStore} refused the configured cache driver.
  *

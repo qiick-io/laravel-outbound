@@ -10,10 +10,12 @@ use Illuminate\Support\Facades\Schema;
  * One row per webhook destination a product registers.
  *
  * The package owns the table name (standards review R1 and the 2026-11-22
- * standard-names decision): it is not configurable. A product that scopes
- * endpoints (organisation, project) adds its own foreign key column with its
- * own migration and names it in `outbound.webhooks.scope_column`; the package
- * defines no tenancy column and no morph (review R2).
+ * standard-names decision): it is not configurable. `organisation_id` is the
+ * fleet's standard tenant column (lowercase UUID, no foreign key: the product
+ * owns its organisations table), so erasure and export by organisation work
+ * the same in every product (decision 2026-12-01, superseding review R2). A
+ * product that also scopes endpoints by its own dimension (a project) adds that
+ * column with its own migration and names it in `outbound.webhooks.scope_column`.
  *
  * Nullable policy columns (`https_only`, `timeout_seconds`, `auto_disable`, …)
  * mean "use the config value", so a config change reaches every endpoint that
@@ -23,7 +25,7 @@ use Illuminate\Support\Facades\Schema;
  *
  * `headers` holds the endpoint's static request headers, which often carry an
  * `Authorization` token or an API key, so it is `text` under Laravel's
- * `encrypted:array` cast rather than `json`: ciphertext is not valid JSON.
+ * versioned encrypted `array` cast (`VersionedEncryptedCast`) rather than `json`: ciphertext is not valid JSON.
  *
  * There is no generic `schema_version` column: `payload_version` here and on a
  * delivery, and `scheme` on a secret, are the version fields. No consumer reads
@@ -48,6 +50,7 @@ return new class extends Migration
         Schema::create('webhook_endpoints', function (Blueprint $table) use ($usersTable): void {
             $table->id();
             $table->uuid('public_id')->unique();
+            $table->uuid('organisation_id')->nullable()->index();
             $table->string('name', 191)->nullable();
             $table->string('description', 500)->nullable();
             $table->string('url', 2048);
@@ -59,7 +62,6 @@ return new class extends Migration
             $table->dateTime('last_success_at')->nullable();
             $table->dateTime('last_failure_at')->nullable();
             $table->string('payload_version', 32)->default('1');
-            $table->string('legacy_profile', 64)->nullable();
             $table->boolean('https_only')->nullable();
             // Never null: an endpoint reaches private hosts only once the product
             // sets it, and only under ssrf.allow_private_hosts.

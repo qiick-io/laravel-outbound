@@ -7,6 +7,7 @@ namespace Qiick\Outbound\Console\Commands;
 use Illuminate\Console\Command;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Database\Schema\Builder;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -40,6 +41,14 @@ final class CheckOutboundCommand extends Command
 
     public function handle(Schedule $schedule): int
     {
+        if (config('outbound.ssrf.https_only') === false) {
+            $this->warn('WARNING OUTBOUND_HTTPS_ONLY=false allows unencrypted HTTP requests.');
+        }
+
+        if (config('outbound.ssrf.allow_private_hosts') === true) {
+            $this->warn('WARNING OUTBOUND_ALLOW_PRIVATE_HOSTS=true allows requests to private-network destinations.');
+        }
+
         // A failed database-backed cache query can abort the current
         // transaction on PostgreSQL. Inspect the schema before the probe.
         $problems = [...$this->tableProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
@@ -152,7 +161,7 @@ final class CheckOutboundCommand extends Command
                 continue;
             }
 
-            array_push($problems, ...$this->schemaDriftProblems($model->getTable(), $schema->getColumns($model->getTable())));
+            array_push($problems, ...$this->schemaDriftProblems($model->getTable(), $schema));
         }
 
         $usersTable = $this->laravel->make('config')->get('outbound.webhooks.users_table');
@@ -166,38 +175,76 @@ final class CheckOutboundCommand extends Command
     }
 
     /**
-     * Pre-1.0 the `create_` migrations change in place, so a product that
-     * kept an older beta schema has every table yet misses columns the code
-     * writes: the first delivery would fail at runtime, not at deploy.
+     * Recorded beta migrations may predate the final create migrations.
+     * Report the affected fields even when all five tables exist.
      *
-     * @param  list<array{name: string, nullable: bool}>  $columns
      * @return list<string>
      */
-    private function schemaDriftProblems(string $table, array $columns): array
+    private function schemaDriftProblems(string $table, Builder $schema): array
     {
-        $isNullableByColumn = array_column($columns, 'nullable', 'name');
-        $fix = 'recreate the database (migrate:fresh) or apply the column changes in UPGRADING.md.';
+        $columnsByName = array_column($schema->getColumns($table), null, 'name');
+        $fix = 'see UPGRADING.md#upgrading-from-a-beta for a beta reset or product-owned migrations.';
         $problems = [];
 
-        // Columns added to the `create_` migrations in 0.2.0-beta.4 and later.
-        $requiredColumns = match ($table) {
-            'webhook_deliveries' => ['subject_public_id', 'claimed_triggered_by'],
+        // The columns added or changed since beta.4 can all be null.
+        $nullableColumns = match ($table) {
+            'webhook_endpoints' => ['organisation_id'],
+            'webhook_endpoint_secrets' => ['key_ref'],
+            'webhook_deliveries' => ['subject_public_id', 'claimed_triggered_by', 'organisation_id', 'payload_hash'],
             'webhook_delivery_attempts' => ['trace_id'],
             default => [],
         };
 
-        foreach ($requiredColumns as $column) {
-            if (! array_key_exists($column, $isNullableByColumn)) {
+        foreach ($nullableColumns as $column) {
+            if (! isset($columnsByName[$column])) {
                 $problems[] = "database: column {$table}.{$column} is missing; {$fix}";
+            } elseif (! $columnsByName[$column]['nullable']) {
+                $problems[] = "database: column {$table}.{$column} must be nullable; {$fix}";
             }
         }
 
-        if ($table === 'webhook_deliveries' && ($isNullableByColumn['payload_hash'] ?? true) === false) {
-            $problems[] = "database: column webhook_deliveries.payload_hash must be nullable; {$fix}";
+        if ($table === 'webhook_deliveries' && isset($columnsByName['payload_hash'])
+            && ! in_array($columnsByName['payload_hash']['type'], ['varchar', 'varchar(160)', 'character varying(160)'], true)) {
+            $problems[] = "database: column webhook_deliveries.payload_hash must be VARCHAR(160) (unbounded varchar on SQLite); {$fix}";
         }
 
-        if ($table === 'webhook_delivery_attempts' && array_key_exists('response_excerpt', $isNullableByColumn)) {
+        $signingColumns = match ($table) {
+            'webhook_endpoint_secrets' => [
+                'scheme' => ['VARCHAR(64) (unbounded varchar on SQLite)', ['varchar', 'varchar(64)', 'character varying(64)']],
+                'key_ref' => ['TEXT', ['text']],
+            ],
+            'webhook_delivery_attempts' => ['signature_schemes' => ['TEXT', ['text']]],
+            default => [],
+        };
+
+        foreach ($signingColumns as $column => [$expectedType, $types]) {
+            if (! isset($columnsByName[$column])) {
+                if (! in_array($column, $nullableColumns, true)) {
+                    $problems[] = "database: column {$table}.{$column} is missing; {$fix}";
+                }
+            } elseif (! in_array($columnsByName[$column]['type'], $types, true)) {
+                $problems[] = "database: column {$table}.{$column} must be {$expectedType}; {$fix}";
+            } elseif (! in_array($column, $nullableColumns, true) && $columnsByName[$column]['nullable']) {
+                $problems[] = "database: column {$table}.{$column} must be required; {$fix}";
+            }
+        }
+
+        if ($table === 'webhook_delivery_attempts' && isset($columnsByName['response_excerpt'])) {
             $problems[] = "database: column webhook_delivery_attempts.response_excerpt was dropped; {$fix}";
+        }
+
+        $requiredIndexes = match ($table) {
+            'webhook_endpoints' => [['organisation_id']],
+            'webhook_deliveries' => [['subject_public_id'], ['claimed_triggered_by'], ['organisation_id', 'subject_public_id']],
+            'webhook_delivery_attempts' => [['trace_id']],
+            default => [],
+        };
+
+        foreach ($requiredIndexes as $indexColumns) {
+            if (! $schema->hasIndex($table, $indexColumns)) {
+                $columnNames = implode(', ', $indexColumns);
+                $problems[] = "database: index on {$table} ({$columnNames}) is missing; {$fix}";
+            }
         }
 
         return $problems;

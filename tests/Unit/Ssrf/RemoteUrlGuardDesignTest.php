@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use Qiick\Outbound\Ssrf\PortPolicyContract;
+use Qiick\Outbound\Contracts\PortPolicyContract;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
@@ -70,6 +70,26 @@ it('accepts a URL with surrounding whitespace after trim', function (): void {
     expect(ssrfGuardResolving()->authorize('  https://example.test/hook  ')->pinnedAddress)
         ->toBe('93.184.216.34');
 });
+
+it('refuses raw control characters and unusable ports before browser or server use', function (string $url): void {
+    $guard = ssrfGuardResolving();
+
+    expect($guard->tryAuthorize($url))->toBe(['ok' => false, 'reason' => 'URL is invalid.'])
+        ->and(fn () => $guard->assertBrowserUrlIsSafe($url))->toThrow(UnsafeUrlException::class, 'URL is invalid.');
+})->with([
+    'CRLF' => "https://example.test/path\r\nmore",
+    'trailing NUL' => "https://example.test/\0",
+    'DEL' => "https://example.test/\x7f",
+    'port zero' => 'https://example.test:0/path',
+]);
+
+it('always refuses IPv4-translated addresses as literals and DNS answers', function (bool $hasPrivateHosts): void {
+    $address = '::ffff:0:192.0.2.1';
+    $guard = new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34', $address]]), allowPrivateHosts: $hasPrivateHosts);
+
+    expect($guard->tryAuthorize('https://['.$address.']/'))->toBe(['ok' => false, 'reason' => 'Host is not allowed.'])
+        ->and($guard->tryAuthorize('https://example.test/'))->toBe(['ok' => false, 'reason' => 'Host resolves to a disallowed address.']);
+})->with([false, true]);
 
 it('refuses at the exact max length boundary', function (): void {
     $hostAndScheme = 'https://example.test/';

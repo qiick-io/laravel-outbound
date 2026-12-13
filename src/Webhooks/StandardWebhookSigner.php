@@ -33,7 +33,7 @@ final class StandardWebhookSigner
      * include a `.`, which separates the signed fields: a dot in the id would
      * let a different id and body produce the same signed content.
      *
-     * @throws WebhookException when the id is empty or has a dot or a control character
+     * @throws WebhookException when the id is empty, contains a dot or contains a byte outside visible ASCII
      */
     public static function assertValidWebhookId(string $msgId): void
     {
@@ -45,8 +45,8 @@ final class StandardWebhookSigner
             throw new WebhookException('Webhook id must not contain a dot.');
         }
 
-        if (preg_match('/[\x00-\x1F\x7F]/', $msgId) === 1) {
-            throw new WebhookException('Webhook id must not contain control characters.');
+        if (preg_match('/[^\x21-\x7E]/', $msgId) === 1) {
+            throw new WebhookException('Webhook id must contain only visible ASCII characters without spaces.');
         }
     }
 

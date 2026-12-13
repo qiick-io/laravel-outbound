@@ -5,6 +5,23 @@ declare(strict_types=1);
 use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 
+it('accepts a visible ASCII identifier unchanged', function (): void {
+    $message = new WebhookMessage('msg_A-1~', 'invoice.paid', new DateTimeImmutable, []);
+
+    expect($message->id)->toBe('msg_A-1~');
+});
+
+it('rejects webhook ids outside the portable header alphabet', function (string $id): void {
+    expect(fn () => new WebhookMessage($id, 'invoice.paid', new DateTimeImmutable, []))
+        ->toThrow(WebhookException::class, 'Webhook id must contain only visible ASCII characters without spaces.');
+})->with([
+    'leading space' => ' msg_1',
+    'trailing space' => 'msg_1 ',
+    'internal space' => 'msg 1',
+    'tab' => "msg\t1",
+    'non-ASCII' => 'msg_é',
+]);
+
 it('encodes a compact envelope without embedding the webhook id', function (): void {
     $message = new WebhookMessage(
         id: 'msg_1',
@@ -40,7 +57,7 @@ it('encodes the timestamp and keeps slashes and non-ASCII text unescaped', funct
     $message = new WebhookMessage(
         id: 'msg_exact',
         type: 'contact.created',
-        timestamp: new DateTimeImmutable('2022-11-03T20:26:10+00:00'),
+        timestamp: new DateTimeImmutable('2022-11-04T05:26:10+09:00'),
         data: ['url' => 'https://example.com/a', 'name' => 'Zoë'],
     );
 

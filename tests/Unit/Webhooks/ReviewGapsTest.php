@@ -32,7 +32,7 @@ it('names the reason when it refuses a message id', function (string $id, string
 })->with([
     ['', 'Webhook id must not be empty.'],
     ['msg.1', 'Webhook id must not contain a dot.'],
-    ["msg\x7f1", 'Webhook id must not contain control characters.'],
+    ["msg\x7f1", 'Webhook id must contain only visible ASCII characters without spaces.'],
     [str_repeat('a', 192), 'Webhook id must be at most 191 bytes.'],
 ]);
 
@@ -121,7 +121,7 @@ it('refuses on verify the webhook ids the signer refuses (M4)', function (string
 })->with([
     ['msg.1', 'Webhook id must not contain a dot.'],
     ['', 'Webhook id must not be empty.'],
-    ["msg\n1", 'Webhook id must not contain control characters.'],
+    ["msg\n1", 'Webhook id must contain only visible ASCII characters without spaces.'],
 ]);
 
 it('refuses an event type over 191 bytes, the stored event_type', function (): void {
@@ -130,9 +130,9 @@ it('refuses an event type over 191 bytes, the stored event_type', function (): v
         ->toThrow(WebhookException::class, 'Webhook event type must be at most 191 bytes.');
 });
 
-it('refuses a message id that is not valid UTF-8, which the event_id column rejects', function (): void {
+it('refuses a message id containing an invalid byte', function (): void {
     new WebhookMessage("msg_\xB1", 'invoice.paid', new DateTimeImmutable, []);
-})->throws(WebhookException::class, 'Webhook id must be valid UTF-8.');
+})->throws(WebhookException::class, 'Webhook id must contain only visible ASCII characters without spaces.');
 
 it('releases an id never claimed without complaint', function (): void {
     $store = new CacheSeenWebhookIdStore(new CacheRepository(new ArrayStore), allowArrayStore: true);

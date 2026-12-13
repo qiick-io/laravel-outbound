@@ -1,20 +1,53 @@
 # Upgrading
 
-This package has not published a stable release yet. Until `1.0.0`, treat every
-public surface as unstable: read the release's section of `CHANGELOG.md` and
-the approved design before upgrading, and prefer a tagged release to a commit
-from `develop`.
+Start with the release's section of [CHANGELOG.md](CHANGELOG.md) and use a
+tagged release. Starting with `1.0.0-rc.1`, the
+[public API](docs/public-api.md) and published migrations are frozen.
+
+## Upgrading from a beta
+
+This procedure applies to `0.2.0-beta.2` through `0.2.0-beta.5` and earlier
+beta builds. If your deployment identifies itself as `0.1.0-beta.2`, check
+the package commit in its Composer lockfile. The published beta.2 tag is
+`v0.2.0-beta.2`. Laravel records migration filenames, so
+`php artisan migrate` only runs pending migrations.
+
+1. Stop the delivery workers and confirm the application's effective database
+   connection in the environment and cached configuration. A beta database
+   is disposable only if **every** table on that connection can be dropped.
+2. With the new package installed and any published create migrations
+   refreshed, run `php artisan migrate:fresh --seed` on that disposable
+   connection.
+3. Run `php artisan outbound:check` before serving traffic. It compares the
+   live package schema against the current migrations and names each mismatch.
+
+For a database that contains data you need to keep, take a backup, prove you
+can restore it, and rehearse a product-owned migration on the restored copy.
+Preserve the application encryption keys and verify row counts and
+decryption before and after the migration. Keep the delivery workers stopped
+until the migrated schema passes `outbound:check`.
+
+If the database already ran `2026_12_04_000001_upgrade_beta_webhook_schema`,
+its entry in the `migrations` table is harmless for future upgrades. You can
+remove that history entry after verifying the schema with `outbound:check`.
+
+## After the RC
+
+Keep published migration files unchanged. Put schema changes in new,
+additive migrations that preserve existing rows and keep the previous
+version usable during deployment. Test the upgrade from the previous
+tagged schema with populated data and verify the data remains readable.
+The disposable beta reset ends with the RC.
 
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.
   A product that also installs OIDC must use an OIDC constraint that allows
-  the chosen Outbound tag. OIDC `1.0.0-beta.8` allows Outbound `0.1` or
-  `0.2`.
-- Recreate the prerelease webhook schema on a disposable database and verify
-  the five package tables. For `1.0.0-rc.1`, start with `migrate:fresh`: the
-  package edits its `create_` migrations before 1.0 and ships no alter
-  migrations, so a beta database must not be carried forward.
+  the chosen Outbound tag. OIDC on `develop` accepts `^0.2.0-beta.5 || ^1.0`.
+  The OIDC release candidate requires stable Outbound `^1.0`.
+- For a database already on `0.2.0-beta.5`, follow [Upgrading from a beta](#upgrading-from-a-beta).
+  Verify the five package tables on a disposable copy before upgrading a
+  database that the product needs to preserve.
 - Schedule `outbound:work-deliveries`. Keep the package's daily prune, or
   turn it off with `OUTBOUND_WEBHOOK_SCHEDULE=false` and schedule
   `outbound:prune-deliveries` yourself if the product needs its own timing
@@ -29,13 +62,109 @@ from `develop`.
 
 ## To 0.2.0-beta.5
 
-- This beta already ships every change listed under "To 1.0.0-rc.1" below:
+- This beta already ships the renames listed under "To 1.0.0-rc.1" below:
   apply that rename table (classes, the attempt column, the dedupe cache
   prefix, the removed command and enum aliases) now, recreate the database,
-  and run `outbound:check`. Nothing else changes between this beta and RC.
+  and run `outbound:check`. The versioned encryption and the
+  `organisation_id` entries of that section come after this beta.
 
-## To 1.0.0-rc.1 (unreleased)
+## To 1.0.0-rc.1
 
+- **PHP.** Update the web, CLI and queue worker runtimes to PHP 8.4 or later
+  before installing this release.
+- **Guzzle.** Run `composer update guzzlehttp/guzzle` if the app still locks a
+  release below 7.17.4 on the 7.x line or 8.6.4 on the 8.x line.
+- **Reset disposable beta tables.** The five create migrations define the RC
+  schema. The signing scheme grows to `VARCHAR(64)`, and the key reference
+  and scheme list use `TEXT`. Refresh the published create migrations if you
+  own a copy. Follow [Upgrading from a beta](#upgrading-from-a-beta) to reset
+  a disposable database and run `php artisan outbound:check` before resuming
+  dispatch or delivery. The package ships only the five create migrations.
+  To retain a beta database, back it up and compare its schema with the
+  create migrations. Run product-owned migrations to resolve every drift
+  before resuming delivery. Rehearse on a copy and run `outbound:check`.
+- **Migrate webhook settings before upgrading.** Record any custom values
+  and apply the product settings or bindings below before resuming workers.
+  Delete the listed variables from `.env` and the process environment.
+  Remove the retired PHP keys from `config/outbound.php` even if they had
+  their former defaults. Boot refuses retired variables and keys by name.
+  Discard the old configuration cache during deployment before invoking
+  Artisan, using the configured cache path
+  (`bootstrap/cache/config.php` by default). Rebuild it with the updated
+  configuration and run `outbound:check`.
+
+  | Remove from the environment | Replacement |
+  | --- | --- |
+  | `OUTBOUND_WEBHOOK_AUTO_DISABLE`, `OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS`, `OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES` | Bind `WebhookEndpointDisableSettingsContract` to read product defaults. Defaults remain enabled, 5 days and 10 failures. Explicit endpoint settings still take precedence. Remove `outbound.webhooks.auto_disable.enabled`, `no_success_days` and `min_consecutive_failures` from that config group. |
+  | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER` | Bind `WebhookEndpointNoticeRecipientsContract` and return an empty iterable where owner notices were off. With no binding, the package emails the notifiable creator for automatic disables. Remove `outbound.webhooks.auto_disable.notify_owner`. |
+  | `OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER` | The delivery coordinator honours the receiver delay within the configured retry limits. Remove `outbound.webhooks.respect_retry_after`. |
+  | `OUTBOUND_WEBHOOK_RETRY_PRESET`, `OUTBOUND_WEBHOOK_TIMEOUT_SECONDS`, `OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY` | Use authorised endpoint settings (`retry_preset`, `timeout_seconds`, `max_concurrency`) or preserve intentional application defaults as literal PHP values under `outbound.webhooks` in the published config. |
+  | `OUTBOUND_WEBHOOK_RETRY_JITTER` | Use the default 30 seconds or preserve the application's PHP value at `outbound.webhooks.retry_jitter_seconds`. |
+
+- **Transport defaults.** HTTPS is required unless the deployment explicitly
+  allows HTTP. Public destinations are the default. Review
+  [the deployment exceptions](docs/public-api.md#environment-standard-and-deployment-exceptions)
+  and refresh older published configuration. Private webhook targets
+  still require a product-authorised opt-in on each endpoint.
+  `OUTBOUND_TIMEOUT_SECONDS` applies when the container client sends without
+  explicit request options. Remove `OUTBOUND_MAX_REDIRECTS` and
+  `outbound.http.max_redirects`. For calls that need redirects, set
+  `followRedirects` and a positive `maxRedirects` in the request options.
+  `outbound:check` warns when either transport exception is active.
+- **Inbound timestamp tolerance.** Set `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS`
+  or `outbound.webhooks.replay_tolerance_seconds` to an integer from 1 to 3600
+  seconds. Boot refuses values outside that range. The default is 300 seconds.
+- **Delivery limits.** The endpoint's overrides are bounded by
+  `outbound.webhooks.max_attempts` and `outbound.webhooks.max_concurrency`,
+  both defaulting to 10. A concurrency of zero pauses new sends for that
+  endpoint while other endpoints remain eligible. Encrypted bodies for named
+  subjects expire within 30 days, even if a retry plan is longer. Use visible
+  ASCII webhook ids without spaces or dots.
+- **Contract imports.** Import `JitterSourceContract`, `PortPolicyContract`,
+  `SeenWebhookIdStoreContract` and `WebhookSecretResolverContract` from
+  `Qiick\Outbound\Contracts`. Use the package delivery and attempt models
+  for persisted records. The old `DeliveryAttempt` value object is internal.
+
+- **Removed the legacy webhook bridge.** Remove `outbound.webhooks.allow_raw_legacy_secret`,
+  `outbound.webhooks.legacy_profiles`, and `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET`.
+  Boot errors name any old setting with a value other than its disabled default.
+  `LegacyWebhookProfileContract` and `WebhookSecret::parseAllowingLegacyRaw()`
+  are gone. Use `WebhookSecret::parse()` with `whsec_` keys. Before upgrading,
+  move receivers to Standard Webhooks, drain pending deliveries that used legacy
+  bodies, and rotate or convert raw signing keys. To keep the same key bytes,
+  prepend `whsec_` to the stored base64 and validate it with `WebhookSecret::parse()`.
+  Fresh installs omit `webhook_endpoints.legacy_profile` and
+  `webhook_endpoint_secrets.is_legacy_raw`. An endpoint with a non-null
+  `legacy_profile` is refused at send time. For a database carried forward
+  from beta, remove both columns through a product migration after migrating
+  the receiver and converting or rotating the signing keys.
+
+- **Standard `organisation_id`.** `webhook_endpoints.organisation_id` and the
+  delivery snapshot `webhook_deliveries.organisation_id` are nullable and indexed.
+  When upgrading a populated database, preserve any existing organisation values
+  and add missing columns as nullable with their indexes. Null means
+  instance-level. If the product used its own column for
+  organisation scope, backfill the endpoint from that authoritative mapping.
+  Backfill historical deliveries only where the product knows the organisation
+  at dispatch time. Copying an endpoint's current organisation may misattribute
+  an older delivery after a move. Drain pending deliveries or backfill their
+  snapshots before moving an endpoint out of instance scope, since workers
+  require the delivery and endpoint organisations to match. For future dispatch,
+  set the endpoint's organisation in product code and pass `organisationId:`.
+  Keep `outbound.webhooks.scope_column` for a finer product scope.
+  `OutboundEraser` and `OutboundExporter` now narrow to an organisation, and
+  `OrganisationScopeUnsupportedException` is removed.
+  Decision: `docs/decisions/2026-12-01-organisation-id.md`.
+
+- **Versioned encryption at rest.** `secret`, `headers` and `payload` are now
+  written as `v1:<cipher>:<key id>:<Laravel payload>`, and `payload_hash` as
+  `sha256:<hex>`. If retaining beta rows, widen the old `CHAR(64)`
+  `payload_hash` to nullable `VARCHAR(160)` in a product migration on MySQL,
+  MariaDB or PostgreSQL. SQLite already stores it as unbounded `varchar`.
+  Existing bare hex digests and Laravel ciphertext remain
+  readable. Run `php artisan outbound:reencrypt` (`--dry-run` first) to bring
+  existing ciphertext into the new envelope. See README, "Encryption at rest
+  and key rotation".
 - **Renamed public classes.** Import the new names; nothing else changed:
   `Qiick\Outbound\Contracts\HostResolver` → `HostResolverContract`,
   `Qiick\Outbound\Retry\Randomizer` → `JitterSourceContract`,
@@ -58,7 +187,7 @@ from `develop`.
   `receiver_request_id` (`string(128)`). It holds the receiver's `X-Request-Id`,
   sanitised to the token alphabet, then stored whole or null, never silently
   truncated; the old name is gone.
-  Recreate the database.
+  `0.2.0-beta.5` already includes this rename.
 - **No generic `schema_version` column.** `webhook_endpoints.payload_version`,
   `webhook_deliveries.payload_version` and `webhook_endpoint_secrets.scheme`
   are the version fields. No consumer reads a generic row-format column, so
@@ -66,8 +195,8 @@ from `develop`.
 - **Every date column is `dateTime`**, including `created_at`, `updated_at`,
   `deleted_at` and `attempted_at` (milliseconds). PHP writes UTC. `created_at`
   and `updated_at` are explicit non-null columns with no database default;
-  `deleted_at` stays nullable for soft deletes. Recreate the database: pre-1.0
-  migrations are edited in place, and no alter migrations ship.
+  `deleted_at` stays nullable for soft deletes. `0.2.0-beta.5` already includes
+  these date columns.
 - **Versioned dedupe cache prefix.** `outbound:whid:` is now
   `outbound:whid:v1:`. Products that inspect or clear webhook-id claim keys
   directly must use the new prefix; old beta records are outside it.
@@ -91,7 +220,7 @@ from `develop`.
   `docs/public-api.md` is app-implemented; adding a method requires a major
   release. Within 1.x, add a separate optional interface instead. Products
   implementing `HostResolverContract`, `MetadataPolicyContract`,
-  `PortPolicyContract`, `JitterSourceContract`, `LegacyWebhookProfileContract`,
+  `PortPolicyContract`, `JitterSourceContract`,
   `WebhookEndpointNoticeRecipientsContract`, `WebhookSecretResolverContract` or
   `SeenWebhookIdStoreContract` must match the RC signatures.
 
@@ -319,8 +448,9 @@ reached.
   `OUTBOUND_WEBHOOK_SCOPE_COLUMN` (see the README, "Webhook tables").
 - Add the new `DeliveryStatus` cases (`Pending`, `Exhausted`, `Cancelled`) to
   any exhaustive `match`.
-- Until `1.0.0` the package edits its `create_` migrations instead of adding
-  new ones, so recreate the database after each pre-1.0 upgrade.
+- This beta changed the `create_` migrations. Follow the
+  [beta upgrade procedure](#upgrading-from-a-beta) for the applicable
+  disposable reset or product-owned migration.
 
 ## To 0.1.1 (webhook id stores)
 
@@ -342,5 +472,4 @@ reached.
 
 - Externa legacy `X-Externa-*` webhook headers: dual-send with Standard Webhooks
   for **6 months or two minor releases, whichever is longer** (core-hardening
-  decision, 2026-11-20). Pair with `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET`
-  until secrets are `whsec_`.
+  decision, 2026-11-20).

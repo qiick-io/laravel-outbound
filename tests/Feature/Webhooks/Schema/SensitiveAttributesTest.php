@@ -48,7 +48,7 @@ it('allows mass assignment of the listed attributes only', function (string $mod
         ->and($model->isFillable('public_id'))->toBeFalse();
 })->with([
     'endpoint' => [WebhookEndpoint::class, [
-        'name', 'description', 'url', 'payload_version', 'legacy_profile', 'https_only',
+        'name', 'description', 'url', 'payload_version', 'https_only',
         'timeout_seconds', 'max_concurrency',
         'retry_preset', 'max_attempts', 'headers', 'metadata',
     ]],
@@ -94,21 +94,20 @@ it('never shows a sensitive attribute in arrays or JSON', function (string $mode
 })->with(sensitiveAttributesByModel());
 
 it('stores a secret only through useSecret, in canonical whsec_ form', function (): void {
-    $secret = WebhookSecret::parseAllowingLegacyRaw(base64_encode(str_repeat('k', 32)), allowRaw: true);
-    $endpointSecret = (new WebhookEndpointSecret)->forceFill(['is_legacy_raw' => true]);
+    $secret = WebhookSecret::parse('whsec_'.base64_encode(str_repeat('k', 32)));
+    $endpointSecret = new WebhookEndpointSecret;
 
     expect($endpointSecret->useSecret($secret))->toBe($endpointSecret)
-        ->and($endpointSecret->secret)->toBe($secret->serialized())
-        ->and($endpointSecret->is_legacy_raw)->toBeFalse();
+        ->and($endpointSecret->secret)->toBe($secret->serialized());
 });
 
-it('stores a body only through usePayload, with its SHA-256 hash and byte length', function (): void {
+it('stores a body only through usePayload, with its tagged SHA-256 hash and byte length', function (): void {
     $delivery = new WebhookDelivery;
     $rawBody = '{"type":"invoice.paid","data":{"name":"Zoë"}}';
 
     expect($delivery->usePayload($rawBody))->toBe($delivery)
         ->and($delivery->payload)->toBe($rawBody)
-        ->and($delivery->payload_hash)->toBe(hash('sha256', $rawBody))
+        ->and($delivery->payload_hash)->toBe('sha256:'.hash('sha256', $rawBody))
         ->and($delivery->payload_bytes)->toBe(strlen($rawBody))
         ->and($delivery->payload_bytes)->not->toBe(mb_strlen($rawBody))
         ->and($delivery->isFillable('payload_bytes'))->toBeFalse();

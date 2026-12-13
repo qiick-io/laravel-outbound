@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
@@ -137,6 +138,34 @@ it('reads a fresh endpoint like a stored row and casts every endpoint attribute'
         ->and(WebhookEndpoint::query()->find($endpoint->id))->toBeNull();
 });
 
+it('stores named timezones and reads UTC wall time across an app daylight-saving change', function (): void {
+    $previousTimezone = date_default_timezone_get();
+    config()->set('app.timezone', 'Europe/Rome');
+    date_default_timezone_set('Europe/Rome');
+
+    try {
+        $rome = new DateTimeZone('Europe/Rome');
+        $endpoint = createEndpointModel([
+            'verified_at' => '2026-07-01 12:00:00 Europe/Rome',
+            'disabled_at' => '2026-03-29 02:30:00',
+            'failing_since' => (string) (new DateTimeImmutable('2026-07-01T10:00:00Z'))->getTimestamp(),
+            // These instants share a local clock reading when daylight saving ends.
+            'last_success_at' => (new DateTimeImmutable('2026-10-25T00:30:00Z'))->setTimezone($rome),
+            'last_failure_at' => (new DateTimeImmutable('2026-10-25T01:30:00Z'))->setTimezone($rome),
+        ])->refresh();
+
+        expect($endpoint->getRawOriginal('verified_at'))->toBe('2026-07-01 10:00:00')
+            ->and($endpoint->verified_at?->toIso8601String())->toBe('2026-07-01T10:00:00+00:00')
+            ->and($endpoint->getRawOriginal('disabled_at'))->toBe('2026-03-29 02:30:00')
+            ->and($endpoint->disabled_at?->toIso8601String())->toBe('2026-03-29T02:30:00+00:00')
+            ->and($endpoint->getRawOriginal('failing_since'))->toBe('2026-07-01 10:00:00')
+            ->and($endpoint->getRawOriginal('last_success_at'))->toBe('2026-10-25 00:30:00')
+            ->and($endpoint->getRawOriginal('last_failure_at'))->toBe('2026-10-25 01:30:00');
+    } finally {
+        date_default_timezone_set($previousTimezone);
+    }
+});
+
 it('lets a product subclass override a column default and keep the others', function (): void {
     $productEndpoint = new class extends WebhookEndpoint
     {
@@ -175,13 +204,11 @@ it('encrypts the secret at rest and casts every secret attribute', function (): 
     $fresh = new WebhookEndpointSecret;
 
     expect($fresh->scheme)->toBe(WebhookSignatureSchemeEnum::V1)
-        ->and($fresh->is_legacy_raw)->toBeFalse()
         ->and($fresh->is_primary)->toBeFalse();
 
     $secret = forceCreateModel($endpoint->secrets()->make(), [
         'secret' => 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw',
         'scheme' => 'v1',
-        'is_legacy_raw' => 1,
         'is_primary' => 1,
         'expires_at' => '2026-11-23 10:00:00',
         'revoked_at' => '2026-11-22 10:00:00',
@@ -191,11 +218,11 @@ it('encrypts the secret at rest and casts every secret attribute', function (): 
     $storedSecret = (string) DB::table('webhook_endpoint_secrets')->value('secret');
 
     expect($storedSecret)->not->toContain('whsec_')
-        ->and(decrypt($storedSecret, false))->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
+        ->and($storedSecret)->toStartWith('v1:aes-256-cbc:')
+        ->and(VersionedEncryptedCast::decrypt($storedSecret))->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
         ->and($secret->secret)->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
         ->and($secret->endpoint_id)->toBe($endpoint->id)
         ->and($secret->scheme)->toBe(WebhookSignatureSchemeEnum::V1)
-        ->and($secret->is_legacy_raw)->toBeTrue()
         ->and($secret->is_primary)->toBeTrue()
         ->and($secret->expires_at)->toBeInstanceOf(CarbonImmutable::class)
         ->and($secret->revoked_at)->toBeInstanceOf(CarbonImmutable::class)
@@ -252,7 +279,8 @@ it('encrypts the body at rest and casts every delivery attempt', function (): vo
     $storedPayload = (string) DB::table('webhook_deliveries')->value('payload');
 
     expect($storedPayload)->not->toContain('invoice.paid')
-        ->and(decrypt($storedPayload, false))->toBe('{"type":"invoice.paid"}')
+        ->and($storedPayload)->toStartWith('v1:aes-256-cbc:')
+        ->and(VersionedEncryptedCast::decrypt($storedPayload))->toBe('{"type":"invoice.paid"}')
         ->and($delivery->payload)->toBe('{"type":"invoice.paid"}')
         ->and($delivery->endpoint_id)->toBe($endpoint->id)
         ->and($delivery->occurred_at)->toBeInstanceOf(CarbonImmutable::class)

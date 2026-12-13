@@ -6,6 +6,8 @@ namespace Qiick\Outbound\Tests\Support;
 
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Testing\LazilyRefreshDatabase;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Process;
 use Orchestra\Testbench\Attributes\WithMigration;
 use Orchestra\Testbench\TestCase;
 use Qiick\Outbound\Laravel\OutboundServiceProvider;
@@ -32,6 +34,19 @@ abstract class PackageTestCase extends TestCase
      * @var array<string, mixed>
      */
     protected array $configBeforeBoot = [];
+
+    /**
+     * Reapply the guards when a test rebuilds the container or facades.
+     */
+    protected function refreshApplication(): void
+    {
+        parent::refreshApplication();
+
+        Http::preventStrayRequests();
+        // Laravel only refuses an unmatched process while recording fakes.
+        Process::fake([]);
+        Process::preventStrayProcesses();
+    }
 
     /**
      * @param  Application  $app

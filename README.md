@@ -12,17 +12,21 @@
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
-> **Status:** `0.2.0-beta.4`. Pre-1.0: minor versions may break. Prefer a tagged release
-> over `dev-develop`. See [CHANGELOG](./CHANGELOG.md) Upgrade notes.
-
 SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.
+
+## What it is / who it is for / not for
+
+**What it is.** One canonical path for SSRF-safe outbound HTTP and Standard Webhooks (`whsec_` secrets, `v1` signatures, retries and disable policy).
+
+**Who it is for.** qiick Laravel products that call operator-configured URLs or deliver webhooks.
+
+**Who it is not for.** Not a general HTTP client without SSRF rules. Not an inbound webhook *product*; verification helpers exist so a product can receive Standard Webhooks, but the product owns the HTTP endpoint.
 
 ## Status
 
-Released as **`0.2.0-beta.4`** against the approved design
-(`projects/qiick/packages/laravel-outbound-design.md` in the qiick knowledge
-base). Public APIs, evaluation order and security properties follow SemVer;
-before `1.0.0`, a minor may break.
+**`1.0.0-rc.1`** is the release candidate for 1.0. The documented public API
+and published migrations freeze at the candidate. Check the
+[upgrade guide](UPGRADING.md#to-100-rc1) before updating an existing install.
 
 ## Purpose
 
@@ -42,9 +46,8 @@ One canonical path for:
   `Retry-After`, and per-endpoint concurrency (see
   [Webhook delivery](#webhook-delivery)).
 
-Non-goals for v1: asymmetric Standard Webhooks (`v2a`; its columns are
-reserved), global helpers, a hard dependency on `laravel/framework`. The
-rest of the delivery layer required before 1.0 (the egress proxy) lands in a following pull request.
+The package supports a filtering egress proxy. Asymmetric Standard Webhooks
+(`v2a`) is reserved for a future release.
 
 ## Threat model
 
@@ -55,7 +58,7 @@ user-supplied fetch target) must not reach:
   `192.0.0.192`, `metadata` / `metadata.google.internal`)
 - Loopback, private, CGNAT, link-local, ULA, or unspecified addresses when
   private hosts are disallowed
-- Transition prefixes that re-embed IPv4 (NAT64, 6to4, Teredo)
+- IPv4-translated IPv6 addresses and transition prefixes (NAT64, 6to4, Teredo)
 - DNS-rebinding races (pin the checked address with `CURLOPT_CONNECT_TO` on
   every hop; redirects never use transport auto-follow)
 - Signature forgery on inbound Standard Webhooks (exact raw body, integer
@@ -65,16 +68,31 @@ user-supplied fetch target) must not reach:
 `WebhookDeliveryCoordinator` enforces per-endpoint concurrency, the webhook
 timeout, `Retry-After`, 410 and auto-disable after repeated failures.
 
+The application owns endpoint authorization. Route binding by `public_id`
+loads a record by identifier. Before redelivery, disabling an endpoint or
+rotating a secret, the product's policy must authorize the action against the
+endpoint's current `organisation_id` and any finer product scope.
+
+Encrypted columns protect confidentiality and integrity under the application
+key. The database is trusted to keep each encrypted value associated with its
+row. DNS resolution uses the deployment's resolver, whose latency can exceed the
+configured HTTP deadline. The [cryptography inventory](docs/cryptography.md)
+describes the algorithms and key management in use.
+
 ## Requirements
 
-- PHP ^8.3 with `ext-curl`, `ext-intl`, and `ext-mbstring`
-- illuminate/contracts, illuminate/http, illuminate/support ^12 or ^13
-- guzzlehttp/guzzle ^7.15.2 or ^8.0.1
+- PHP `^8.4` with `ext-curl`, `ext-intl`, and `ext-mbstring`
+- `illuminate/contracts`, `illuminate/database`, `illuminate/http`,
+  `illuminate/notifications` and `illuminate/support` ^12.71 or ^13.40
+- `guzzlehttp/guzzle` ^7.17.4 or ^8.6.4
+- SQLite, MySQL, MariaDB or PostgreSQL. The CI matrix includes MySQL 8.4,
+  MariaDB 11.4 and PostgreSQL 17. MySQL requires `utf8mb4_0900_bin` (8.0.17+)
+  and MariaDB requires `utf8mb4_nopad_bin`.
 
 ## Install
 
 ```bash
-composer require qiick/laravel-outbound:^0.1
+composer require 'qiick/laravel-outbound:^1.0.0-rc.1@RC'
 php artisan vendor:publish --tag=outbound-config
 ```
 
@@ -86,8 +104,9 @@ configured users table are missing, when a webhook table still has the
 columns of an older beta, or when the cache cannot atomically
 release a webhook id claim by its owner. It also flags schedules
 that still use the removed beta name `outbound:webhooks:work` or
-`outbound:webhooks:prune`, with the replacement. A config value of the wrong type already
-stops the boot, naming the key.
+`outbound:webhooks:prune`, with the replacement. Active private-network
+and plain-HTTP exceptions appear as warnings. Boot refuses invalid
+config and names the key.
 
 ## Public API
 
@@ -103,8 +122,8 @@ $destination = $guard->authorize('https://example.test/hook');
 // $destination->guzzleCurlOptions() → CURLOPT_CONNECT_TO pin only
 ```
 
-`assertBrowserUrlIsSafe()` checks scheme and credentials for URLs the server
-never connects to (browser redirects).
+`assertBrowserUrlIsSafe()` checks URL shape, scheme and credentials for
+browser redirects. Both guard entry points refuse raw ASCII control characters.
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
@@ -146,7 +165,12 @@ Content-Type). It never sees Laravel's `PendingRequest`, so it cannot change
 the URI, timeouts, proxy, pin, redirects, verify, or stream. Transport settings
 are re-applied by wrapping the curl handler.
 
-Transport never auto-follows; when `followRedirects` is on, each `Location` is
+Omitting request options uses the container's `outbound.http.timeout_seconds`,
+`connect_timeout_seconds` and `max_response_bytes` settings. Pass options to
+choose per-call values within the transport ceilings. Redirects require both
+`followRedirects: true` and an explicit, positive `maxRedirects`.
+
+Transport never auto-follows. When redirect following is on, each `Location` is
 resolved, SSRF-checked, and re-pinned. Cross-origin redirects are off by
 default; when opted in, only 301/302/303 are allowed (body dropped) — cross-origin
 307/308 are always refused, and only Accept / Accept-Language / User-Agent /
@@ -167,10 +191,9 @@ client makes itself (response size, redirect rules) have no kind.
 for example `http://user:secret@egress.internal:3128`) to send every request
 through a filtering forward proxy, as Standard Webhooks "Server side request
 forgery (SSRF)" recommends. It is deployment config, never set per endpoint
-or per call. Null sends directly. The supported Guzzle floors (7.15.2 and
-8.0.1) keep the `HTTP(S)_PROXY` and `NO_PROXY` environment variables out of
-both paths. Any value other than an HTTP(S) proxy URL, null or an empty string
-stops the boot.
+or per call. Null sends directly. The supported Guzzle releases keep the
+`HTTP(S)_PROXY` and `NO_PROXY` environment variables out of both paths. Any
+value other than an HTTP(S) proxy URL, null or an empty string stops the boot.
 
 - The guard still authorises and pins every destination, so the proxy adds a
   network-layer control without replacing the application one. curl is
@@ -252,10 +275,10 @@ Release compares the owner token and deletes in one storage operation.
 A replacement owner keeps its lock if the previous owner releases after
 expiry. A store failure throws `WebhookIdStoreFailedException`.
 
-The signer and the verifier refuse a `webhook-id` that is empty, holds a `.`
-(it separates the signed fields) or a control character. `WebhookMessage`
-checks the same at construction, plus at most 191 bytes of valid UTF-8 (the
-stored `event_id`), and requires the event type to be at most 191 bytes of
+The signer, verifier and `WebhookMessage` require a non-empty `webhook-id`
+of visible ASCII characters (0x21–0x7E), excluding the `.` field separator.
+`WebhookMessage` limits the stored `event_id` to 191 bytes and requires the
+event type to be at most 191 bytes of
 dot-separated segments of letters, digits and underscores (`invoice.paid`,
 Standard Webhooks "Event types").
 
@@ -274,8 +297,7 @@ attempt is recorded as `internal_error` instead of its real outcome. The
 host in `OutboundRequestBlockedEvent` comes from `parse_url()`, not from the
 guard's own parse: rely on it for alerting, not for decisions.
 
-`WebhookSecret::parseAllowingLegacyRaw()` accepts non-`whsec_` base64 only when
-`outbound.webhooks.allow_raw_legacy_secret` is true. Secrets use
+`WebhookSecret::parse()` requires the `whsec_` prefix. Secrets use
 `#[\SensitiveParameter]` and are redacted in `__debugInfo` / string casts.
 Do **not** `serialize` / `var_export` / `(array)` a `WebhookSecret` — persist a
 reference (secret id) or the canonical `whsec_` string from `serialized()`.
@@ -293,7 +315,7 @@ primary per endpoint, under a row lock on the endpoint:
 
 ```php
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 
 $rotator = app(SecretRotator::class);
 
@@ -316,10 +338,7 @@ with a zero grace period instead. A deleted endpoint gets no new secret, but
 its old secrets can still be revoked. Grace periods are measured in UTC: the
 package models store and read every date as UTC whatever `app.timezone` is,
 so a daylight-saving change never stretches or cuts one. The resolver fails closed when an endpoint has no active
-primary or more than one. Only `v1` rows sign; `v2a` rows are reserved. A row
-flagged `is_legacy_raw` may hold a non-`whsec_` secret only while
-`outbound.webhooks.allow_raw_legacy_secret` is on. A product that keeps its
-secrets elsewhere binds its own `WebhookSecretResolverContract`.
+primary or more than one. Only `v1` rows with a valid `whsec_` secret sign. The `v2a` scheme is reserved. A product that keeps its secrets elsewhere binds its own `WebhookSecretResolverContract`.
 
 ### Webhook delivery
 
@@ -355,8 +374,9 @@ schedule above, and a retry 24 h away survives a queue loss.
   Other outbound calls keep `http.timeout_seconds` (5 s).
 - **Failures:** every non-2xx answer (3xx included: redirects are never
   followed), timeout and connection error is retried on the schedule: the
-  endpoint's `retry_preset` or the configured one, `max_attempts` (10 for
-  `standard`: 75 h 35 min) snapshotted at dispatch. A guard or signer refusal
+  endpoint's `retry_preset` or the configured one, with `max_attempts` (10 for
+  `standard`: 75 h 35 min) bounded by `outbound.webhooks.max_attempts` and
+  snapshotted at dispatch. A guard or signer refusal
   is recorded as `refused` and retried the same way, and so is an endpoint row
   the request cannot be built from (`internal_error`). 410 Gone stops the
   delivery at once (`exhausted`, `gone`) and disables the endpoint (see
@@ -370,11 +390,12 @@ schedule above, and a retry 24 h away survives a queue loss.
   formats are read (`RetryAfter::parse()`).
 - **Concurrency and fairness:** at most the endpoint's `max_concurrency`
   (`default_max_concurrency`, 2) attempts in flight per endpoint, across
-  workers. Each delivery is leased atomically just before its send, for the
+  workers and within `outbound.webhooks.max_concurrency`. Each delivery is leased atomically just before its send, for the
   chain deadline plus a minute, so overlapping runs never send one twice, and
   a crashed worker's lease simply expires. A run takes at most each
   endpoint's concurrency from its backlog, so one busy endpoint (or tenant)
-  cannot starve the others.
+  cannot starve the others. Setting an endpoint's concurrency to zero pauses
+  new sends and leaves room in the batch for other endpoints.
 - **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
   caps the attempts started for it in a fixed one-minute window; a delivery
@@ -382,6 +403,8 @@ schedule above, and a retry 24 h away survives a queue loss.
   or 504 the endpoint's concurrency is halved (at least 1) until its next
   success. Both are decided under the same endpoint row lock as the
   concurrency, so parallel workers agree.
+- **HTTPS:** `outbound.ssrf.https_only` defaults to `true`. An endpoint can
+  require HTTPS even if the deployment allows HTTP.
 - **Private hosts:** `ssrf.allow_private_hosts` is the ceiling, and an
   endpoint reaches private hosts only when its `allow_private_hosts` is
   `true` too. The column is never null and defaults to `false`, so turning
@@ -410,10 +433,11 @@ On by default: an endpoint that answers **410 Gone** is
 disabled at once; otherwise it is disabled after **5 days without a
 successful attempt and at least 10 failed attempts in a row**. Five days is
 longer than one full 75 h schedule, so at least one delivery has used every
-retry first. Thresholds below 1 are refused when the application boots. An
-endpoint's `auto_disable` (null = inherit) overrides
-`outbound.webhooks.auto_disable.enabled`; like `created_by`, it is not
-mass-assignable, so only the product's own code sets it, never a request.
+retry first. Bind `Contracts\WebhookEndpointDisableSettingsContract` to supply
+defaults from the product's settings. The contract's thresholds must be
+at least 1. An endpoint's `auto_disable` overrides the default when set.
+Like `created_by`, the attribute requires an explicit product-side write
+after authorisation.
 Only the receiver's failures count (an HTTP error or a transport error): a
 refusal on the package's side (signing, the SSRF guard, an internal error)
 leaves the streak as it is. A success another worker records while a
@@ -423,9 +447,8 @@ A disabled endpoint gets no new deliveries and its pending ones wait. Each
 disable fires `WebhookEndpointDisabledEvent` (public id, reason, time) once,
 so a product can add its own channels. The package also emails the
 endpoint's `created_by` user, loaded with `auth.providers.users.model`
-(`WebhookEndpointDisabledNotification`, queued), for automatic disables only;
-turn that off with `outbound.webhooks.auto_disable.notify_owner`. To email
-someone else (a team, an operations address), bind a
+(`WebhookEndpointDisabledNotification`, queued), for automatic disables only.
+To choose recipients, bind a
 `Contracts\WebhookEndpointNoticeRecipientsContract` whose `recipientsFor()`
 returns the notifiables, users or `Notification::route('mail', ...)`; an
 empty list sends nothing. The mail
@@ -474,31 +497,6 @@ An attempt records the status, duration, transport error kind,
 (each capped at 255 characters). Receiver bodies and excerpts are excluded from
 the attempt record because they may contain receiver or customer data, and
 relaying a raw response would turn a blind SSRF into a readable one.
-
-### Legacy profiles
-
-An endpoint whose `legacy_profile` names a registered profile keeps an older
-webhook format next to Standard Webhooks while its consumers migrate
-(externa 1.6 sends its `X-Externa-*` headers and a
-superset body). Register each profile by name in
-`outbound.webhooks.legacy_profiles`, as a container binding of a
-`Contracts\LegacyWebhookProfileContract`:
-
-```php
-// config/outbound.php
-'legacy_profiles' => ['externa-1' => ExternaWebhookProfile::class],
-```
-
-- `body()` runs once, at dispatch: the body it returns (the Standard Webhooks
-  body or a superset of its keys) is stored, signed and sent on every attempt
-  and redelivery.
-- `headers()` runs on each attempt, with the signed webhook and the
-  endpoint's signing secrets, for a legacy signature. Its headers go next to
-  the Standard Webhooks ones; naming `webhook-id`, `webhook-timestamp` or
-  `webhook-signature`, in any case, refuses the attempt (`legacy_profile`).
-- An endpoint naming a profile that is not registered keeps the plain body,
-  and every attempt is refused (`legacy_profile`), so the mistake shows in the
-  delivery log instead of sending the wrong format.
 
 ### Redelivery
 
@@ -557,18 +555,15 @@ which is harmless (each block is its own transaction) but doubles the work.
 `--dry-run` reports what it would clear and delete and changes nothing.
 
 A delivery's body is the exact payload every attempt signs, encrypted at rest
-(`encrypted` cast). It is kept until `payload_expires_at`: 30 days after
+(versioned encrypted cast). It is kept until `payload_expires_at`: 30 days after
 dispatch by default (`outbound.webhooks.payload_retention_days`, from 1 to
 30, the boot fails outside; the maintainer's decision of 2026-11-22 and the
 fleet erasure decision). A delivery about a person named at dispatch
 (`subjectPublicId`) keeps it until its longest possible retry plan ends, plus
-an hour, if that is later; one about nobody named never longer than the
-retention, because the eraser cannot find it: prune exhausts it
-(`payload_expired`) even mid-schedule. The plan counts
-every retry at its delay plus the most jitter, or at the `Retry-After` cap
-when Retry-After is honoured, so a receiver that keeps answering `503` with
-a long `Retry-After`, or an endpoint with a higher `max_attempts`, never loses
-its body mid-schedule.
+an hour, if that is later, capped at 30 days after dispatch. A delivery
+without a named subject uses the configured retention. The plan counts each
+retry at its delay plus the most jitter, or at the `Retry-After` cap when
+honoured. Prune exhausts a pending delivery at body expiry (`payload_expired`).
 
 `outbound:prune-deliveries` then clears the body and keeps `payload_hash` and
 `payload_bytes`, so the delivery log still proves what was sent. It also
@@ -597,7 +592,7 @@ $report = app(OutboundEraser::class)->erase(
 ```
 
 `OutboundEraser` is the package's step of the qiick fleet erasure standard
-(`.qiick/standards/erasure.md`); a product calls it only through its erasure
+([erasure standard](docs/agents/erasure.md)); a product calls it only through its erasure
 orchestrator, after collecting the Art. 19 recipients (the endpoints of the
 person's delivered deliveries). Endpoints and the delivery log are the
 organisation's, so nothing is deleted. In one transaction it:
@@ -626,8 +621,9 @@ a `RuntimeException`, both without the query's bindings.
 
 It returns an `ErasureReport` with counts only and, after the commit,
 dispatches `Events\SubjectErasedEvent`; a dry run writes and dispatches
-nothing. An organisation-scoped run throws
-`OrganisationScopeUnsupportedException`: endpoints have no organisation.
+nothing. With `organisationId`, only that organisation's rows change: its
+endpoints (`organisation_id`), the deliveries whose organisation snapshot is
+it, and those deliveries' attempts; the export narrows the same way.
 
 A delivery is attributable only if the product passed `subjectPublicId` to
 `dispatch()`. A delivery queued without it keeps its encrypted payload for
@@ -664,8 +660,6 @@ its export orchestrator next to the eraser.
 ### Retry schedule and delivery records
 
 ```php
-use Qiick\Outbound\Delivery\DeliveryAttempt;
-use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Retry\SystemRandomizer;
 
@@ -679,26 +673,14 @@ $wait = RetrySchedule::withJitter(
     (int) config('outbound.webhooks.retry_jitter_seconds'),
     new SystemRandomizer,
 );
-
-$attempt = new DeliveryAttempt(
-    eventId: $msgId,
-    eventType: 'order.created',
-    attempt: 1,
-    status: WebhookDeliveryStatusEnum::Failed,
-    httpStatus: 503,
-    errorMessage: 'upstream unavailable',
-    at: new DateTimeImmutable,
-    nextAttemptAt: new DateTimeImmutable('+'.$wait.' seconds'),
-);
 ```
 
 Prefer `standard` delays (5s, 5m, 30m, 2h, 5h, 10h, 14h, 20h, 24h — about
 **75.6 hours** end-to-end); each entry is the wait **from the previous attempt**.
 Bound `short` (`[10, 30, 60]`) to a migration window. Jitter is capped
 (configured and ±floor(delay/2)) so a positive delay is never immediate.
-`DeliveryAttempt` strips control characters and caps `errorMessage` length.
-These pieces are what `WebhookDeliveryCoordinator` uses; call them directly
-only for a delivery loop of your own.
+For package-owned delivery records, query the delivery's `attempts` relation
+to read its `WebhookDeliveryAttempt` rows.
 
 ## Webhook tables
 
@@ -732,9 +714,10 @@ Eloquent models live in `Qiick\Outbound\Models` (`WebhookEndpoint`,
 `WebhookDeliveryAttempt`). Each has a UUID v7 `public_id`, which is its route
 key and the only id that leaves the database; the bigint `id`, foreign keys,
 `secret`, `payload` and the endpoint's custom `headers` (often a token) are
-hidden from arrays and JSON. Those three use Laravel's `encrypted` cast, so
-rotating `APP_KEY` needs `APP_PREVIOUS_KEYS`. `payload_hash` (the plain SHA-256 of the body, to
-deduplicate and verify) is hidden too. A failed `WebhookDelivery::save()`
+hidden from arrays and JSON. Those three are encrypted in a versioned
+envelope (see "Encryption at rest and key rotation" below). `payload_hash`
+(`sha256:<hex>`, the unkeyed digest of the body, to deduplicate and verify
+with `WebhookDelivery::payloadMatches()`) is hidden too. A failed `WebhookDelivery::save()`
 throws `WebhookDeliveryStorageException` (`DuplicateWebhookDeliveryException`
 for a unique key) with only the SQLSTATE, and a deadlock or serialization
 failure throws `WebhookDeliveryConcurrencyException` (a `DeadlockException`,
@@ -748,9 +731,21 @@ default). A product with UUID or ULID user ids sets
 `OUTBOUND_WEBHOOK_USERS_TABLE` empty: the columns stay, nullable and without
 a foreign key, and the product leaves them null.
 
-**Scope column.** The package defines no tenancy column and no morph. A product
-that scopes endpoints adds its own foreign key to `webhook_endpoints` with its
-own migration, indexed with `is_active`, and names it in
+**Organisation.** `webhook_endpoints.organisation_id` is the fleet's standard
+tenant column: a lowercase UUID, null for an instance-level endpoint, with no
+foreign key (the product owns its organisations table). Set it in product code
+(`$endpoint->forceFill(['organisation_id' => $organisation->public_id])`); it is
+never mass-assignable. `dispatch(..., organisationId: $organisation->public_id)`
+reaches only that organisation's endpoints, and a dispatch without one reaches
+only instance-level endpoints, so an event never fans out across organisations.
+Each delivery stores the endpoint's organisation as a snapshot in
+`webhook_deliveries.organisation_id`, so it stays in its organisation when the
+endpoint moves or is deleted; erasure and export by organisation read it
+(decision `docs/decisions/2026-12-01-organisation-id.md`).
+
+**Scope column.** For a scope of its own inside an organisation (a project), a
+product adds its own foreign key to `webhook_endpoints` with its own
+migration, indexed with `is_active`, and names it in
 `outbound.webhooks.scope_column`:
 
 ```php
@@ -774,49 +769,108 @@ no consumer reads a generic row-format value. Every date column is `dateTime`
 default, `deleted_at` stays nullable for soft deletes, and `attempted_at`
 keeps milliseconds.
 
-Before `1.0.0` a schema change edits the package's `create_` migrations
-instead of adding new ones, and no alter migrations ship: recreate the database
-(`migrate:fresh`) after an upgrade. From `1.0.0` the migrations are frozen and
-change only additively.
+### Encryption at rest and key rotation
+
+Every stored secret names its own format, so a key rotation or an algorithm
+change needs no table migration and old rows keep reading during the move:
+
+| Column | Stored as |
+| --- | --- |
+| `webhook_endpoint_secrets.secret`, `webhook_endpoints.headers`, `webhook_deliveries.payload` | `v1:<cipher>:<key id>:<Laravel payload>` |
+| `webhook_deliveries.payload_hash` | `sha256:<hex>` (`VARCHAR(160)`) |
+
+`v1` is the envelope version, `<cipher>` the `app.cipher` the row was written
+with, and `<key id>` a 16-hex one-way fingerprint of the `APP_KEY` that wrote
+it. Reads pick the key from `APP_KEY` and `APP_PREVIOUS_KEYS` by that id and
+the cipher from the row, so both a key rotation and an `app.cipher` change
+leave old rows readable. A value without the envelope is a bare Laravel
+payload from before it, read with `app.cipher`, `APP_KEY` and
+`APP_PREVIOUS_KEYS`; a bare 64-hex `payload_hash` is a SHA-256. An unknown
+envelope version, cipher or digest algorithm, or a key id that no configured
+key matches, fails closed (`DecryptException` / `UnexpectedValueException`).
+
+**Rotating `APP_KEY`:**
+
+1. Move the old key into `APP_PREVIOUS_KEYS` and set the new `APP_KEY`;
+   deploy. New writes use the new key, old rows still read.
+2. `php artisan outbound:reencrypt --dry-run` counts the rows still under an
+   old key, cipher or the bare legacy format; `php artisan outbound:reencrypt`
+   rewrites them (only a row still holding the value it read, so a concurrent
+   write is never overwritten). It decrypts every row, current ones included,
+   and exits `1` and names the table and column, never a value, when a row
+   cannot be decrypted. A delivery whose body no longer decrypts is refused
+   and reported to the exception handler, never sent.
+3. Once a second dry run reports `0` everywhere, drop the old key from
+   `APP_PREVIOUS_KEYS`. A database backup taken before step 2 still needs the
+   old key to be restored: keep it with the backup.
+
+**Changing `app.cipher`:** run `outbound:reencrypt` first so no bare legacy
+payload is left (a bare payload names no cipher and is read with the current
+`app.cipher`), then change the cipher (with a key of the length it needs) and run
+`outbound:reencrypt` again. When the key changes too, keep the old key in
+`APP_PREVIOUS_KEYS` if it has the length the new cipher needs; for a change of
+key size (AES-256 to AES-128 or back), Laravel refuses it there, so put it in
+`OUTBOUND_PREVIOUS_KEYS` (comma-separated, `base64:` as in `APP_KEY`) instead,
+which only this package reads, until `outbound:reencrypt` reports no stale
+rows.
+
+**A new envelope or digest version** is added as a reader first, released,
+and only then made the writer, so a rollback still reads every row. The
+replay claims of `CacheSeenWebhookIdStore` (`outbound:whid:v1:` + SHA-256 of
+scope and webhook id) are a cache with no key to rotate: a new key format must
+claim under both namespaces for one signature tolerance window, or wait that
+long after draining receivers, so a webhook id claimed under the old key can
+never be claimed again under the new one.
+
+Reset the webhook tables when moving a disposable beta database to the RC
+schema. See [UPGRADING.md](UPGRADING.md) for the reset, organisation attribution
+and the steps for products that publish migrations. The migrations freeze at the
+first release candidate.
 
 ## Configuration
 
 | Config key | Env | Default |
 | --- | --- | --- |
 | `outbound.migrations.load` | `OUTBOUND_MIGRATIONS_LOAD` | `true` |
+| `outbound.encryption.previous_keys` | `OUTBOUND_PREVIOUS_KEYS` | `null` |
 | `outbound.ssrf.allow_private_hosts` | `OUTBOUND_ALLOW_PRIVATE_HOSTS` | `false` |
-| `outbound.ssrf.https_only` | `OUTBOUND_HTTPS_ONLY` | `false` |
+| `outbound.ssrf.https_only` | `OUTBOUND_HTTPS_ONLY` | `true` |
 | `outbound.http.timeout_seconds` | `OUTBOUND_TIMEOUT_SECONDS` | `5` |
 | `outbound.http.connect_timeout_seconds` | `OUTBOUND_CONNECT_TIMEOUT_SECONDS` | `3` |
 | `outbound.http.max_timeout_seconds` | `OUTBOUND_MAX_TIMEOUT_SECONDS` | `60` |
 | `outbound.http.max_connect_timeout_seconds` | `OUTBOUND_MAX_CONNECT_TIMEOUT_SECONDS` | `30` |
 | `outbound.http.total_deadline_seconds` | `OUTBOUND_TOTAL_DEADLINE_SECONDS` | `30` |
 | `outbound.http.max_response_bytes` | `OUTBOUND_MAX_RESPONSE_BYTES` | `1048576` |
-| `outbound.http.max_redirects` | `OUTBOUND_MAX_REDIRECTS` | `0` |
 | `outbound.http.egress_proxy` | `OUTBOUND_EGRESS_PROXY` | `null` |
-| `outbound.webhooks.replay_tolerance_seconds` | `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` | `300` |
+| `outbound.webhooks.replay_tolerance_seconds` | `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` | `300` (1–3600 seconds) |
 | `outbound.webhooks.max_payload_bytes` | `OUTBOUND_WEBHOOK_MAX_PAYLOAD_BYTES` | `1048576` |
 | `outbound.webhooks.max_signatures` | `OUTBOUND_WEBHOOK_MAX_SIGNATURES` | `8` |
 | `outbound.webhooks.max_secrets` | `OUTBOUND_WEBHOOK_MAX_SECRETS` | `4` |
 | `outbound.webhooks.secret_rotation_grace_seconds` | `OUTBOUND_WEBHOOK_SECRET_ROTATION_GRACE_SECONDS` | `86400` |
-| `outbound.webhooks.retry_preset` | `OUTBOUND_WEBHOOK_RETRY_PRESET` | `standard` |
-| `outbound.webhooks.retry_jitter_seconds` | `OUTBOUND_WEBHOOK_RETRY_JITTER` | `30` |
-| `outbound.webhooks.timeout_seconds` | `OUTBOUND_WEBHOOK_TIMEOUT_SECONDS` | `15` |
-| `outbound.webhooks.respect_retry_after` | `OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER` | `true` |
+| `outbound.webhooks.retry_preset` | — | `standard` |
+| `outbound.webhooks.retry_jitter_seconds` | — | `30` |
+| `outbound.webhooks.timeout_seconds` | — | `15` |
 | `outbound.webhooks.retry_after_cap_seconds` | `OUTBOUND_WEBHOOK_RETRY_AFTER_CAP_SECONDS` | `86400` |
-| `outbound.webhooks.default_max_concurrency` | `OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY` | `2` |
+| `outbound.webhooks.default_max_concurrency` | — | `2` |
+| `outbound.webhooks.max_attempts` | `OUTBOUND_WEBHOOK_MAX_ATTEMPTS` | `10` (1–255) |
+| `outbound.webhooks.max_concurrency` | `OUTBOUND_WEBHOOK_MAX_CONCURRENCY` | `10` (1–65535) |
 | `outbound.webhooks.payload_retention_days` | `OUTBOUND_WEBHOOK_PAYLOAD_RETENTION_DAYS` | `30` |
 | `outbound.webhooks.delivery_retention_days` | `OUTBOUND_WEBHOOK_DELIVERY_RETENTION_DAYS` | `90` |
 | `outbound.webhooks.schedule` | `OUTBOUND_WEBHOOK_SCHEDULE` | `true` |
-| `outbound.webhooks.auto_disable.enabled` | `OUTBOUND_WEBHOOK_AUTO_DISABLE` | `true` |
-| `outbound.webhooks.auto_disable.no_success_days` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS` | `5` |
-| `outbound.webhooks.auto_disable.min_consecutive_failures` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES` | `10` |
-| `outbound.webhooks.auto_disable.notify_owner` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER` | `true` |
 | `outbound.webhooks.auto_disable.endpoint_url` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL` | `null` |
-| `outbound.webhooks.allow_raw_legacy_secret` | `OUTBOUND_WEBHOOK_ALLOW_RAW_LEGACY_SECRET` | `false` |
-| `outbound.webhooks.legacy_profiles` | — (config file) | `[]` |
 | `outbound.webhooks.scope_column` | `OUTBOUND_WEBHOOK_SCOPE_COLUMN` | `null` |
 | `outbound.webhooks.users_table` | `OUTBOUND_WEBHOOK_USERS_TABLE` | `users` |
+
+See the [environment standard](docs/public-api.md#environment-standard-and-deployment-exceptions)
+for the permitted deployment trust exceptions.
+
+## Documentation
+
+- [Public API](./docs/public-api.md)
+- [Security checklist](./docs/security-checklist.md)
+- [Cryptography inventory](./docs/cryptography.md)
+- [Dependency register](./docs/dependencies.md)
+- [Upgrade guide](./UPGRADING.md)
 
 ## Development
 

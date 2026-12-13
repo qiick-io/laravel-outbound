@@ -2,9 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Outbound\Webhooks;
+namespace Qiick\Outbound\Contracts;
 
 use Qiick\Outbound\Models\WebhookEndpoint;
+use Qiick\Outbound\Webhooks\DatabaseWebhookSecretResolver;
+use Qiick\Outbound\Webhooks\WebhookException;
+use Qiick\Outbound\Webhooks\WebhookSigningSet;
 
 /**
  * Returns the secrets an endpoint signs with right now.

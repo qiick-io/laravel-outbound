@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Webhooks;
 
 use Carbon\CarbonImmutable;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Models\WebhookEndpointSecret;
 
@@ -21,15 +22,6 @@ use Qiick\Outbound\Models\WebhookEndpointSecret;
  */
 final class DatabaseWebhookSecretResolver implements WebhookSecretResolverContract
 {
-    /**
-     * @param  bool  $allowRawLegacySecret  `outbound.webhooks.allow_raw_legacy_secret`:
-     *                                      rows flagged `is_legacy_raw` may hold a
-     *                                      non-`whsec_` secret during a migration
-     */
-    public function __construct(
-        private readonly bool $allowRawLegacySecret = false,
-    ) {}
-
     public function signingSetFor(WebhookEndpoint $endpoint): WebhookSigningSet
     {
         $signingSecrets = $endpoint->secrets()
@@ -67,10 +59,6 @@ final class DatabaseWebhookSecretResolver implements WebhookSecretResolverContra
 
         if ($serialized === null) {
             throw new WebhookException('Webhook signing secret has no secret bytes.');
-        }
-
-        if ($signingSecret->is_legacy_raw) {
-            return WebhookSecret::parseAllowingLegacyRaw($serialized, $this->allowRawLegacySecret);
         }
 
         return WebhookSecret::parse($serialized);

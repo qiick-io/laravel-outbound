@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Retry;
 
+use Qiick\Outbound\Contracts\JitterSourceContract;
+
 /**
  * Pure retry delay tables and jitter for outbound webhook delivery.
  *

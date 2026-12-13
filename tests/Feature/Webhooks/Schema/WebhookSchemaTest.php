@@ -61,14 +61,14 @@ it('creates the five tables with the standard fixed names and every column of th
         ->and(Schema::getColumnListing($table))->toEqualCanonicalizing($columns);
 })->with([
     'webhook_endpoints' => ['webhook_endpoints', [
-        'id', 'public_id', 'name', 'description', 'url', 'is_active', 'disabled_at', 'disabled_reason',
+        'id', 'public_id', 'organisation_id', 'name', 'description', 'url', 'is_active', 'disabled_at', 'disabled_reason',
         'failing_since', 'consecutive_failures', 'last_success_at', 'last_failure_at', 'payload_version',
-        'legacy_profile', 'https_only', 'allow_private_hosts', 'timeout_seconds', 'max_concurrency',
+        'https_only', 'allow_private_hosts', 'timeout_seconds', 'max_concurrency',
         'rate_limit_per_minute', 'rate_window_started_at', 'rate_window_attempts', 'throttled_at', 'retry_preset', 'max_attempts', 'auto_disable', 'verified_at', 'headers',
         'metadata', 'created_by', 'created_at', 'updated_at', 'deleted_at',
     ]],
     'webhook_endpoint_secrets' => ['webhook_endpoint_secrets', [
-        'id', 'public_id', 'endpoint_id', 'scheme', 'secret', 'is_legacy_raw', 'public_key', 'key_ref',
+        'id', 'public_id', 'endpoint_id', 'scheme', 'secret', 'public_key', 'key_ref',
         'is_primary', 'expires_at', 'revoked_at', 'metadata', 'created_at', 'updated_at',
     ]],
     'webhook_subscriptions' => ['webhook_subscriptions', [
@@ -78,7 +78,7 @@ it('creates the five tables with the standard fixed names and every column of th
         'id', 'public_id', 'endpoint_id', 'event_id', 'event_type', 'occurred_at', 'payload_version', 'status',
         'attempts_count', 'max_attempts', 'next_attempt_at', 'claimed_until', 'claimed_triggered_by', 'exhausted_reason',
         'next_attempt_trigger', 'next_attempt_triggered_by', 'redelivery_requests', 'last_attempt_at',
-        'delivered_at', 'last_http_status', 'last_error', 'payload', 'payload_hash', 'payload_bytes', 'payload_expires_at', 'trigger', 'subject_public_id', 'metadata',
+        'delivered_at', 'last_http_status', 'last_error', 'payload', 'payload_hash', 'payload_bytes', 'payload_expires_at', 'trigger', 'subject_public_id', 'organisation_id', 'metadata',
         'created_at', 'updated_at',
     ]],
     'webhook_delivery_attempts' => ['webhook_delivery_attempts', [
@@ -91,6 +91,33 @@ it('creates the five tables with the standard fixed names and every column of th
 
 it('indexes the attempt trace id, so a trace finds its attempts', function (): void {
     expect(Schema::hasIndex('webhook_delivery_attempts', ['trace_id']))->toBeTrue();
+});
+
+it('round trips future-sized signing metadata and algorithm-tagged digests', function (): void {
+    $endpointId = insertEndpointRow();
+    $deliveryId = insertDeliveryRow($endpointId);
+    $attemptId = insertAttemptRow($deliveryId);
+    $scheme = 'v3-mldsa65';
+    $keyReference = 'kms://'.str_repeat('key-version/', 50);
+    $signingSchemes = implode(',', array_fill(0, 8, $scheme));
+    $taggedDigest = 'sha3-512:'.str_repeat('a', 128);
+
+    $secretId = DB::table('webhook_endpoint_secrets')->insertGetId([
+        'public_id' => (string) Str::uuid7(),
+        'endpoint_id' => $endpointId,
+        'scheme' => $scheme,
+        'key_ref' => $keyReference,
+        'created_at' => '2026-11-22 10:00:00',
+        'updated_at' => '2026-11-22 10:00:00',
+    ]);
+    DB::table('webhook_delivery_attempts')->where('id', $attemptId)->update(['signature_schemes' => $signingSchemes]);
+    DB::table('webhook_deliveries')->where('id', $deliveryId)->update(['payload_hash' => $taggedDigest]);
+
+    expect(DB::table('webhook_endpoint_secrets')->where('id', $secretId)->first())->toMatchObject([
+        'scheme' => $scheme,
+        'key_ref' => $keyReference,
+    ])->and(DB::table('webhook_delivery_attempts')->where('id', $attemptId)->value('signature_schemes'))->toBe($signingSchemes)
+        ->and(DB::table('webhook_deliveries')->where('id', $deliveryId)->value('payload_hash'))->toBe($taggedDigest);
 });
 
 it('omits response bodies and excerpts from the attempt schema', function (): void {
@@ -119,7 +146,6 @@ it('applies the documented column defaults', function (): void {
         ->and($endpoint->https_only)->toBeNull()
         ->and($endpoint->auto_disable)->toBeNull()
         ->and($secret->scheme)->toBe('v1')
-        ->and((bool) $secret->is_legacy_raw)->toBeFalse()
         ->and((bool) $secret->is_primary)->toBeFalse()
         ->and($delivery->status)->toBe('pending')
         ->and((int) $delivery->attempts_count)->toBe(0)

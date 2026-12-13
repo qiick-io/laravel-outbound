@@ -11,7 +11,7 @@ declare(strict_types=1);
  * its `tests/Pest.php` extends its test case into this folder, which must give
  * every test a freshly migrated database.
  *
- * Standard: `.qiick/standards/erasure.md`.
+ * Standard: `docs/agents/erasure.md`.
  * Binding decision: knowledge/decisions/2026-11-24-fleet-erasure-and-cimd.
  */
 
@@ -40,7 +40,7 @@ $erasureFixture = require __DIR__.'/fixture.php';
 
 if (! $erasureFixture instanceof ErasureFixture) {
     it('has an erasure fixture', function (): void {
-        throw new LogicException('Implement tests/Erasure/fixture.php (see .qiick/standards/erasure.md), or set "erasure": false in qiick-standards.json for a package with no personal data.');
+        throw new LogicException('Implement tests/Erasure/fixture.php (see docs/agents/erasure.md), or set "erasure": false in qiick-standards.json for a package with no personal data.');
     })->group('erasure');
 
     return;

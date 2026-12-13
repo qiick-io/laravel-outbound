@@ -7,6 +7,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-13
+
+### Upgrade notes
+
+- Reset the five webhook tables on disposable beta databases to pick up the RC
+  create migrations. Run `outbound:check` after the reset. See
+  [Upgrading from a beta](UPGRADING.md#upgrading-from-a-beta) for the reset and
+  options for product-managed databases.
+- Migrate webhook defaults and owner notices to the product bindings or
+  endpoint settings before resuming workers. Remove retired environment
+  variables and published keys, and rebuild the config cache. See
+  [Upgrading](UPGRADING.md#to-100-rc1).
+- The RC freezes published migrations. Later upgrades use additive, lossless
+  migrations with a tested path from the previous release.
+
+### Changed
+
+- Raise the minimum PHP version from 8.3 to 8.4.
+- Require HTTPS by default and use the configured HTTP timeouts when the
+  container client sends without explicit request options.
+- Bound endpoint attempts and concurrency by deployment settings. Set payload
+  expiry no later than 30 days after dispatch.
+- Widen signing scheme names, recorded scheme lists and KMS references in the
+  create migrations. Check the new column types in `outbound:check`.
+- Move all interfaces into `Qiick\Outbound\Contracts` and mark the former
+  `DeliveryAttempt` value object internal.
+- Use the product's auto-disable settings and notice recipient contracts.
+  The defaults disable on 410 or after five days without success and ten
+  consecutive failures, and notify the endpoint's creator when available.
+- Honour the receiver's `Retry-After` on overload responses within the
+  retry limits. Retry preset, jitter, timeout and concurrency defaults are
+  configured in PHP.
+
+### Fixed
+
+- Send the URL normalised by the guard, including lowercased scheme and host,
+  omitted default ports and percent-encoded path and query text.
+- Preserve UTF-8 bytes during URL parsing and use the canonical host when
+  checking the origin of redirects.
+- Skip paused webhook endpoints when selecting a batch so they leave room
+  for other endpoints' deliveries.
+- Report errors reading the product's auto-disable settings and apply the
+  package defaults so an unavailable settings source cannot prevent a disable.
+- Require portable visible ASCII webhook ids. Write erasure timestamps in UTC
+  and honour explicitly named timezones when parsing a model date.
+- Retry transient lease conflicts and continue the worker batch if a claim
+  fails.
+
+### Added
+
+- Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
+- `webhook_endpoints.organisation_id` (the fleet's standard tenant column) and
+  its snapshot on `webhook_deliveries`; `dispatch(..., organisationId:)` reaches
+  only that organisation's endpoints; erasure and export narrow to an
+  organisation. Supersedes review decision R2. A delivery whose endpoint has
+  since moved to another organisation is never claimed, sent or redelivered,
+  and an export never lists the moved endpoint's new secret.
+- `outbound:reencrypt {--dry-run}` rewrites rows still under an old key,
+  cipher or the bare legacy format, and fails on any row it cannot decrypt.
+- `outbound.encryption.previous_keys` (`OUTBOUND_PREVIOUS_KEYS`): old keys
+  of another AES key size than the current cipher, which Laravel's
+  `APP_PREVIOUS_KEYS` refuses.
+
+### Removed
+
+- The unused `outbound.http.max_redirects` key and `OUTBOUND_MAX_REDIRECTS`.
+  Redirect following remains an explicit per-call choice.
+- The legacy webhook bridge, including `LegacyWebhookProfileContract`,
+  `WebhookSecret::parseAllowingLegacyRaw()`, and the `allow_raw_legacy_secret`
+  and `legacy_profiles` configuration keys. Delivery uses Standard Webhooks and
+  requires `whsec_` signing secrets. Fresh installs omit
+  `webhook_endpoints.legacy_profile` and `webhook_endpoint_secrets.is_legacy_raw`.
+  See `UPGRADING.md` for existing endpoints.
+- `OrganisationScopeUnsupportedException`: erasure and export now honour an
+  organisation.
+- The package beta upgrade migration. The five create migrations define
+  the RC schema and products that preserve beta data own that transition.
+- The webhook auto-disable, owner-notice and `Retry-After` switches, and the
+  webhook behaviour environment overrides listed in the upgrade guide.
+
+### Security
+
+- Refuse raw ASCII control characters in server and browser URLs, and block
+  IPv4-translated IPv6 addresses for both literal hosts and DNS answers.
+- Document private-network and plain-HTTP access as deployment trust
+  exceptions with public-only, HTTPS defaults. `outbound:check` warns when
+  either exception is active.
+- Store each egress proxy's transport URL in an instance-local PHP
+  `SensitiveParameterValue`. This replaces the process-wide weak map and
+  keeps credentials redacted in diagnostic output.
+- Refuse webhook timestamp tolerances outside 1–3600 seconds at boot. The
+  default remains 300 seconds.
+- Require Guzzle `^7.17.4 || ^8.6.4` to include the fix for
+  [PKSA-3vmw-783p-b41f](https://github.com/guzzle/guzzle/security/advisories/GHSA-q8xj-qg45-4pvq).
+- Encrypted columns (`secret`, `headers`, `payload`) name their envelope
+  version, cipher and `APP_KEY` fingerprint, so an `APP_KEY` rotation or an
+  `app.cipher` change keeps old rows readable without a table migration;
+  bare Laravel ciphertext from earlier releases still reads, and an unknown
+  version, cipher or key fails closed. `payload_hash` is stored as
+  `sha256:<hex>` in a wider column, with `WebhookDelivery::payloadMatches()`
+  reading both forms.
+
 ## [0.2.0-beta.5] - 2026-11-30
 
 ### Upgrade notes
@@ -554,7 +656,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...HEAD
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...develop
+[1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
 [0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
 [0.2.0-beta.3]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.2...v0.2.0-beta.3

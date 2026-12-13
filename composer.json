@@ -1,6 +1,7 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
     "name": "qiick/laravel-outbound",
+    "version": "1.0.0-rc.1",
     "description": "SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.",
     "type": "library",
     "keywords": [
@@ -24,11 +25,11 @@
         "source": "https://github.com/qiick-io/laravel-outbound"
     },
     "require": {
-        "php": "^8.3",
+        "php": "^8.4",
         "ext-curl": "*",
         "ext-intl": "*",
         "ext-mbstring": "*",
-        "guzzlehttp/guzzle": "^7.15.2 || ^8.0.1",
+        "guzzlehttp/guzzle": "^7.17.4 || ^8.6.4",
         "illuminate/contracts": "^12.71.0 || ^13.40.0",
         "illuminate/database": "^12.71.0 || ^13.40.0",
         "illuminate/http": "^12.71.0 || ^13.40.0",

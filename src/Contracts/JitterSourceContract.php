@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qiick\Outbound\Retry;
+namespace Qiick\Outbound\Contracts;
 
 /**
  * Injectable integer source for retry jitter (tests use a fixed sequence).

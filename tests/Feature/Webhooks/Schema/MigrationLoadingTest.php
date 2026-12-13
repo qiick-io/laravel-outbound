@@ -26,7 +26,7 @@ it('does not load the package migrations when outbound.migrations.load is off', 
 it('publishes the migrations under the outbound-migrations tag', function (): void {
     $this->artisan('vendor:publish', ['--tag' => 'outbound-migrations'])->assertSuccessful();
 
-    $publishedMigrations = glob(database_path('migrations/*_create_webhook_*_table.php')) ?: [];
+    $publishedMigrations = glob(database_path('migrations/*_webhook_*.php')) ?: [];
 
     foreach ($publishedMigrations as $publishedMigration) {
         unlink($publishedMigration);

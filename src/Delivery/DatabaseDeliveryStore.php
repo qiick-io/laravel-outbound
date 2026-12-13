@@ -35,6 +35,17 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
  */
 final class DatabaseDeliveryStore
 {
+    private const MAX_PAYLOAD_RETENTION_DAYS = 30;
+
+    /** A claim can race with attempt recording or erasure over the same rows. */
+    private const CLAIM_TRANSACTION_ATTEMPTS = 3;
+
+    /** Attempts are stored in an unsigned tiny integer. */
+    private const MAX_STORED_ATTEMPTS = 255;
+
+    /** Concurrency is stored in an unsigned small integer. */
+    private const MAX_STORED_CONCURRENCY = 65_535;
+
     /**
      * @param  string|null  $scopeColumn  `outbound.webhooks.scope_column`
      * @param  int  $payloadRetentionDays  `outbound.webhooks.payload_retention_days`
@@ -48,14 +59,14 @@ final class DatabaseDeliveryStore
         private readonly ?string $scopeColumn,
         private readonly int $payloadRetentionDays,
         private readonly int $deliveryRetentionDays,
+        private readonly int $maxAttempts,
+        private readonly int $maxConcurrency,
     ) {
         if ($payloadRetentionDays < 1) {
             throw new InvalidArgumentException('outbound.webhooks.payload_retention_days must be at least 1.');
         }
 
-        // The fleet erasure decision: a body the eraser cannot attribute is
-        // kept 30 days at most.
-        if ($payloadRetentionDays > 30) {
+        if ($payloadRetentionDays > self::MAX_PAYLOAD_RETENTION_DAYS) {
             throw new InvalidArgumentException('outbound.webhooks.payload_retention_days must be at most 30.');
         }
 
@@ -63,10 +74,25 @@ final class DatabaseDeliveryStore
         if ($deliveryRetentionDays < $payloadRetentionDays) {
             throw new InvalidArgumentException('outbound.webhooks.delivery_retention_days must be at least outbound.webhooks.payload_retention_days.');
         }
+
+        if ($maxAttempts < 1 || $maxAttempts > self::MAX_STORED_ATTEMPTS) {
+            throw new InvalidArgumentException('outbound.webhooks.max_attempts must be between 1 and '.self::MAX_STORED_ATTEMPTS.'.');
+        }
+
+        if ($maxConcurrency < 1 || $maxConcurrency > self::MAX_STORED_CONCURRENCY) {
+            throw new InvalidArgumentException('outbound.webhooks.max_concurrency must be between 1 and '.self::MAX_STORED_CONCURRENCY.'.');
+        }
+    }
+
+    /** Apply the deployment ceiling before calculating and snapshotting the retry plan. */
+    public function boundMaxAttempts(int $attempts): int
+    {
+        return max(1, min($attempts, $this->maxAttempts));
     }
 
     /**
-     * Active endpoints subscribed to the type, or to every type, in the scope.
+     * Active endpoints subscribed to the type, or to every type, in the
+     * organisation and the scope.
      *
      * @return Collection<int, WebhookEndpoint>
      *
@@ -74,30 +100,32 @@ final class DatabaseDeliveryStore
      *                                  column is configured: the product
      *                                  would believe it scoped the fan-out
      */
-    public function subscribedEndpoints(string $eventType, ?string $scope): Collection
+    public function subscribedEndpoints(string $eventType, ?string $scope, ?string $organisationId = null): Collection
     {
         $endpointsQuery = WebhookEndpoint::query()
-            ->where('is_active', true)
+            ->where('webhook_endpoints.is_active', true)
+            // SQLite treats an unqualified quoted name as a string when the column is missing.
+            // Null reaches only instance-level endpoints: an event is never fanned out across organisations.
+            ->where('webhook_endpoints.organisation_id', $organisationId)
             ->whereHas('subscriptions', function (Builder $subscriptionsQuery) use ($eventType): void {
-                $subscriptionsQuery->whereIn('event_type', [$eventType, WebhookSubscription::ALL_EVENT_TYPES]);
+                $subscriptionsQuery->whereIn('webhook_subscriptions.event_type', [$eventType, WebhookSubscription::ALL_EVENT_TYPES]);
             });
 
         if ($this->scopeColumn !== null) {
-            $endpointsQuery->where($this->scopeColumn, $scope);
+            $endpointsQuery->where($endpointsQuery->qualifyColumn($this->scopeColumn), $scope);
         } elseif ($scope !== null) {
             throw new InvalidArgumentException('A webhook scope needs outbound.webhooks.scope_column.');
         }
 
-        return $endpointsQuery->orderBy('id')->get();
+        return $endpointsQuery->orderBy('webhook_endpoints.id')->get();
     }
 
     /**
      * A pending delivery, due now. Its body is kept for the retention period.
      * A delivery about a named person keeps it until its longest possible
-     * retry plan ends, plus an hour for the worker's own schedule, if that is
-     * later, so it never expires mid-schedule: the eraser can still find it.
-     * One about nobody named never outlives the retention (30 days at most):
-     * a retry plan longer than that is cut short, and prune exhausts it.
+     * retry plan ends plus an hour for the worker's own schedule, up to 30
+     * days after dispatch. One about nobody named never outlives the
+     * configured retention. Prune exhausts a plan that outlasts its body.
      *
      * @return WebhookDelivery|null null when the endpoint already has this event
      *
@@ -105,6 +133,14 @@ final class DatabaseDeliveryStore
      */
     public function createDelivery(WebhookEndpoint $endpoint, WebhookMessage $message, string $rawBody, int $maxAttempts, int $retryPlanSeconds, ?string $subjectPublicId = null): ?WebhookDelivery
     {
+        $now = CarbonImmutable::now('UTC');
+        $expiresAt = $now->addDays($this->payloadRetentionDays);
+
+        if ($subjectPublicId !== null) {
+            $retryExpiresAt = $now->addSeconds($retryPlanSeconds)->addHour();
+            $expiresAt = $expiresAt->max($retryExpiresAt)->min($now->addDays(self::MAX_PAYLOAD_RETENTION_DAYS));
+        }
+
         $delivery = $endpoint->deliveries()->make([
             'event_id' => $message->id,
             'event_type' => $message->type,
@@ -112,11 +148,10 @@ final class DatabaseDeliveryStore
             'payload_version' => $endpoint->payload_version,
             'max_attempts' => $maxAttempts,
         ])->usePayload($rawBody)->forceFill([
-            'next_attempt_at' => CarbonImmutable::now(),
+            'next_attempt_at' => $now,
             'subject_public_id' => $subjectPublicId,
-            'payload_expires_at' => CarbonImmutable::now()->addSeconds($subjectPublicId === null
-                ? $this->payloadRetentionDays * 86_400
-                : max($this->payloadRetentionDays * 86_400, $retryPlanSeconds + 3_600)),
+            'organisation_id' => $endpoint->organisation_id,
+            'payload_expires_at' => $expiresAt,
         ]);
 
         try {
@@ -147,6 +182,11 @@ final class DatabaseDeliveryStore
             ->where('webhook_endpoints.is_active', true)
             ->whereNull('webhook_endpoints.deleted_at')
             ->where('webhook_deliveries.next_attempt_at', '<=', $now)
+            // Reserve the batch for endpoints with lanes to claim. Null uses the default.
+            ->where(function (Builder $concurrencyQuery): void {
+                $concurrencyQuery->whereNull('webhook_endpoints.max_concurrency')
+                    ->orWhere('webhook_endpoints.max_concurrency', '>', 0);
+            })
             // An endpoint at its rate limit would only take slots it cannot use.
             ->where(function (Builder $windowQuery) use ($now): void {
                 $windowQuery->whereNull('webhook_endpoints.rate_limit_per_minute')
@@ -174,7 +214,7 @@ final class DatabaseDeliveryStore
                 ->where('next_attempt_at', '<=', $now)
                 ->orderBy('next_attempt_at')
                 ->orderBy('id')
-                ->limit(min(self::concurrencyOf($endpoint, $defaultMaxConcurrency), self::attemptsLeftInWindow($endpoint, $now) ?? PHP_INT_MAX))
+                ->limit(min($limit, $this->concurrencyOf($endpoint, $defaultMaxConcurrency), self::attemptsLeftInWindow($endpoint, $now) ?? PHP_INT_MAX))
                 ->get(['id', 'next_attempt_at']));
         }
 
@@ -189,7 +229,8 @@ final class DatabaseDeliveryStore
     /**
      * Lease one delivery for one send, with its endpoint loaded, or null when
      * it is no longer due, another worker holds it, its endpoint is disabled
-     * or deleted, or the endpoint has no free slot. The endpoint row is locked
+     * or deleted or has moved to another organisation since the dispatch, or
+     * the endpoint has no free slot. The endpoint row is locked
      * while the slots are counted, so two workers cannot both take the last.
      */
     public function claim(int $deliveryId, int $leaseSeconds, int $defaultMaxConcurrency): ?WebhookDelivery
@@ -215,7 +256,7 @@ final class DatabaseDeliveryStore
 
             $attemptsLeft = self::attemptsLeftInWindow($endpoint, $now);
 
-            if ($leasedCount >= self::concurrencyOf($endpoint, $defaultMaxConcurrency) || $attemptsLeft === 0) {
+            if ($leasedCount >= $this->concurrencyOf($endpoint, $defaultMaxConcurrency) || $attemptsLeft === 0) {
                 return null;
             }
 
@@ -243,19 +284,20 @@ final class DatabaseDeliveryStore
             }
 
             return WebhookDelivery::query()->findOrFail($deliveryId)->setRelation('endpoint', $endpoint);
-        });
+        }, attempts: self::CLAIM_TRANSACTION_ATTEMPTS);
 
         return $claimedDelivery;
     }
 
     /**
      * Whether the delivery may still be sent: pending, with a body that has
-     * not expired. Read from the database rather than from a model claimed
-     * earlier.
+     * not expired, to an endpoint still in the delivery's organisation. Read
+     * from the writer rather than from a model claimed earlier: a lagging read
+     * replica could still show a cancel or an organisation move as not done.
      */
     public function isSendable(int $deliveryId): bool
     {
-        return WebhookDelivery::query()
+        return self::withEndpointInItsOrganisation(WebhookDelivery::onWriteConnection())
             ->whereKey($deliveryId)
             ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->whereNotNull('payload')
@@ -377,7 +419,8 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Schedule the deliveries the query selects for an attempt now, marked
+     * Schedule the deliveries the query selects whose endpoint is still in
+     * their organisation for an attempt now, marked
      * with the trigger and the user the worker records on it. A settled
      * delivery (delivered, exhausted, refused, cancelled) is pending again
      * with exactly one more attempt: if it fails, the delivery is exhausted
@@ -395,6 +438,9 @@ final class DatabaseDeliveryStore
             'next_attempt_triggered_by' => $triggeredBy,
             'redelivery_requests' => WebhookDelivery::query()->getQuery()->raw('redelivery_requests + 1'),
         ];
+
+        // Never a delivery whose endpoint has since moved to another organisation.
+        $deliveriesQuery = self::withEndpointInItsOrganisation($deliveriesQuery);
 
         /** @var int $scheduledCount Laravel 12 types transaction() as mixed. */
         $scheduledCount = WebhookDelivery::query()->getConnection()->transaction(function () use ($deliveriesQuery, $redeliveryRequest): int {
@@ -550,6 +596,27 @@ final class DatabaseDeliveryStore
     }
 
     /**
+     * Deliveries whose endpoint still belongs to the organisation saved on the
+     * delivery at dispatch (both null for an instance endpoint). An endpoint
+     * moved to another organisation must never receive, signed with its new
+     * secrets, a body that belongs to the old one; the snapshot stays as it is.
+     *
+     * @param  Builder<WebhookDelivery>  $deliveriesQuery
+     * @return Builder<WebhookDelivery>
+     */
+    private static function withEndpointInItsOrganisation(Builder $deliveriesQuery): Builder
+    {
+        return $deliveriesQuery->whereHas('endpoint', static function (Builder $endpointQuery): void {
+            $endpointQuery->where(static function (Builder $organisationQuery): void {
+                $organisationQuery->whereColumn('webhook_endpoints.organisation_id', 'webhook_deliveries.organisation_id')
+                    ->orWhere(static fn (Builder $instanceQuery): Builder => $instanceQuery
+                        ->whereNull('webhook_endpoints.organisation_id')
+                        ->whereNull('webhook_deliveries.organisation_id'));
+            });
+        });
+    }
+
+    /**
      * Pending deliveries no worker holds, whose body has not expired: an
      * expired body is never sent, even before prune clears it.
      *
@@ -558,7 +625,7 @@ final class DatabaseDeliveryStore
      */
     private function claimable(Builder $deliveriesQuery, CarbonImmutable $now): Builder
     {
-        return $deliveriesQuery
+        return self::withEndpointInItsOrganisation($deliveriesQuery)
             ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->where('payload_expires_at', '>', $now)
             ->where(fn (Builder $leaseQuery): Builder => self::withoutLease($leaseQuery, $now));
@@ -569,11 +636,13 @@ final class DatabaseDeliveryStore
      * answer throttles it, until its next success: an overloaded receiver
      * gets fewer parallel requests.
      */
-    private static function concurrencyOf(WebhookEndpoint $endpoint, int $defaultMaxConcurrency): int
+    private function concurrencyOf(WebhookEndpoint $endpoint, int $defaultMaxConcurrency): int
     {
-        $maxConcurrency = $endpoint->max_concurrency ?? $defaultMaxConcurrency;
+        $maxConcurrency = max(0, min($endpoint->max_concurrency ?? $defaultMaxConcurrency, $this->maxConcurrency));
 
-        return $endpoint->throttled_at === null ? $maxConcurrency : max(1, intdiv($maxConcurrency, 2));
+        return $maxConcurrency === 0 || $endpoint->throttled_at === null
+            ? $maxConcurrency
+            : max(1, intdiv($maxConcurrency, 2));
     }
 
     /**

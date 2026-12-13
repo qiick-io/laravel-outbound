@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Ssrf;
 
+use Qiick\Outbound\Contracts\PortPolicyContract;
+
 /**
  * Per-call options for RemoteUrlGuard. They can only make a call stricter
  * than the guard's own settings: `httpsOnly` adds to the guard's, and

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Retry;
 
 use InvalidArgumentException;
+use Qiick\Outbound\Contracts\JitterSourceContract;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 
 /**

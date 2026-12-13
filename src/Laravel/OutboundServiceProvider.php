@@ -11,26 +11,33 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Qiick\Outbound\Console\Commands\CheckOutboundCommand;
 use Qiick\Outbound\Console\Commands\PruneWebhookDeliveriesCommand;
+use Qiick\Outbound\Console\Commands\ReencryptOutboundCommand;
 use Qiick\Outbound\Console\Commands\WorkWebhookDeliveriesCommand;
 use Qiick\Outbound\Contracts\HostResolverContract;
-use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Contracts\WebhookEndpointDisableSettingsContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Delivery\WebhookEndpointDisableSettingsData;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\EgressProxy;
+use Qiick\Outbound\Http\HttpRequestOptions;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
+use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Retry\SystemRandomizer;
 use Qiick\Outbound\Ssrf\DnsHostResolver;
@@ -39,11 +46,9 @@ use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
 use Qiick\Outbound\Webhooks\DatabaseWebhookSecretResolver;
 use Qiick\Outbound\Webhooks\EndpointCreatorRecipients;
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookException;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 /**
  * Auto-discovered Laravel service provider for qiick/laravel-outbound.
@@ -52,6 +57,10 @@ use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
  */
 final class OutboundServiceProvider extends ServiceProvider
 {
+    private const int MIN_WEBHOOK_REPLAY_TOLERANCE_SECONDS = 1;
+
+    private const int MAX_WEBHOOK_REPLAY_TOLERANCE_SECONDS = 3_600;
+
     /** @var array<mixed>|null */
     private ?array $defaults = null;
 
@@ -96,7 +105,8 @@ final class OutboundServiceProvider extends ServiceProvider
         });
 
         $this->app->singleton(PinnedHttpClient::class, function (Application $app): PinnedHttpClient {
-            $egressProxy = $app->make(ConfigRepository::class)->get('outbound.http.egress_proxy');
+            $config = $app->make(ConfigRepository::class);
+            $egressProxy = $config->get('outbound.http.egress_proxy');
 
             return new PinnedHttpClient(
                 new HttpFactory,
@@ -106,6 +116,11 @@ final class OutboundServiceProvider extends ServiceProvider
                 // other value, a boolean or an array included, is refused.
                 egressProxy: $egressProxy === null || $egressProxy === '' ? null : EgressProxy::fromUrl(is_string($egressProxy) ? $egressProxy : ''),
                 events: $app->make(EventDispatcher::class),
+                defaultOptions: new HttpRequestOptions(
+                    timeoutSeconds: $this->configInt($config, 'outbound.http.timeout_seconds'),
+                    connectTimeoutSeconds: $this->configInt($config, 'outbound.http.connect_timeout_seconds'),
+                    maxResponseBytes: $this->configInt($config, 'outbound.http.max_response_bytes'),
+                ),
             );
         });
     }
@@ -139,7 +154,7 @@ final class OutboundServiceProvider extends ServiceProvider
             $config = $app->make(ConfigRepository::class);
 
             return new StandardWebhookVerifier(
-                replayToleranceSeconds: $this->configInt($config, 'outbound.webhooks.replay_tolerance_seconds'),
+                replayToleranceSeconds: $this->webhookReplayToleranceSeconds($config),
                 maxPayloadBytes: $this->configInt($config, 'outbound.webhooks.max_payload_bytes'),
                 maxSignatures: $this->configInt($config, 'outbound.webhooks.max_signatures'),
                 maxSecrets: $this->configInt($config, 'outbound.webhooks.max_secrets'),
@@ -147,11 +162,7 @@ final class OutboundServiceProvider extends ServiceProvider
             );
         });
 
-        $this->app->singleton(WebhookSecretResolverContract::class, function (Application $app): WebhookSecretResolverContract {
-            return new DatabaseWebhookSecretResolver(
-                allowRawLegacySecret: $this->configBool($app->make(ConfigRepository::class), 'outbound.webhooks.allow_raw_legacy_secret'),
-            );
-        });
+        $this->app->singleton(WebhookSecretResolverContract::class, DatabaseWebhookSecretResolver::class);
 
         $this->app->singleton(SecretRotator::class, function (Application $app): SecretRotator {
             $config = $app->make(ConfigRepository::class);
@@ -182,6 +193,8 @@ final class OutboundServiceProvider extends ServiceProvider
                 scopeColumn: $scopeColumn !== null && $scopeColumn !== '' ? $scopeColumn : null,
                 payloadRetentionDays: $this->configInt($config, 'outbound.webhooks.payload_retention_days'),
                 deliveryRetentionDays: $this->configInt($config, 'outbound.webhooks.delivery_retention_days'),
+                maxAttempts: $this->configInt($config, 'outbound.webhooks.max_attempts'),
+                maxConcurrency: $this->configInt($config, 'outbound.webhooks.max_concurrency'),
             );
         });
 
@@ -191,20 +204,16 @@ final class OutboundServiceProvider extends ServiceProvider
             return new RetryPolicy(
                 new SystemRandomizer,
                 jitterSeconds: $this->configInt($config, 'outbound.webhooks.retry_jitter_seconds'),
-                respectRetryAfter: $this->configBool($config, 'outbound.webhooks.respect_retry_after'),
                 retryAfterCapSeconds: $this->configInt($config, 'outbound.webhooks.retry_after_cap_seconds'),
             );
         });
 
-        $this->app->singleton(EndpointDisablePolicy::class, function (Application $app): EndpointDisablePolicy {
-            $config = $app->make(ConfigRepository::class);
-
-            return new EndpointDisablePolicy(
-                isEnabled: $this->configBool($config, 'outbound.webhooks.auto_disable.enabled'),
-                noSuccessDays: $this->configInt($config, 'outbound.webhooks.auto_disable.no_success_days'),
-                minConsecutiveFailures: $this->configInt($config, 'outbound.webhooks.auto_disable.min_consecutive_failures'),
-            );
-        });
+        $this->app->singleton(EndpointDisablePolicy::class, static fn (Application $app): EndpointDisablePolicy => new EndpointDisablePolicy(
+            // Resolve scoped product bindings per decision, including in long-lived workers.
+            static fn (WebhookEndpoint $endpoint): ?WebhookEndpointDisableSettingsData => $app->bound(WebhookEndpointDisableSettingsContract::class)
+                ? $app->make(WebhookEndpointDisableSettingsContract::class)->settingsFor($endpoint)
+                : null,
+        ));
 
         $this->app->singleton(UserPublicIdResolverContract::class, DatabaseUserPublicIdResolver::class);
 
@@ -227,7 +236,6 @@ final class OutboundServiceProvider extends ServiceProvider
                 disablePolicy: $app->make(EndpointDisablePolicy::class),
                 events: $app->make(EventDispatcher::class),
                 userPublicIdResolver: $app->make(UserPublicIdResolverContract::class),
-                legacyProfiles: $this->legacyProfiles($app, $config),
             );
         });
     }
@@ -258,26 +266,30 @@ final class OutboundServiceProvider extends ServiceProvider
             $config->set('outbound', array_replace_recursive($this->packageDefaults(), (array) $config->get('outbound', [])));
         }
 
+        $this->assertNoRetiredWebhookSettings($config);
+
         $this->app->make(SecretRotator::class);
-        // Refuses auto-disable thresholds below 1 and a payload retention
-        // shorter than the retry schedule at boot too.
-        $this->app->make(EndpointDisablePolicy::class);
         $this->app->make(DatabaseDeliveryStore::class);
         // Refuses an egress proxy that is not an http(s) proxy URL at boot.
         $this->app->make(PinnedHttpClient::class);
         // The other services are built on first use, after a test or a
         // product has changed the config or a binding; their values are
-        // checked here against their shipped types.
+        // checked here against their shipped types and security limits.
         $this->assertConfigTypes($config);
+        $this->webhookReplayToleranceSeconds($config);
+
+        // A disabled published default is harmless. Active settings must
+        // be removed explicitly so a deployment cannot silently lose its format.
+        foreach (['outbound.webhooks.allow_raw_legacy_secret' => false, 'outbound.webhooks.legacy_profiles' => []] as $removedKey => $disabledValue) {
+            if ($config->get($removedKey, $disabledValue) !== $disabledValue) {
+                throw new InvalidArgumentException("{$removedKey} was removed. Remove it from your published config and use Standard Webhooks.");
+            }
+        }
+
         $this->defaultRetryPreset($config);
 
-        // Off means off (F3): no listener and no recipients binding when the
-        // product sends its own notice. A product binds its own recipients
-        // to choose who hears of a disabled endpoint.
-        if ($this->configBool($config, 'outbound.webhooks.auto_disable.notify_owner')) {
-            $this->app->bindIf(WebhookEndpointNoticeRecipientsContract::class, EndpointCreatorRecipients::class);
-            $this->app->make(EventDispatcher::class)->listen(WebhookEndpointDisabledEvent::class, NotifyWebhookEndpointOwnerListener::class);
-        }
+        $this->app->bindIf(WebhookEndpointNoticeRecipientsContract::class, EndpointCreatorRecipients::class);
+        $this->app->make(EventDispatcher::class)->listen(WebhookEndpointDisabledEvent::class, NotifyWebhookEndpointOwnerListener::class);
 
         if ($this->configBool($config, 'outbound.webhooks.schedule')) {
             $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
@@ -300,44 +312,20 @@ final class OutboundServiceProvider extends ServiceProvider
 
             $this->publishesMigrations([$migrationsPath => database_path('migrations')], 'outbound-migrations');
 
-            $this->commands([WorkWebhookDeliveriesCommand::class, PruneWebhookDeliveriesCommand::class, CheckOutboundCommand::class]);
+            $this->commands([WorkWebhookDeliveriesCommand::class, PruneWebhookDeliveriesCommand::class, CheckOutboundCommand::class, ReencryptOutboundCommand::class]);
         }
-    }
-
-    /**
-     * `outbound.webhooks.legacy_profiles`, each binding resolved.
-     *
-     * @return array<string, LegacyWebhookProfileContract>
-     *
-     * @throws InvalidArgumentException when an entry is not a name and a
-     *                                  binding of a LegacyWebhookProfileContract
-     */
-    private function legacyProfiles(Application $app, ConfigRepository $config): array
-    {
-        $profiles = [];
-
-        foreach ($this->namedBindings($config) as $name => $binding) {
-            $profile = $app->make($binding);
-
-            if (! $profile instanceof LegacyWebhookProfileContract) {
-                throw new InvalidArgumentException('outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.');
-            }
-
-            $profiles[$name] = $profile;
-        }
-
-        return $profiles;
     }
 
     /**
      * Shipped types are fixed independently of environment values, so a typo
      * can never redefine the type of a configuration key.
      *
-     * @return iterable<string, 'int'|'bool'|'string'|'?string'|'map'>
+     * @return iterable<string, 'int'|'bool'|'string'|'?string'>
      */
     private static function configTypes(): iterable
     {
         yield 'outbound.migrations.load' => 'bool';
+        yield 'outbound.encryption.previous_keys' => '?string';
         yield 'outbound.ssrf.allow_private_hosts' => 'bool';
         yield 'outbound.ssrf.https_only' => 'bool';
         yield 'outbound.http.timeout_seconds' => 'int';
@@ -346,7 +334,6 @@ final class OutboundServiceProvider extends ServiceProvider
         yield 'outbound.http.max_connect_timeout_seconds' => 'int';
         yield 'outbound.http.total_deadline_seconds' => 'int';
         yield 'outbound.http.max_response_bytes' => 'int';
-        yield 'outbound.http.max_redirects' => 'int';
         yield 'outbound.http.egress_proxy' => '?string';
         yield 'outbound.webhooks.replay_tolerance_seconds' => 'int';
         yield 'outbound.webhooks.max_payload_bytes' => 'int';
@@ -356,19 +343,14 @@ final class OutboundServiceProvider extends ServiceProvider
         yield 'outbound.webhooks.retry_preset' => 'string';
         yield 'outbound.webhooks.retry_jitter_seconds' => 'int';
         yield 'outbound.webhooks.timeout_seconds' => 'int';
-        yield 'outbound.webhooks.respect_retry_after' => 'bool';
         yield 'outbound.webhooks.retry_after_cap_seconds' => 'int';
         yield 'outbound.webhooks.default_max_concurrency' => 'int';
+        yield 'outbound.webhooks.max_attempts' => 'int';
+        yield 'outbound.webhooks.max_concurrency' => 'int';
         yield 'outbound.webhooks.payload_retention_days' => 'int';
         yield 'outbound.webhooks.delivery_retention_days' => 'int';
         yield 'outbound.webhooks.schedule' => 'bool';
-        yield 'outbound.webhooks.auto_disable.enabled' => 'bool';
-        yield 'outbound.webhooks.auto_disable.no_success_days' => 'int';
-        yield 'outbound.webhooks.auto_disable.min_consecutive_failures' => 'int';
-        yield 'outbound.webhooks.auto_disable.notify_owner' => 'bool';
         yield 'outbound.webhooks.auto_disable.endpoint_url' => '?string';
-        yield 'outbound.webhooks.allow_raw_legacy_secret' => 'bool';
-        yield 'outbound.webhooks.legacy_profiles' => 'map';
         yield 'outbound.webhooks.scope_column' => '?string';
         yield 'outbound.webhooks.users_table' => '?string';
     }
@@ -396,36 +378,66 @@ final class OutboundServiceProvider extends ServiceProvider
                 'bool' => $this->configBool($config, $key),
                 'string' => $this->configString($config, $key),
                 '?string' => $this->configValue($config, $key) === null ? null : $this->configString($config, $key),
-                'map' => $this->namedBindings($config),
             };
         }
     }
 
     /**
-     * @return array<string, string>
-     *
-     * @throws InvalidArgumentException when the value is not a map of names to bindings
+     * Refuse old inputs before a worker can change an endpoint or send mail
+     * under defaults the operator previously overrode.
      */
-    private function namedBindings(ConfigRepository $config): array
+    private function assertNoRetiredWebhookSettings(ConfigRepository $config): void
     {
-        $bindingsByName = $this->configValue($config, 'outbound.webhooks.legacy_profiles');
-        $message = 'outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.';
+        $environmentKeys = [
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE',
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS',
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES',
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER',
+            'OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER',
+            'OUTBOUND_WEBHOOK_RETRY_PRESET',
+            'OUTBOUND_WEBHOOK_RETRY_JITTER',
+            'OUTBOUND_WEBHOOK_TIMEOUT_SECONDS',
+            'OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY',
+        ];
 
-        if (! is_array($bindingsByName)) {
-            throw new InvalidArgumentException($message);
-        }
-
-        $namedBindings = [];
-
-        foreach ($bindingsByName as $name => $binding) {
-            if (! is_string($name) || ! is_string($binding)) {
-                throw new InvalidArgumentException($message);
+        foreach ($environmentKeys as $key) {
+            if (Env::getRepository()->has($key)) {
+                throw new InvalidArgumentException("{$key} was removed. Remove it from the environment and follow UPGRADING.md for webhook settings.");
             }
-
-            $namedBindings[$name] = $binding;
         }
 
-        return $namedBindings;
+        $configKeys = [
+            'outbound.webhooks.auto_disable.enabled',
+            'outbound.webhooks.auto_disable.no_success_days',
+            'outbound.webhooks.auto_disable.min_consecutive_failures',
+            'outbound.webhooks.auto_disable.notify_owner',
+            'outbound.webhooks.respect_retry_after',
+        ];
+
+        foreach ($configKeys as $key) {
+            if ($config->has($key)) {
+                throw new InvalidArgumentException("{$key} was removed. Update config/outbound.php and rebuild the config cache. See UPGRADING.md for webhook settings.");
+            }
+        }
+    }
+
+    /**
+     * Bound the time a signed message can remain eligible for verification,
+     * including when the verifier has yet to be resolved.
+     */
+    private function webhookReplayToleranceSeconds(ConfigRepository $config): int
+    {
+        $seconds = $this->configInt($config, 'outbound.webhooks.replay_tolerance_seconds');
+
+        if ($seconds < self::MIN_WEBHOOK_REPLAY_TOLERANCE_SECONDS || $seconds > self::MAX_WEBHOOK_REPLAY_TOLERANCE_SECONDS) {
+            throw new InvalidArgumentException(sprintf(
+                'outbound.webhooks.replay_tolerance_seconds (OUTBOUND_WEBHOOK_TOLERANCE_SECONDS) must be between %d and %d seconds.',
+                self::MIN_WEBHOOK_REPLAY_TOLERANCE_SECONDS,
+                self::MAX_WEBHOOK_REPLAY_TOLERANCE_SECONDS,
+            ));
+        }
+
+        return $seconds;
     }
 
     /**

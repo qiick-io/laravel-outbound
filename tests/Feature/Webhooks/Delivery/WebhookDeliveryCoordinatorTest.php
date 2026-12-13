@@ -4,17 +4,21 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\HostResolverContract;
-use Qiick\Outbound\Contracts\LegacyWebhookProfileContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
@@ -37,12 +41,10 @@ use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Testing\FakeHostResolver;
 use Qiick\Outbound\Tests\Support\RecordingTransferHandler;
 use Qiick\Outbound\Webhooks\SecretRotator;
-use Qiick\Outbound\Webhooks\SignedWebhook;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
-use Qiick\Outbound\Webhooks\WebhookSecretResolverContract;
 
 /*
  * Standards review M9 (the coordinator over the package tables), R4/R9 (retry
@@ -133,7 +135,7 @@ it('creates one pending delivery per active endpoint subscribed to the type or t
         ->and($delivery?->occurred_at?->toDateTimeString())->toBe('2026-11-23 09:59:00')
         ->and($delivery?->payload_version)->toBe('1')
         ->and($delivery?->payload)->toBe($message->toPayloadJson())
-        ->and($delivery?->payload_hash)->toBe(hash('sha256', $message->toPayloadJson()))
+        ->and($delivery?->payload_hash)->toBe('sha256:'.hash('sha256', $message->toPayloadJson()))
         ->and($delivery?->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and($delivery?->max_attempts)->toBe(10)
         ->and($delivery?->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
@@ -167,6 +169,129 @@ it('dispatches an event once per endpoint, even when asked twice', function (): 
     expect($first)->toHaveCount(1)
         ->and($second)->toHaveCount(0)
         ->and(WebhookDelivery::query()->count())->toBe(1);
+});
+
+it('fails dispatch when the beta endpoint table has no organisation column', function (?string $organisationId): void {
+    deliveryEndpoint();
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id']);
+        $table->dropColumn('organisation_id');
+    });
+
+    expect(fn () => coordinator()->dispatch(invoicePaidMessage(), organisationId: $organisationId))
+        ->toThrow(QueryException::class, 'organisation_id');
+})->with(['instance event' => [null], 'organisation event' => ['aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee']]);
+
+it('fails dispatch when the configured product scope column is missing', function (): void {
+    deliveryEndpoint();
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+    $this->app->forgetInstance(DatabaseDeliveryStore::class);
+    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+
+    expect(fn () => coordinator()->dispatch(invoicePaidMessage()))->toThrow(QueryException::class, 'project_id');
+});
+
+it('preserves pending beta.5 deliveries after a product-owned schema upgrade', function (): void {
+    $driverName = Schema::getConnection()->getDriverName();
+
+    if (in_array($driverName, ['mysql', 'mariadb'], true)) {
+        // MySQL-family DDL auto-commits. End the harness transaction before DDL
+        // so the dispatch and worker can start their own transactions normally.
+        DB::select('select 1');
+        DB::rollBack();
+    }
+
+    // Reverse the webhook schema changes since v0.2.0-beta.5 (5b68eab).
+    // SQLite's Laravel grammar already uses unbounded varchar for CHAR(64).
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id']);
+        $table->dropColumn('organisation_id');
+        $table->string('legacy_profile', 64)->nullable();
+        $table->string('account_key')->nullable();
+    });
+    Schema::table('webhook_deliveries', function (Blueprint $table): void {
+        $table->dropIndex(['organisation_id', 'subject_public_id']);
+        $table->dropColumn('organisation_id');
+    });
+
+    if ($driverName !== 'sqlite') {
+        Schema::table('webhook_deliveries', function (Blueprint $table): void {
+            $table->char('payload_hash', 64)->nullable()->change();
+        });
+    }
+
+    $headers = ['X-Upgrade-Fixture' => 'beta'];
+    $endpoint = deliveryEndpoint(['account_key' => 'product-owned'], hasSecret: false);
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['headers' => Crypt::encryptString(json_encode($headers, JSON_THROW_ON_ERROR))]);
+    $secret = app(SecretRotator::class)->issue($endpoint);
+    DB::table('webhook_endpoint_secrets')->where('id', $secret->id)->update(['secret' => Crypt::encryptString($secret->secret)]);
+    $legacyEndpoint = deliveryEndpoint(['legacy_profile' => 'product-legacy'], eventTypes: [], hasSecret: false);
+    $message = invoicePaidMessage('msg_beta');
+    $payload = $message->toPayloadJson();
+    $deliveryId = DB::table('webhook_deliveries')->insertGetId([
+        'public_id' => (string) Str::uuid(), 'endpoint_id' => $endpoint->id,
+        'event_id' => $message->id, 'event_type' => $message->type, 'occurred_at' => $message->timestamp,
+        'payload_version' => '1', 'max_attempts' => 3, 'attempts_count' => 1, 'next_attempt_at' => now(),
+        'payload' => Crypt::encryptString($payload), 'payload_hash' => hash('sha256', $payload),
+        'payload_bytes' => strlen($payload), 'payload_expires_at' => now()->addDay(),
+        'created_at' => now(), 'updated_at' => now(),
+    ]);
+    $delivery = WebhookDelivery::query()->findOrFail($deliveryId);
+    $delivery->attempts()->make()->forceFill([
+        'attempt' => 1, 'status' => 'failed', 'webhook_timestamp' => now()->timestamp,
+        'signature_schemes' => 'v1', 'attempted_at' => now(),
+    ])->save();
+    $readRows = static fn (string $table): array => DB::table($table)->orderBy('id')->get()
+        ->map(static fn (object $row): array => Arr::except((array) $row, 'organisation_id'))->all();
+    $tableNames = ['webhook_endpoints', 'webhook_endpoint_secrets', 'webhook_subscriptions', 'webhook_deliveries', 'webhook_delivery_attempts'];
+    $betaRows = array_map($readRows, $tableNames);
+
+    $this->artisan('migrate')->assertSuccessful();
+    $check = $this->artisan('outbound:check')->assertFailed();
+    $check->expectsOutputToContain('webhook_endpoints.organisation_id');
+
+    if ($driverName !== 'sqlite') {
+        $check->expectsOutputToContain('database: column webhook_deliveries.payload_hash must be VARCHAR(160)');
+    }
+
+    $check->run();
+
+    // A product that retains its beta rows owns this schema transition.
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->uuid('organisation_id')->nullable()->index();
+    });
+    Schema::table('webhook_deliveries', function (Blueprint $table): void {
+        $table->uuid('organisation_id')->nullable();
+        $table->index(['organisation_id', 'subject_public_id']);
+    });
+
+    if ($driverName !== 'sqlite') {
+        Schema::table('webhook_deliveries', function (Blueprint $table): void {
+            $table->string('payload_hash', 160)->nullable()->change();
+        });
+    }
+
+    $this->artisan('outbound:check')->assertSuccessful();
+
+    expect(array_map($readRows, $tableNames))->toEqual($betaRows)
+        ->and($delivery->refresh()->organisation_id)->toBeNull()
+        ->and($endpoint->refresh()->organisation_id)->toBeNull()
+        ->and($legacyEndpoint->refresh()->getRawOriginal('legacy_profile'))->toBe('product-legacy');
+
+    expect(coordinator()->work(1))->toBe(1)
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and($delivery->attempts()->count())->toBe(2)
+        ->and((string) $this->transfer->requests[0]->getBody())->toBe($payload)
+        ->and($this->transfer->requests[0]->getHeaderLine('X-Upgrade-Fixture'))->toBe('beta');
+
+    $organisationId = (string) Str::uuid();
+    $endpoint->forceFill(['organisation_id' => $organisationId])->save();
+    $newDelivery = coordinator()->dispatch(invoicePaidMessage('msg_after_upgrade'), organisationId: $organisationId)->sole();
+
+    expect($newDelivery->refresh()->organisation_id)->toBe($organisationId)
+        ->and($endpoint->refresh()->organisation_id)->toBe($organisationId)
+        ->and($delivery->refresh()->organisation_id)->toBeNull()
+        ->and($newDelivery->payload_hash)->toStartWith('sha256:')->toHaveLength(71);
 });
 
 it('fans out only to the given scope when the product names a scope column', function (): void {
@@ -493,6 +618,26 @@ it('keeps each endpoint within its concurrency, counting deliveries other worker
         ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->count())->toBe(2);
 });
 
+it('skips the oldest endpoint with zero concurrency so a limit of one still serves another endpoint', function (): void {
+    $paused = deliveryEndpoint(['max_concurrency' => 0]);
+    coordinator()->dispatch(invoicePaidMessage('msg_paused'));
+    $paused->subscriptions()->delete();
+
+    CarbonImmutable::setTestNow('2026-11-23 10:00:05');
+    $healthy = deliveryEndpoint(['url' => 'https://other.example.com/receive']);
+    coordinator()->dispatch(invoicePaidMessage('msg_healthy'));
+
+    expect(coordinator()->work(limit: 1))->toBe(1)
+        ->and($healthy->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and($paused->deliveries()->sole()->attempts_count)->toBe(0)
+        ->and(coordinator()->work(limit: 1))->toBe(0);
+
+    $paused->update(['max_concurrency' => 1]);
+
+    expect(coordinator()->work(limit: 1))->toBe(1)
+        ->and($paused->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
 it('takes a delivery back once a crashed worker\'s lease expires', function (): void {
     deliveryEndpoint();
     coordinator()->dispatch(invoicePaidMessage());
@@ -651,17 +796,14 @@ it('drops its result when another worker recorded this attempt after the lease r
         ->and(WebhookEndpoint::query()->sole()->last_success_at)->toBeNull();
 });
 
-it('ignores Retry-After when the configuration turns it off', function (): void {
-    config()->set('outbound.webhooks.respect_retry_after', false);
-    $this->app->forgetInstance(RetryPolicy::class);
-    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+it('honours the receiver Retry-After floor on a rate-limited delivery', function (): void {
     deliveryEndpoint();
-    $this->transfer->respond(503, ['Retry-After' => '120']);
+    $this->transfer->respond(429, ['Retry-After' => '120']);
     coordinator()->dispatch(invoicePaidMessage());
 
     coordinator()->work(50);
 
-    expect(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:05');
+    expect(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:02:00');
 });
 
 it('treats an empty scope column setting as instance scope', function (): void {
@@ -967,6 +1109,25 @@ it('records an unexpected error as a refused attempt and carries on with the bat
         ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
+it('refuses and reports a delivery whose stored body no longer decrypts, and sends nothing', function (): void {
+    // Mocked before the coordinator singleton is first resolved.
+    $reported = [];
+    $this->mock(ExceptionHandler::class)->shouldReceive('report')->andReturnUsing(function (Throwable $exception) use (&$reported): void {
+        $reported[] = $exception;
+    });
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    // A corrupt body that still carries the current envelope prefix.
+    $stored = (string) DB::table('webhook_deliveries')->value('payload');
+    DB::table('webhook_deliveries')->update(['payload' => substr($stored, 0, -8).'AAAAAAA=']);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and(onlyDelivery()->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused)
+        ->and($reported)->toHaveCount(1)
+        ->and($reported[0])->toBeInstanceOf(DecryptException::class);
+});
+
 it('never sends a delivery twice when a second worker starts while the first is still sending', function (): void {
     $endpointNames = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     $resolverAnswers = [];
@@ -1144,6 +1305,27 @@ it('reports a delivery whose attempt cannot be stored at all, and carries on wit
         ->and(WebhookDelivery::query()->where('endpoint_id', $healthy->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
+it('reports a failed lease and continues with the next delivery in the batch', function (): void {
+    $spy = reportingSpy();
+    $this->app->instance(ExceptionHandler::class, $spy);
+    deliveryEndpoint();
+    deliveryEndpoint(['url' => 'https://other.example.com/receive']);
+    $first = coordinator()->dispatch(invoicePaidMessage())->firstOrFail();
+    DB::connection()->beforeExecuting(static function (string $query, array $bindings) use ($first): void {
+        if (str_starts_with($query, 'update ') && str_contains($query, 'claimed_until') && ($bindings[0] ?? null) instanceof DateTimeInterface && in_array($first->id, $bindings, true)) {
+            throw new RuntimeException('Lease write failed.');
+        }
+    });
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($spy->reported)->toHaveCount(1)
+        ->and($spy->reported[0]->getMessage())->toBe('Lease write failed.')
+        ->and($first->refresh()->claimed_until)->toBeNull()
+        ->and($first->status)->toBe(WebhookDeliveryStatusEnum::Pending)
+        ->and($this->transfer->requests)->toHaveCount(1)
+        ->and($this->transfer->requests[0]->getUri()->getHost())->toBe('other.example.com');
+});
+
 it('reports nothing for a delivery deleted while it was being sent', function (): void {
     $spy = reportingSpy();
     $this->app->instance(ExceptionHandler::class, $spy);
@@ -1258,100 +1440,31 @@ it('announces a delivery a 410 Gone exhausted, with that reason', function (): v
         ->and($failedEvents[0]->attempts)->toBe(1);
 });
 
-/*
- * Standards review S8: a legacy profile adds its own body keys and headers
- * without a condition in the package.
- */
-
-/**
- * @param  array<string, string>  $extraHeaders
- */
-function registerLegacyProfile(array $extraHeaders = []): void
-{
-    app()->instance('test.legacy-profile', new class($extraHeaders) implements LegacyWebhookProfileContract
-    {
-        /** @param  array<string, string>  $extraHeaders */
-        public function __construct(private array $extraHeaders) {}
-
-        public function body(WebhookMessage $message, string $standardBody): string
-        {
-            return json_encode(['id' => $message->id, ...json_decode($standardBody, true)], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        }
-
-        public function headers(SignedWebhook $signedWebhook, array $secrets): array
-        {
-            return [
-                'X-Legacy-Event-Id' => $signedWebhook->headers['webhook-id'],
-                'X-Legacy-Signature' => hash_hmac('sha256', $signedWebhook->rawBody, $secrets[0]->signingKey()),
-                ...$this->extraHeaders,
-            ];
-        }
+it('refuses a legacy profile stored in a carried-forward beta schema', function (): void {
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->string('legacy_profile', 64)->nullable();
     });
-    config()->set('outbound.webhooks.legacy_profiles', ['legacy-1' => 'test.legacy-profile']);
-    app()->forgetInstance(WebhookDeliveryCoordinator::class);
-}
 
-it('stores, signs and sends the legacy body, with the legacy headers next to the Standard Webhooks ones', function (): void {
-    registerLegacyProfile();
-    $endpoint = deliveryEndpoint(['legacy_profile' => 'legacy-1']);
-    $secret = $endpoint->secrets()->sole();
-    coordinator()->dispatch(invoicePaidMessage());
+    try {
+        $endpoint = deliveryEndpoint();
+        DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['legacy_profile' => 'legacy-1']);
+        coordinator()->dispatch(invoicePaidMessage());
 
-    coordinator()->work(50);
-    $request = $this->transfer->requests[0];
-    $rawBody = (string) $request->getBody();
-    $expectedBody = json_encode(['id' => 'msg_2KWPBgLlAfxdpx2AI54pPJ85f4W', ...json_decode(invoicePaidMessage()->toPayloadJson(), true)], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        expect(coordinator()->work(50))->toBe(1);
 
-    expect(onlyDelivery()->payload)->toBe($expectedBody)
-        ->and($rawBody)->toBe($expectedBody)
-        ->and($request->getHeaderLine('x-legacy-event-id'))->toBe('msg_2KWPBgLlAfxdpx2AI54pPJ85f4W')
-        ->and($request->getHeaderLine('x-legacy-signature'))->toBe(hash_hmac('sha256', $expectedBody, WebhookSecret::parse((string) $secret->secret)->signingKey()))
-        ->and(fn () => app(StandardWebhookVerifier::class)->verify($rawBody, $request->getHeaderLine('webhook-id'), $request->getHeaderLine('webhook-timestamp'), $request->getHeaderLine('webhook-signature'), [WebhookSecret::parse((string) $secret->secret)], new DateTimeImmutable('2026-11-23 10:00:00'), 'legacy'))->not->toThrow(Throwable::class);
+        $attempt = WebhookDeliveryAttempt::query()->sole();
+
+        expect($this->transfer->requests)->toBe([])
+            ->and($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
+            ->and($attempt->error_code)->toBe('legacy_profile')
+            ->and($attempt->error_message)->toBe('Webhook endpoint still names a removed legacy profile.')
+            ->and(onlyDelivery()->payload)->toBe(invoicePaidMessage()->toPayloadJson());
+    } finally {
+        Schema::table('webhook_endpoints', function (Blueprint $table): void {
+            $table->dropColumn('legacy_profile');
+        });
+    }
 });
-
-it('sends the plain body and no legacy header to an endpoint without a profile', function (): void {
-    registerLegacyProfile();
-    deliveryEndpoint();
-    coordinator()->dispatch(invoicePaidMessage());
-
-    coordinator()->work(50);
-
-    expect((string) $this->transfer->requests[0]->getBody())->toBe(invoicePaidMessage()->toPayloadJson())
-        ->and($this->transfer->requests[0]->hasHeader('x-legacy-signature'))->toBeFalse();
-});
-
-it('refuses every attempt to an endpoint whose profile is not registered, or that names a Standard Webhooks header', function (?string $profile, array $extraHeaders, string $message, bool $isBodyPlain): void {
-    registerLegacyProfile($extraHeaders);
-    deliveryEndpoint(['legacy_profile' => $profile]);
-    coordinator()->dispatch(invoicePaidMessage());
-
-    coordinator()->work(50);
-    $attempt = WebhookDeliveryAttempt::query()->sole();
-
-    expect($this->transfer->requests)->toBe([])
-        ->and($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
-        ->and($attempt->error_code)->toBe('legacy_profile')
-        ->and($attempt->error_message)->toBe($message)
-        ->and(onlyDelivery()->payload === invoicePaidMessage()->toPayloadJson())->toBe($isBodyPlain);
-})->with([
-    'an unknown profile, which keeps the plain body' => ['legacy-9', [], 'The endpoint names a legacy profile that is not registered.', true],
-    'a profile setting webhook-signature' => ['legacy-1', ['Webhook-Signature' => 'v1,forged'], 'A legacy profile must not set a Standard Webhooks header.', false],
-    'a profile setting it in another case' => ['legacy-1', ['WEBHOOK-ID' => 'msg_forged'], 'A legacy profile must not set a Standard Webhooks header.', false],
-    'a profile setting webhook-timestamp' => ['legacy-1', ['Webhook-Timestamp' => '1'], 'A legacy profile must not set a Standard Webhooks header.', false],
-]);
-
-it('refuses a legacy profile entry that is not a name and a profile binding', function (mixed $profiles): void {
-    config()->set('outbound.webhooks.legacy_profiles', $profiles);
-    app()->instance('test.not-a-profile', new stdClass);
-    app()->forgetInstance(WebhookDeliveryCoordinator::class);
-
-    expect(fn () => coordinator())->toThrow(InvalidArgumentException::class, 'outbound.webhooks.legacy_profiles must map a name to a LegacyWebhookProfileContract binding.');
-})->with([
-    'not a profile' => [['legacy-1' => 'test.not-a-profile']],
-    'not a binding name' => [['legacy-1' => 42]],
-    'no name' => [['test.legacy-profile']],
-    'not a map at all' => ['test.legacy-profile'],
-]);
 
 /*
  * Excubia adoption: a delivered webhook is announced, like an exhausted one.

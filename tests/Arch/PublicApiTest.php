@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Arr;
+use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
@@ -19,7 +20,6 @@ use Qiick\Outbound\Http\OutboundHttpStackData;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Ssrf\AuthorizedDestination;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Webhooks\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookIdClaim;
 
@@ -66,6 +66,14 @@ it('marks every class in src as @api or @internal, never both', function (): voi
         $isInternal = str_contains($docblock, '@internal');
 
         expect($isApi xor $isInternal)->toBeTrue("{$class} must be marked either @api or @internal.");
+    }
+});
+
+it('places every package interface in the Contracts namespace', function (): void {
+    foreach (array_keys(sourceClassDocblocks()) as $class) {
+        if (interface_exists($class)) {
+            expect($class)->toStartWith('Qiick\\Outbound\\Contracts\\')->toEndWith('Contract');
+        }
     }
 });
 
@@ -179,7 +187,7 @@ it('keeps the named parameters and return types used by downstream packages', fu
     'claim' => [SeenWebhookIdStoreContract::class, 'claim', ['claim', 'ttlSeconds'], 2, 'bool'],
     'release' => [SeenWebhookIdStoreContract::class, 'release', ['claim'], 1, 'void'],
     'verify' => [StandardWebhookVerifier::class, 'verify', ['rawBody', 'webhookId', 'webhookTimestamp', 'webhookSignatureHeader', 'secrets', 'now', 'dedupeScope'], 7, WebhookIdClaim::class],
-    'dispatch' => [WebhookDeliveryCoordinator::class, 'dispatch', ['message', 'scope', 'subjectPublicId'], 1, Collection::class],
+    'dispatch' => [WebhookDeliveryCoordinator::class, 'dispatch', ['message', 'scope', 'subjectPublicId', 'organisationId'], 1, Collection::class],
 ]);
 
 it('keeps test-only seams out of the pinned transport constructor', function (): void {

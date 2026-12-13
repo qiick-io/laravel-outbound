@@ -19,9 +19,9 @@ concurrency:
 
 jobs:
   package-matrix:
-    uses: qiick-io/app-ui/.github/workflows/package-matrix.yml@0d97ae1429a856411c76e6de1ec258cae0eabab6 # v0.15.0
+    uses: qiick-io/app-ui/.github/workflows/package-matrix.yml@2fa4ea698619ca1e51eb45a616e252af53d3dc45 # develop after #339
     with:
-      app-ui-ref: 0d97ae1429a856411c76e6de1ec258cae0eabab6
+      app-ui-ref: 2fa4ea698619ca1e51eb45a616e252af53d3dc45
 
   tests:
     name: PHP ${{ matrix.php }} Laravel ${{ matrix.laravel }} ${{ matrix.dependency-version }}
@@ -47,7 +47,8 @@ jobs:
           tools: composer:v2
 
       - name: Validate composer.json
-        run: composer validate --strict
+        # Release preparation sets an explicit version for the candidate.
+        run: composer validate --strict --no-check-version
 
       - name: Install dependencies
         run: |
@@ -94,7 +95,7 @@ jobs:
       matrix:
         # Exact supported floors from composer.json. A newer patch must not
         # mask an advisory or a transport regression at either floor.
-        guzzle: ['7.15.2', '8.0.1']
+        guzzle: ['7.17.4', '8.6.4']
     steps:
       - name: Checkout
         if: needs.package-matrix.outputs.docs-only != 'true'
@@ -305,10 +306,13 @@ jobs:
   # The qiick standards pack (agent files, architecture test) must match app-ui.
   standards:
     # qiick-io/app-ui@v0.15.0
-    uses: qiick-io/app-ui/.github/workflows/drift-check.yml@0d97ae1429a856411c76e6de1ec258cae0eabab6 # v0.15.0
+    uses: qiick-io/app-ui/.github/workflows/drift-check.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
     with:
       standards: true
       registry: false
+
+  reuse:
+    uses: qiick-io/app-ui/.github/workflows/reuse.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
 
   workflow-pins:
     name: Workflow action pins
@@ -317,12 +321,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           repository: qiick-io/app-ui
-          ref: 0d97ae1429a856411c76e6de1ec258cae0eabab6 # v0.15.0
+          ref: 7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
           path: .app-ui
           sparse-checkout: standards/scripts
       - name: Check F15 workflow references
@@ -335,9 +340,23 @@ jobs:
               process.exitCode = 1;
             }
           '
+      - name: Check frozen migrations
+        env:
+          BASE_REF: ${{ github.base_ref && format('origin/{0}', github.base_ref) || '' }}
+        run: |
+          test -s database/migrations/.frozen
+          # main still points to a disposable beta even though v0.1.1 is
+          # stable. The shared checker uses any stable tag to freeze main.
+          # Exclude only the published beta.5 tip in this CI checkout.
+          beta=$(git rev-parse 'v0.2.0-beta.5^{commit}')
+          if [ "$(git rev-parse --verify --quiet origin/main)" = "$beta" ]; then
+            git update-ref -d refs/remotes/origin/main "$beta"
+            trap 'git update-ref refs/remotes/origin/main "$beta"' EXIT
+          fi
+          bash .app-ui/standards/scripts/migrations-frozen.sh "$BASE_REF"
 
   nightly-failure:
-    needs: [package-matrix, tests, databases, real-transport, redis-claims, mutate, standards, workflow-pins]
+    needs: [package-matrix, tests, databases, real-transport, redis-claims, mutate, standards, reuse, workflow-pins]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5

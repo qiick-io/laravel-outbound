@@ -6,6 +6,7 @@ namespace Qiick\Outbound\Webhooks;
 
 use DateTimeImmutable;
 use DateTimeInterface;
+use DateTimeZone;
 use JsonException;
 
 /**
@@ -20,8 +21,8 @@ final readonly class WebhookMessage
     /**
      * The id is checked here, at dispatch, rather than at every signing: it
      * is the `webhook-id` (no `.`, which separates the signed fields; no
-     * control characters) and the stored `event_id` (at most 191 bytes of
-     * valid UTF-8). The type is stored too (at most 191 bytes) and follows
+     * bytes outside visible ASCII) and the stored `event_id` (at most 191
+     * bytes). The type is stored too (at most 191 bytes) and follows
      * Standard Webhooks "Event types": dot-separated segments of letters,
      * digits and underscores.
      *
@@ -39,10 +40,6 @@ final readonly class WebhookMessage
 
         if (strlen($id) > 191) {
             throw new WebhookException('Webhook id must be at most 191 bytes.');
-        }
-
-        if (! mb_check_encoding($id, 'UTF-8')) {
-            throw new WebhookException('Webhook id must be valid UTF-8.');
         }
 
         if (strlen($type) > 191) {
@@ -64,7 +61,7 @@ final readonly class WebhookMessage
     {
         $payload = [
             'type' => $this->type,
-            'timestamp' => $this->timestamp->format(DateTimeInterface::ATOM),
+            'timestamp' => $this->timestamp->setTimezone(new DateTimeZone('UTC'))->format(DateTimeInterface::ATOM),
             // Empty data must be `{}`, not `[]` (Standard Webhooks envelope).
             'data' => $this->data === [] ? new \stdClass : $this->data,
         ];

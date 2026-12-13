@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Schema;
  *
  * The signing set is the primary secret plus the non-revoked secrets whose
  * `expires_at` is still in the future. `secret` holds the `whsec_` string
- * under Laravel's `encrypted` cast; it is null for a future `v2a` key, which
+ * under the versioned encrypted envelope (`VersionedEncryptedCast`); it is null for a future `v2a` key, which
  * keeps only its public half (`public_key`) or a KMS reference (`key_ref`),
  * reserved now so `v2a` needs no migration after 1.0 (review M15).
  *
@@ -32,11 +32,10 @@ return new class extends Migration
             $table->id();
             $table->uuid('public_id')->unique();
             $table->foreignId('endpoint_id')->constrained('webhook_endpoints')->restrictOnDelete();
-            $table->string('scheme', 8)->default('v1');
+            $table->string('scheme', 64)->default('v1');
             $table->text('secret')->nullable();
-            $table->boolean('is_legacy_raw')->default(false);
             $table->text('public_key')->nullable();
-            $table->string('key_ref', 191)->nullable();
+            $table->text('key_ref')->nullable();
             $table->boolean('is_primary')->default(false);
             $table->dateTime('expires_at')->nullable();
             $table->dateTime('revoked_at')->nullable();

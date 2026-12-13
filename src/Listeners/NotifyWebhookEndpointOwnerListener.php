@@ -18,8 +18,7 @@ use Qiick\Outbound\Notifications\WebhookEndpointDisabledNotification;
  * {@see WebhookEndpointNoticeRecipientsContract} names.
  *
  * Only automatic disables (410 Gone, the failure streak): a manual disable
- * was someone's own decision. Nothing is sent without recipients. Turned off with
- * `outbound.webhooks.auto_disable.notify_owner`; a product can still listen
+ * was someone's own decision. Nothing is sent without recipients. A product can listen
  * to {@see WebhookEndpointDisabledEvent} for its own channels.
  *
  * @internal
@@ -34,7 +33,7 @@ final class NotifyWebhookEndpointOwnerListener
 
     public function handle(WebhookEndpointDisabledEvent $event): void
     {
-        if ($event->reason === WebhookEndpointDisabledReasonEnum::Manual || $this->config->get('outbound.webhooks.auto_disable.notify_owner', true) === false) {
+        if ($event->reason === WebhookEndpointDisabledReasonEnum::Manual) {
             return;
         }
 
@@ -44,10 +43,15 @@ final class NotifyWebhookEndpointOwnerListener
             return;
         }
 
+        $recipients = [...$this->recipients->recipientsFor($endpoint)];
+
+        if ($recipients === []) {
+            return;
+        }
+
         $endpointPageUrl = $this->config->get('outbound.webhooks.auto_disable.endpoint_url');
 
-        // An empty list sends nothing.
-        $this->notifications->send([...$this->recipients->recipientsFor($endpoint)], new WebhookEndpointDisabledNotification(
+        $this->notifications->send($recipients, new WebhookEndpointDisabledNotification(
             $endpoint->public_id,
             $endpoint->displayHost(),
             $event->reason,

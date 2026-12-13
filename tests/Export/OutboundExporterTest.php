@@ -12,7 +12,6 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
-use Qiick\Outbound\Erasure\OrganisationScopeUnsupportedException;
 use Qiick\Outbound\Events\SubjectErasedEvent;
 use Qiick\Outbound\Export\OutboundExporter;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -280,7 +279,6 @@ it('exports the full public row shape with scalar-normalised values', function (
         'failing_since' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:02:00'),
         'last_success_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:03:00'),
         'last_failure_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:04:00'),
-        'legacy_profile' => 'legacy',
         'rate_window_started_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:05:00'),
         'rate_window_attempts' => 3,
         'throttled_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:06:00'),
@@ -662,14 +660,14 @@ it('refuses malformed additional public ids without echoing them', function (): 
     }
 });
 
-it('refuses an organisation scope without echoing it', function (): void {
+it('refuses an organisation that is not a UUID without echoing it', function (): void {
     $organisationId = 'secret-organisation-identifier';
 
     try {
         $this->exporter->export('123', '27b11982-b527-4c4d-8e35-7f8f4acbff1b', [], $organisationId);
-        $this->fail('Expected an organisation scope to be refused.');
-    } catch (OrganisationScopeUnsupportedException $exception) {
-        expect($exception->getMessage())->toBe('Outbound export is global: endpoints have no organisation.')
+        $this->fail('Expected an invalid organisation to be refused.');
+    } catch (InvalidArgumentException $exception) {
+        expect($exception->getMessage())->toBe('Outbound export organisation must be a UUID.')
             ->and($exception->getMessage())->not->toContain($organisationId);
     }
 });
@@ -793,7 +791,6 @@ function exportSeedEndpoint(object $person, array $overrides = []): WebhookEndpo
         'last_success_at' => null,
         'last_failure_at' => null,
         'payload_version' => 'v1',
-        'legacy_profile' => null,
         'https_only' => true,
         'allow_private_hosts' => false,
         'timeout_seconds' => 10,
@@ -825,7 +822,6 @@ function exportSeedSecret(WebhookEndpoint $endpoint, string $publicId, string $s
         'endpoint_id' => $endpoint->id,
         'scheme' => 'v1',
         'secret' => encrypt($secretValue, false),
-        'is_legacy_raw' => false,
         'is_primary' => true,
         'created_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:00:00'),
         'updated_at' => DateTimeImmutable::createFromFormat('Y-m-d H:i:s', '2026-11-30 12:00:00'),

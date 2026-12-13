@@ -1,17 +1,17 @@
-<!-- Generated from qiick-io/app-ui standards: do not edit, run the sync. The agent files hold the core of this page and point here. -->
+<!-- Generated from qiick-io/app-ui standards: do not edit, run the sync. -->
 
 # Fleet conventions
 
 One answer per topic for every qiick package and product (decision of 2026-11-24): where two repos solve the same problem, they solve it the same way. A repo that differs writes the exception down with its reason; an unwritten difference is a defect. `F<n>` is the convention's id in the decision and in the checks.
 
 - **F1 Config:** `config/<package>.php` is published with every nested key present; a key missing from an older published copy takes the shipped default; a value present but invalid stops the boot with an error that names the key.
-- **F2 `<package>:check`:** every package has one; it validates the config and the environment and exits non-zero, for the deploy pipeline.
+- **F2 `<package>:check`:** every package validates its config, environment and live schema on the write connection and exits non-zero on drift. A schema regression test alters a real database before running the command. Failures give the fix, and `UPGRADING.md` records it.
 - **F3 Off means off:** a feature switched off in config registers nothing: no route, listener, binding, schedule or migration.
 - **F4 No static state:** no mutable `static` property or variable; per-request data in `scoped` bindings, so Octane and queue workers start each request and job clean.
 - **F5 Events** end with `Event`, in the past tense (`WebhookSignedEvent`).
 - **F6 Commands** are `<package>:<verb>` (one namespace, kebab-case verb); every command that deletes has `--dry-run`.
 - **F7 Environment variables** a package reads carry its prefix (`HTTP_BASICS_`, `MCP_OAUTH_`).
-- **F8 Columns:** `public_id` UUID for anything that leaves the database, `metadata` JSON, `schema_version` for versioned rows, UTC timestamps, `timestamp` for past events and `dateTime` for future instants, `organisation_id` lowercase UUID, index names within 63 characters, binary collation for case-sensitive identifiers, and an index on every foreign key.
+- **F8 Columns:** `public_id` UUID for anything that leaves the database, `metadata` JSON, `schema_version` for versioned rows, UTC timestamps, `dateTime` for every date column (never MySQL `TIMESTAMP`), `organisation_id` lowercase UUID, index names within 63 characters, binary NO PAD collation for case-sensitive identifiers, and an index on every foreign key.
 - **F9 Retention:** data that expires has a prune command scheduled at least daily with `onOneServer()`, deleting in chunks, with `--dry-run`.
 - **F10 Logs:** structured context with the same keys everywhere (`request_id`, `organisation_id`, `public_id`), snake_case; never personal data or secrets.
 - **F11 Errors:** one JSON error shape (`message`, `error`, optional `errors`) and one fleet registry of `error` codes in app-ui (`standards/error-codes.json`), without collisions.
@@ -19,10 +19,12 @@ One answer per topic for every qiick package and product (decision of 2026-11-24
 - **F12 Package files:** `docs/public-api.md` (with its test and the deprecation policy), `docs/security-checklist.md` mapped to tests, `docs/decisions/YYYY-MM-DD-<slug>.md`, `UPGRADING.md` per version, `CHANGELOG.md` with compare links, `docs/dependencies.md`.
 - **F13 Release order:** a package is released after the packages it depends on; a `1.x` (pre-releases included) never depends on a `0.x`, and a stable release never on a pre-release.
 - **F18 Products** share one structure: `docs/beta-readiness.md` (the fleet checklist), `<app>:install` and `<app>:upgrade`, SQLite by default in `.env.example`, tests pinned to an in-memory database, and the package adoption table.
+- **F35 Upgrade clear-first config cache:** `<app>:upgrade` never trusts a config cache it did not build: clears first, re-checks before migrate, never rebuilds `config:cache` (deploy pipeline does), never relays child output, then `queue:restart` (separately divergible from F18).
 - **F25 Strict Laravel:** products boot with strict models, destructive commands prohibited and HTTPS forced in production, immutable dates and the password defaults; every PHP repo's tests stop stray HTTP requests and processes.
 - **F27 Public APIs:** an API is versioned in its path (`/api/v1`), described by a hand-written OpenAPI file that a test compares with the routes, answers errors in the F11 shape, and retires a version only after announcing it with `Deprecation` and `Sunset` headers.
+- **F39 OpenAPI 3.1:** every OpenAPI file declares `openapi: 3.1.x` (JSON Schema 2020-12, never 3.0 or Swagger 2.0), and conformance C26 matches it with the routes in both directions: no route missing from the file, no documented operation without a route.
 - **F28 UI quality:** a product with a UI calls the shared `ui-quality` and drift checks, and proves its screens in a browser test in light and dark.
-- **F15–F17** (repository settings, labels and project, agent rules) are in the repository rules, **F19–F24, F26, F29 and F30** (security policy, secrets, expand / contract, backup, signed tags, supply chain, observability, privacy, runbooks) in the security, data and operations rules.
+- **F15–F17** (repository settings, labels and project, agent rules) are in the repository rules. **F19–F24, F26, F29–F34, F36–F38 and F40–F42** (security, supply chain, privacy, EU regulations and operations) are in the security, data and operations rules; **F43–F46** (governance files, licensing, reviews and docs, periodic cross-review) in the repository rules.
 
 With a `conventions` object in `qiick-standards.json`, `app-ui-drift / standards` runs the static checks of these rules; an exception is a `conventions.divergences` entry with `reason`, `decision` and `review_by`.
 
@@ -40,10 +42,13 @@ With a `conventions` object in `qiick-standards.json`, `app-ui-drift / standards
                 "decision": "knowledge/decisions/2026-11-24-fleet-conventions",
                 "review_by": "2027-05-01"
             }
-        }
+        },
+        "adopted": ["F36", "F41"]
     }
 }
 ```
+
+`adopted` lists the **staged** conventions (F36–F45, added on 2026-11-29) the repo has taken on: their findings fail the check. A staged convention the repo has not listed only warns until 2027-03-01, then fails like any other, so a standards pin bump never fails on a convention it did not set out to adopt. A repo adopts each one in the PR that makes it pass.
 
 A divergence skips its check. It fails when it lacks a field, when `review_by` has passed, and when the check would pass without it (remove it). Checks marked _package_ run with `"package": true`, the others in apps too (source under `app/`, schedule in `routes/console.php` or `bootstrap/app.php`).
 
@@ -59,13 +64,13 @@ A divergence skips its check. It fails when it lacks a field, when `review_by` h
 
 ## F2 `<package>:check`
 
-**Rule.** Every package registers `<package>:check`. It runs the same validation as boot (F1) plus what boot must not do (reachability of the cache store, a database table, a key file), prints one line per problem with the key or the resource, and exits `1` on any error. Products run every package's check in their deploy and in `<app>:upgrade`.
+**Rule.** Every package registers `<package>:check`. It repeats boot validation (F1) and checks deploy-time resources such as the cache store, database and key files. Products run the check after migrations in their deploy and `<app>:upgrade`, using the release's configuration (F35 clears any build-time cache first).
 
-**Why.** No package except `laravel-api-keys` (`api-keys:check`) had one (analysis X-f), so a misconfigured deploy was found by the first request that needed the setting.
+Inspect the writer's actual tables, columns and nullability, indexes, unique keys, foreign keys, and triggers or check constraints that the current migrations or adopted schema require. Inspect the live database even when every migration is recorded. Keep the required schema in sync with the migrations. Print one line per problem and exit `1` on any error. A schema or existing-data failure gives the fix, and the release's `UPGRADING.md` documents it before deployment. For a disposable beta database, give the rebuild command and point to `UPGRADING.md#upgrading-from-a-beta`. A product-owned table may need a product migration instead.
 
-**Checked by.** _package_ F2: a command named `<package>:check` is declared under `src/`.
+**Why.** Deployment can validate its resources before the first request needs them. A recorded create migration can conceal a stale schema. On Excubia's Laravel Cloud deploy (2026-11-27), `access:check` also blocked an upgrade on mixed super-admin roles without a pre-deploy cleanup step.
 
-**Exceptions.** None; a package with nothing to validate ships a check that says so.
+**Checked by.** _Package_ F2 looks for the command and, where the package ships migrations or `docs/reference-schema.md`, for a PHP test in the `schema-validation` group. Start with a database whose real schema has been changed or created in an older shape, invoke the Artisan command and assert a failing exit code. The drift check locates the test; review verifies the migration contract and the test suite runs the proof.
 
 ## F3 Off means off
 
@@ -99,7 +104,7 @@ A divergence skips its check. It fails when it lacks a field, when `review_by` h
 
 ## F6 Commands: `<package>:<verb>`, `--dry-run` when deleting
 
-**Rule.** Every Artisan command is `<package>:<verb>` or `<package>:<verb>-<object>`, kebab-case, one colon: `outbound:prune-payloads`, `instituta:create-key`, `externa:sync-permissions`. Apps use their short name (`externa`, `excubia`). A command that deletes or erases data has `--dry-run`, which reports what it would delete and changes nothing.
+**Rule.** Every Artisan command is `<package>:<verb>` or `<package>:<verb>-<object>`, kebab-case, one colon: `outbound:prune-deliveries`, `instituta:create-key`, `externa:sync-permissions`. Apps use their short name (`externa`, `excubia`). A command that deletes or erases data has `--dry-run`, which reports what it would delete and changes nothing.
 
 **Why.** `outbound:webhooks:prune` and `instituta:key:create` nest a second namespace; externa-core spreads its commands over `files:`, `ai:`, `users:`, `permissions:` and others, so `php artisan list <app>` does not show what the app owns. `oidc:prune-logout-revocations` and several product prune commands could not be previewed before a first run in production.
 
@@ -125,10 +130,10 @@ A divergence skips its check. It fails when it lacks a field, when `review_by` h
 - A free-form JSON bag is `metadata` (`json`), never `meta`, `extra` or `data`.
 - A row whose stored format can change (a serialized payload, a fingerprint) carries `schema_version` (`unsignedSmallInteger`, default `1`). A version of a domain payload keeps its domain name (`payload_version` in laravel-outbound is not a row version).
 - Timestamps are written and compared in UTC (`now('UTC')`), whatever `app.timezone` is.
-- A past event is `timestamp` (`created_at`, `revoked_at`); an instant in the future is `dateTime` (`expires_at`, `*_until`, `next_*_at`), because MySQL `TIMESTAMP` ends in 2038 and converts through the session time zone (conformance C11).
+- Every date column is `dateTime`: past events (`created_at`, `revoked_at`; `created_at` and `updated_at` as explicit non-null `dateTime('created_at')` / `dateTime('updated_at')`, because `timestamps()` and `datetimes()` make them nullable; `softDeletesDatetime()` instead of `softDeletes()`) as well as future instants (`expires_at`, `*_until`, `next_*_at`), because MySQL `TIMESTAMP` ends on 2038-01-19 and converts through the session time zone, and the tables frozen now will still be live then (pre-RC freeze decision 5, 2026-11-30; conformance C11 checks the future instants).
 - An organisation reference is `organisation_id`, a UUID, stored lowercase (`Str::lower()` before writing a value that came from outside).
 - Index names stay within 63 characters (PostgreSQL truncates longer names, MySQL refuses past 64); Laravel's generated name is fine within the limit, an explicit name otherwise.
-- Identifiers compared case-sensitively (OIDC `issuer` / `subject`, external ids) use a binary collation on MySQL / MariaDB (`utf8mb4_bin`), as laravel-oidc does.
+- Identifiers compared case-sensitively (OIDC `issuer` / `subject`, external ids, natural keys) use the binary NO PAD collation on MySQL / MariaDB: `utf8mb4_0900_bin` on MySQL, `utf8mb4_nopad_bin` on MariaDB (pick it with `MySqlConnection::isMaria()`, which reads the server). Never `utf8mb4_bin`: it is PAD SPACE, so `'abc'` and `'abc '` are one value on MySQL / MariaDB but two on PostgreSQL and SQLite. laravel-oidc, laravel-access and laravel-http-basics do this; test the collation on each engine.
 - Every foreign key is served by an index: its columns lead an index, a unique index or the primary key of its table (in any order: `unique(['user_group_id', 'user_id'])` serves `user_group_id`, not `user_id`). `->foreignId('user_id')->index()->constrained()` is the plain form. PostgreSQL and SQLite never add that index themselves, MySQL and MariaDB do, so a migration that looks fine on MySQL leaves PostgreSQL scanning the child table on every delete or update of a parent row.
 
 **Why.** Each of these broke or was argued twice: `organization_id` and `string` organisation ids in signaculum-core, `meta` JSON columns in externa-core, `expires_at` as `TIMESTAMP` across the products, a 64-character generated index name in instituta-core, and three spellings of one id in logs and columns. On 2026-11-25 excubia's schema test found foreign keys without an index in laravel-access and laravel-outbound: on PostgreSQL, deleting a user or an organisation scanned and locked their child tables.
@@ -193,6 +198,8 @@ A divergence skips its check. It fails when it lacks a field, when `review_by` h
 
 `README.md`, `SECURITY.md`, `CONTRIBUTING.md` and `LICENSE` are there already in every package. When a repo adopts the conventions, the sync writes `docs/public-api.md` and `docs/security-checklist.md` from `standards/templates/` once, as starting points.
 
+Products use the F12 properties and named tests as evidence for inherited controls in the [F34 ASVS register](operations.md#f34-asvs-50-l2). The product verifies the package version and configuration it actually uses.
+
 **Why.** On 2026-11-24 the public API list existed in three of seven packages under two names (`public-api.md`, `PUBLIC-API.md`), the deprecation policy lived in a README, an UPGRADING file or nowhere (analysis X-g), a security checklist mapped to tests existed only in http-basics, and laravel-oidc and laravel-outbound had no upgrade section for some released versions. A reviewer or a product could not find the same thing in the same place twice.
 
 **Checked by.** _package_ F12: the files and their shape (exact file names, case included); the register's contents by the dependency register check.
@@ -218,7 +225,7 @@ A divergence skips its check. It fails when it lacks a field, when `review_by` h
 **Rule.** Every product (`"app": true`):
 
 - keeps `docs/beta-readiness.md`, the fleet checklist (`standards/templates/beta-readiness.md`, written first for signaculum-core): the items are the fleet's, the Status column is the product's, and section 7 is its package adoption table;
-- installs and upgrades with `<app>:install` and `<app>:upgrade` (the distribution rules);
+- installs and upgrades with `<app>:install` and `<app>:upgrade` (the distribution rules); upgrade cache robustness is **F35**, not this check;
 - ships `.env.example` on SQLite, so a fresh clone runs without a database server; a local MySQL or PostgreSQL database is the app's one database, named after it (`excubia_app`), never a copy per branch or version;
 - pins tests to an in-memory database in `phpunit.xml` (`DB_DATABASE=:memory:`); a test never writes `.env` or touches the development database;
 - sets in `qiick-standards.json` what its type needs:
@@ -234,6 +241,16 @@ A divergence skips its check. It fails when it lacks a field, when `review_by` h
 **Checked by.** F18 (products): the checklist file, the two commands, `.env.example` and `phpunit.xml`. The checklist's content is reviewed in the release PR.
 
 **Exceptions.** A product without a self-hosted distribution writes ➖ with the reason in its checklist; the commands stay.
+
+## F35 Upgrade clear-first configuration cache
+
+**Rule.** Every product's `<app>:upgrade` survives a build-time configuration cache without fingerprinting it. The command **never trusts a config cache this process did not build**: it clears the on-disk cache (verified gone) in a fresh `config:clear` child, re-runs in a one-shot worker when the parent booted from a cache (`QIICK_UPGRADE_CACHE_WORKER` / `QIICK_UPGRADE_TARGET_ENV`), clears again and **refuses if the worker booted from a cache**, re-checks the cache is absent **immediately before migrate**, runs migrate and package `:check` against files, then `queue:restart`. It **never** calls `config:cache`, `route:cache`, `event:cache`, `view:cache` or in-process `optimize` — the **deploy pipeline** rebuilds caches (the same build-time `optimize` / `config:cache` step). Target environment is **CLI `--env` or process `APP_ENV` only** (never the environment name inside a cached config); when they disagree the cached environment is refused and cleared. Preserves child exit codes; **never relays child stdout/stderr and never writes child log files**. Shared helper: [`standards/php/upgrade/`](https://github.com/qiick-io/app-ui/tree/develop/standards/php/upgrade) (copy; reference excubia-app #560, clear-first redesign in app-ui #301).
+
+**Why.** On Excubia's Laravel Cloud deploy (2026-11-27), `excubia:upgrade` failed on the new release's build-time config cache (excubia-app #560). Rebuilding the cache inside upgrade kept selecting the wrong database under dotenv-only `APP_ENV` (nested `config:cache` bootstrap). Clearing first and leaving rebuild to the pipeline removes that class of bugs.
+
+**Checked by.** F35 (products): the three helper files from `standards/php/upgrade/` (no `ChildOutputSanitizer`, no child log writes, no cache rebuild helpers), and an upgrade command that **composes** `EnsuresFreshConfigurationForUpgradeTrait` and wires `begin` → migrate → `queue:restart` (brace-scoped; rejects migrate-before-guard and any `config:cache` / finish-recache call). Behavioural coverage: `standards/php/upgrade/tests/behaviour.php`.
+
+**Exceptions.** A product that never caches configuration in its deploy (no `optimize` / `config:cache` in build or image) may diverge **F35 only** (not F18) with `reason`, `decision` and `review_by` until it does. Diverging F35 never skips the F18 checklist, install/upgrade commands or database isolation checks.
 
 ## F25 Strict Laravel
 
@@ -267,6 +284,16 @@ Every PHP repo's test setup (`tests/Pest.php` or `tests/TestCase.php`) calls `Ht
 **Checked by.** F27 (_app_), when `routes/api.php` exists: a `resources/openapi/*-v<N>.yaml` or `.json` file, a test under `tests/` that reads it, and API routes under a `v<N>` prefix.
 
 **Exceptions.** An OAuth or OIDC endpoint keeps the path its RFC or discovery document gives it (`/oauth/token`, `/.well-known/…`) and its RFC error body (the F11 exception).
+
+## F39 OpenAPI 3.1
+
+**Rule.** Every OpenAPI file of a product (`resources/openapi/<api>-v<N>.yaml` or `.json`, F27) declares `openapi: 3.1.x`: 3.1 uses JSON Schema 2020-12, so the schemas are the same language the validators and generated clients read, and `null` is a type instead of 3.0's `nullable`. The file and the routes match exactly, both ways: conformance **C26** fails when a named `api/v<N>` route is missing from the file, when the file documents a path and method under the API prefix that no route serves, and when the file does not declare 3.1.x. C26 finds the file through the `openApiPath` conformance hook or under `resources/openapi/`.
+
+**Why.** On 2026-11-29 instituta-core and signaculum-core described their APIs in 3.1.0, externa-core in 3.0.3, and excubia-app had no file (a C26 divergence, excubia-app#378). C26 only rejected a 3.0 file that also lacked 3.1, so a Swagger 2.0 or version-less file passed, and it never noticed a documented route that had been removed: clients generated from the file called endpoints that no longer exist.
+
+**Checked by.** F39 (_app_) in the conventions check: every `resources/openapi/*-v<N>` file declares 3.1.x. Conformance C26: the exact match in both directions.
+
+**Exceptions.** A product moving from 3.0 writes a C26 and F39 divergence with the issue of the migration and a `review_by` within one release.
 
 ## F28 UI quality
 

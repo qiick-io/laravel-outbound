@@ -12,7 +12,7 @@
  * JUnit report holds a passing, unskipped test for every check of
  * `ErasureConformanceRunner::CHECKS`.
  *
- * Standard: `.qiick/standards/erasure.md`.
+ * Standard: `docs/agents/erasure.md`.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';

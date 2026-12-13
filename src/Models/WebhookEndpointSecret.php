@@ -9,6 +9,7 @@ use DateTimeInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Enums\WebhookSignatureSchemeEnum;
 use Qiick\Outbound\Models\Concerns\PackageModelTrait;
 use Qiick\Outbound\Webhooks\SecretRotator;
@@ -19,7 +20,8 @@ use Qiick\Outbound\Webhooks\WebhookSecret;
  * One signing secret of an endpoint (`webhook_endpoint_secrets`).
  *
  * `secret` is encrypted at rest with the application key (2026-11-20 core
- * hardening: secrets at rest use the `encrypted` cast) and is hidden from
+ * hardening: secrets at rest are encrypted, here in the versioned envelope of
+ * {@see VersionedEncryptedCast}) and is hidden from
  * arrays and JSON: a product shows it once, on create and on rotate, and never
  * again. It is set only through {@see useSecret()}, never by mass assignment;
  * the lifecycle columns (`is_primary`, `expires_at`, `revoked_at`) are the
@@ -30,7 +32,6 @@ use Qiick\Outbound\Webhooks\WebhookSecret;
  * @property int $endpoint_id
  * @property WebhookSignatureSchemeEnum $scheme
  * @property string|null $secret
- * @property bool $is_legacy_raw
  * @property string|null $public_key
  * @property string|null $key_ref
  * @property bool $is_primary
@@ -73,17 +74,12 @@ class WebhookEndpointSecret extends Model
     }
 
     /**
-     * Store a parsed secret in its canonical `whsec_` form. A legacy raw
-     * secret parsed with {@see WebhookSecret::parseAllowingLegacyRaw()} is
-     * stored canonical too, so the row is no longer `is_legacy_raw`: the
-     * HMAC key bytes are the same either way. Does not save.
+     * Set the canonical `whsec_` value in memory. The caller saves it as part
+     * of the secret lifecycle operation.
      */
     public function useSecret(WebhookSecret $secret): static
     {
-        return $this->forceFill([
-            'secret' => $secret->serialized(),
-            'is_legacy_raw' => false,
-        ]);
+        return $this->forceFill(['secret' => $secret->serialized()]);
     }
 
     /**
@@ -128,7 +124,6 @@ class WebhookEndpointSecret extends Model
     {
         return [
             'scheme' => 'v1',
-            'is_legacy_raw' => false,
             'is_primary' => false,
         ];
     }
@@ -140,8 +135,7 @@ class WebhookEndpointSecret extends Model
     {
         return [
             'scheme' => WebhookSignatureSchemeEnum::class,
-            'secret' => 'encrypted',
-            'is_legacy_raw' => 'boolean',
+            'secret' => VersionedEncryptedCast::class,
             'is_primary' => 'boolean',
             'expires_at' => 'immutable_datetime',
             'revoked_at' => 'immutable_datetime',
