@@ -8,8 +8,10 @@ use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Qiick\Outbound\Contracts\WebhookEndpointDisableSettingsContract;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
+use Qiick\Outbound\Delivery\WebhookEndpointDisableSettingsData;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
@@ -67,7 +69,13 @@ function sendOneAttempt(string $messageId = 'msg_1'): void
     app(WebhookDeliveryCoordinator::class)->work(50);
 }
 
-it('disables the endpoint at once on 410 Gone and fires the event once', function (): void {
+it('disables the endpoint at once on 410 Gone and fires the event once', function (bool $hasProductBinding): void {
+    if ($hasProductBinding) {
+        $settings = Mockery::mock(WebhookEndpointDisableSettingsContract::class);
+        $settings->shouldReceive('settingsFor')->once()->andReturnNull();
+        $this->app->instance(WebhookEndpointDisableSettingsContract::class, $settings);
+    }
+
     $endpoint = failingEndpoint();
     $this->transfer->respond(410);
 
@@ -83,7 +91,7 @@ it('disables the endpoint at once on 410 Gone and fires the event once', functio
     Event::assertDispatched(WebhookEndpointDisabledEvent::class, fn (WebhookEndpointDisabledEvent $event): bool => $event->endpointPublicId === $endpoint->public_id
         && $event->reason === WebhookEndpointDisabledReasonEnum::GoneHttp410
         && $event->disabledAt->toDateTimeString() === '2026-11-23 10:00:00');
-});
+})->with(['no product binding' => [false], 'product settings unavailable' => [true]]);
 
 it('disables after 5 days without a success and 10 consecutive failures', function (int $failuresBefore, string $failingSince, bool $isDisabled): void {
     $endpoint = failingEndpoint(['consecutive_failures' => $failuresBefore, 'failing_since' => $failingSince]);
@@ -123,10 +131,10 @@ it('never disables on a success', function (): void {
     Event::assertNotDispatched(WebhookEndpointDisabledEvent::class);
 });
 
-it('leaves the endpoint alone when auto-disable is off for it or in the config', function (?bool $endpointSetting, bool $configSetting, bool $isDisabled): void {
-    config()->set('outbound.webhooks.auto_disable.enabled', $configSetting);
-    $this->app->forgetInstance(EndpointDisablePolicy::class);
-    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+it('uses the product auto-disable default only for endpoints that inherit it', function (?bool $endpointSetting, bool $productSetting, bool $isDisabled): void {
+    $settings = Mockery::mock(WebhookEndpointDisableSettingsContract::class);
+    $settings->shouldReceive('settingsFor')->twice()->andReturn(new WebhookEndpointDisableSettingsData(isEnabled: $productSetting));
+    $this->app->instance(WebhookEndpointDisableSettingsContract::class, $settings);
     $gone = failingEndpoint(['auto_disable' => $endpointSetting]);
     $streak = failingEndpoint(['auto_disable' => $endpointSetting, 'consecutive_failures' => 9, 'failing_since' => '2026-11-16 10:00:00']);
     $this->transfer->respond(410)->respond(500);
@@ -136,18 +144,19 @@ it('leaves the endpoint alone when auto-disable is off for it or in the config',
     expect($gone->refresh()->is_active)->toBe(! $isDisabled)
         ->and($streak->refresh()->is_active)->toBe(! $isDisabled);
 })->with([
-    'endpoint off, config on' => [false, true, false],
-    'endpoint inherits, config off' => [null, false, false],
-    'endpoint on, config off' => [true, false, true],
-    'endpoint inherits, config on' => [null, true, true],
+    'endpoint off, product on' => [false, true, false],
+    'endpoint inherits, product off' => [null, false, false],
+    'endpoint on, product off' => [true, false, true],
+    'endpoint inherits, product on' => [null, true, true],
 ]);
 
-it('reads the streak thresholds from the config', function (): void {
-    config()->set('outbound.webhooks.auto_disable.no_success_days', 1);
-    config()->set('outbound.webhooks.auto_disable.min_consecutive_failures', 3);
-    $this->app->forgetInstance(EndpointDisablePolicy::class);
-    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+it('reads the product thresholds once for the failure decision and guarded update', function (): void {
     $endpoint = failingEndpoint(['consecutive_failures' => 2, 'failing_since' => '2026-11-22 10:00:00']);
+    $settings = Mockery::mock(WebhookEndpointDisableSettingsContract::class);
+    $settings->shouldReceive('settingsFor')->once()
+        ->with(Mockery::on(static fn (WebhookEndpoint $failedEndpoint): bool => $failedEndpoint->is($endpoint)))
+        ->andReturn(new WebhookEndpointDisableSettingsData(noSuccessDays: 1, minConsecutiveFailures: 3));
+    $this->app->instance(WebhookEndpointDisableSettingsContract::class, $settings);
     $this->transfer->respond(500);
 
     sendOneAttempt();
@@ -258,22 +267,19 @@ it('does not disable when a success lands between the decision and the switch', 
     '410 Gone, then a success' => [WebhookEndpointDisabledReasonEnum::GoneHttp410, 0, 410, ['consecutive_failures' => 0, 'failing_since' => null]],
 ]);
 
-it('refuses thresholds of zero or less when the application boots', function (string $key, int $value): void {
-    $this->configBeforeBoot = ["outbound.webhooks.auto_disable.{$key}" => $value];
-
-    expect(fn () => $this->refreshApplication())->toThrow(InvalidArgumentException::class, "outbound.webhooks.auto_disable.{$key} must be at least 1.");
-
-    $this->configBeforeBoot = [];
-    $this->refreshApplication();
+it('refuses a product threshold below one', function (int $days, int $failures, string $message): void {
+    expect(fn () => new WebhookEndpointDisableSettingsData(noSuccessDays: $days, minConsecutiveFailures: $failures))
+        ->toThrow(InvalidArgumentException::class, $message);
 })->with([
-    ['no_success_days', 0],
-    ['no_success_days', -1],
-    ['min_consecutive_failures', 0],
-    ['min_consecutive_failures', -5],
+    [0, 10, 'at least one day'],
+    [-1, 10, 'at least one day'],
+    [5, 0, 'at least one consecutive failure'],
+    [5, -5, 'at least one consecutive failure'],
 ]);
 
 it('accepts thresholds of one', function (): void {
-    expect(new EndpointDisablePolicy(true, 1, 1))->toBeInstanceOf(EndpointDisablePolicy::class);
+    expect(new WebhookEndpointDisableSettingsData(noSuccessDays: 1, minConsecutiveFailures: 1))
+        ->toBeInstanceOf(WebhookEndpointDisableSettingsData::class);
 });
 
 it('does not count the package\'s own refusals towards the streak', function (): void {
@@ -330,13 +336,14 @@ it('keeps the endpoint disabled and reports when a product listener throws', fun
 it('does not disable on a failure count without a streak start', function (): void {
     $endpoint = (new WebhookEndpoint)->forceFill(['consecutive_failures' => 20, 'failing_since' => null]);
 
-    expect((new EndpointDisablePolicy(true, 5, 10))->reasonToDisable($endpoint, 500, CarbonImmutable::now()))->toBeNull();
+    expect((new EndpointDisablePolicy)->reasonToDisable($endpoint, 500, CarbonImmutable::now(), new WebhookEndpointDisableSettingsData))->toBeNull();
 });
 
 it('asks the switch for the full streak on a failure-streak disable, and for one failure on 410', function (): void {
-    $policy = new EndpointDisablePolicy(true, 5, 10);
+    $policy = new EndpointDisablePolicy;
+    $settings = new WebhookEndpointDisableSettingsData;
     $now = CarbonImmutable::parse('2026-11-23 10:00:00', 'UTC');
 
-    expect($policy->streakStillRequired(WebhookEndpointDisabledReasonEnum::AutoFailure, $now))->toEqual(['minConsecutiveFailures' => 10, 'failingSinceAtLatest' => CarbonImmutable::parse('2026-11-18 10:00:00', 'UTC')])
-        ->and($policy->streakStillRequired(WebhookEndpointDisabledReasonEnum::GoneHttp410, $now))->toBe(['minConsecutiveFailures' => 1, 'failingSinceAtLatest' => null]);
+    expect($policy->streakStillRequired(WebhookEndpointDisabledReasonEnum::AutoFailure, $now, $settings))->toEqual(['minConsecutiveFailures' => 10, 'failingSinceAtLatest' => CarbonImmutable::parse('2026-11-18 10:00:00', 'UTC')])
+        ->and($policy->streakStillRequired(WebhookEndpointDisabledReasonEnum::GoneHttp410, $now, $settings))->toBe(['minConsecutiveFailures' => 1, 'failingSinceAtLatest' => null]);
 });

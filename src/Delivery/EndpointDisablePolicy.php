@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Delivery;
 
 use Carbon\CarbonImmutable;
-use InvalidArgumentException;
+use Qiick\Outbound\Contracts\WebhookEndpointDisableSettingsContract;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Models\WebhookEndpoint;
 
@@ -19,38 +19,26 @@ use Qiick\Outbound\Models\WebhookEndpoint;
  * `no_success_days` (its streak started at least that long ago) and at least
  * `min_consecutive_failures` failed attempts in a row. Five days is longer
  * than one full 75 h schedule, so at least one delivery has used every retry
- * first. The endpoint's `auto_disable` overrides the configured switch.
+ * first. The endpoint's `auto_disable` overrides the product default.
  *
  * @internal
  */
 final class EndpointDisablePolicy
 {
-    /**
-     * @throws InvalidArgumentException when a threshold is below 1: a typo
-     *                                  in an env value would otherwise disable
-     *                                  every endpoint at its first failure
-     */
-    public function __construct(
-        private readonly bool $isEnabled,
-        private readonly int $noSuccessDays,
-        private readonly int $minConsecutiveFailures,
-    ) {
-        if ($noSuccessDays < 1) {
-            throw new InvalidArgumentException('outbound.webhooks.auto_disable.no_success_days must be at least 1.');
-        }
+    public function __construct(private readonly ?WebhookEndpointDisableSettingsContract $settings = null) {}
 
-        if ($minConsecutiveFailures < 1) {
-            throw new InvalidArgumentException('outbound.webhooks.auto_disable.min_consecutive_failures must be at least 1.');
-        }
+    public function settingsFor(WebhookEndpoint $endpoint): WebhookEndpointDisableSettingsData
+    {
+        return $this->settings?->settingsFor($endpoint) ?? new WebhookEndpointDisableSettingsData;
     }
 
     /**
      * @param  WebhookEndpoint  $endpoint  with its failure streak after the attempt
      * @param  int|null  $httpStatus  the attempt's status; null without a response
      */
-    public function reasonToDisable(WebhookEndpoint $endpoint, ?int $httpStatus, CarbonImmutable $now): ?WebhookEndpointDisabledReasonEnum
+    public function reasonToDisable(WebhookEndpoint $endpoint, ?int $httpStatus, CarbonImmutable $now, WebhookEndpointDisableSettingsData $settings): ?WebhookEndpointDisabledReasonEnum
     {
-        if (! ($endpoint->auto_disable ?? $this->isEnabled)) {
+        if (! ($endpoint->auto_disable ?? $settings->isEnabled)) {
             return null;
         }
 
@@ -60,11 +48,11 @@ final class EndpointDisablePolicy
 
         $failingSince = $endpoint->failing_since;
 
-        if ($failingSince === null || $endpoint->consecutive_failures < $this->minConsecutiveFailures) {
+        if ($failingSince === null || $endpoint->consecutive_failures < $settings->minConsecutiveFailures) {
             return null;
         }
 
-        return $failingSince <= $now->subDays($this->noSuccessDays) ? WebhookEndpointDisabledReasonEnum::AutoFailure : null;
+        return $failingSince <= $now->subDays($settings->noSuccessDays) ? WebhookEndpointDisabledReasonEnum::AutoFailure : null;
     }
 
     /**
@@ -74,10 +62,10 @@ final class EndpointDisablePolicy
      *
      * @return array{minConsecutiveFailures: int, failingSinceAtLatest: CarbonImmutable|null}
      */
-    public function streakStillRequired(WebhookEndpointDisabledReasonEnum $reason, CarbonImmutable $now): array
+    public function streakStillRequired(WebhookEndpointDisabledReasonEnum $reason, CarbonImmutable $now, WebhookEndpointDisableSettingsData $settings): array
     {
         return $reason === WebhookEndpointDisabledReasonEnum::AutoFailure
-            ? ['minConsecutiveFailures' => $this->minConsecutiveFailures, 'failingSinceAtLatest' => $now->subDays($this->noSuccessDays)]
+            ? ['minConsecutiveFailures' => $settings->minConsecutiveFailures, 'failingSinceAtLatest' => $now->subDays($settings->noSuccessDays)]
             : ['minConsecutiveFailures' => 1, 'failingSinceAtLatest' => null];
     }
 }

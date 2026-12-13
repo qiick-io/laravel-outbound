@@ -423,10 +423,11 @@ On by default: an endpoint that answers **410 Gone** is
 disabled at once; otherwise it is disabled after **5 days without a
 successful attempt and at least 10 failed attempts in a row**. Five days is
 longer than one full 75 h schedule, so at least one delivery has used every
-retry first. Thresholds below 1 are refused when the application boots. An
-endpoint's `auto_disable` (null = inherit) overrides
-`outbound.webhooks.auto_disable.enabled`; like `created_by`, it is not
-mass-assignable, so only the product's own code sets it, never a request.
+retry first. Bind `Contracts\WebhookEndpointDisableSettingsContract` to supply
+defaults from the product's settings. The contract's thresholds must be
+at least 1. An endpoint's `auto_disable` overrides the default when set.
+Like `created_by`, the attribute requires an explicit product-side write
+after authorisation.
 Only the receiver's failures count (an HTTP error or a transport error): a
 refusal on the package's side (signing, the SSRF guard, an internal error)
 leaves the streak as it is. A success another worker records while a
@@ -436,9 +437,8 @@ A disabled endpoint gets no new deliveries and its pending ones wait. Each
 disable fires `WebhookEndpointDisabledEvent` (public id, reason, time) once,
 so a product can add its own channels. The package also emails the
 endpoint's `created_by` user, loaded with `auth.providers.users.model`
-(`WebhookEndpointDisabledNotification`, queued), for automatic disables only;
-turn that off with `outbound.webhooks.auto_disable.notify_owner`. To email
-someone else (a team, an operations address), bind a
+(`WebhookEndpointDisabledNotification`, queued), for automatic disables only.
+To choose recipients, bind a
 `Contracts\WebhookEndpointNoticeRecipientsContract` whose `recipientsFor()`
 returns the notifiables, users or `Notification::route('mail', ...)`; an
 empty list sends nothing. The mail
@@ -837,24 +837,22 @@ first release candidate.
 | `outbound.webhooks.max_signatures` | `OUTBOUND_WEBHOOK_MAX_SIGNATURES` | `8` |
 | `outbound.webhooks.max_secrets` | `OUTBOUND_WEBHOOK_MAX_SECRETS` | `4` |
 | `outbound.webhooks.secret_rotation_grace_seconds` | `OUTBOUND_WEBHOOK_SECRET_ROTATION_GRACE_SECONDS` | `86400` |
-| `outbound.webhooks.retry_preset` | `OUTBOUND_WEBHOOK_RETRY_PRESET` | `standard` |
-| `outbound.webhooks.retry_jitter_seconds` | `OUTBOUND_WEBHOOK_RETRY_JITTER` | `30` |
-| `outbound.webhooks.timeout_seconds` | `OUTBOUND_WEBHOOK_TIMEOUT_SECONDS` | `15` |
-| `outbound.webhooks.respect_retry_after` | `OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER` | `true` |
+| `outbound.webhooks.retry_preset` | — | `standard` |
+| `outbound.webhooks.retry_jitter_seconds` | — | `30` |
+| `outbound.webhooks.timeout_seconds` | — | `15` |
 | `outbound.webhooks.retry_after_cap_seconds` | `OUTBOUND_WEBHOOK_RETRY_AFTER_CAP_SECONDS` | `86400` |
-| `outbound.webhooks.default_max_concurrency` | `OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY` | `2` |
+| `outbound.webhooks.default_max_concurrency` | — | `2` |
 | `outbound.webhooks.max_attempts` | `OUTBOUND_WEBHOOK_MAX_ATTEMPTS` | `10` (1–255) |
 | `outbound.webhooks.max_concurrency` | `OUTBOUND_WEBHOOK_MAX_CONCURRENCY` | `10` (1–65535) |
 | `outbound.webhooks.payload_retention_days` | `OUTBOUND_WEBHOOK_PAYLOAD_RETENTION_DAYS` | `30` |
 | `outbound.webhooks.delivery_retention_days` | `OUTBOUND_WEBHOOK_DELIVERY_RETENTION_DAYS` | `90` |
 | `outbound.webhooks.schedule` | `OUTBOUND_WEBHOOK_SCHEDULE` | `true` |
-| `outbound.webhooks.auto_disable.enabled` | `OUTBOUND_WEBHOOK_AUTO_DISABLE` | `true` |
-| `outbound.webhooks.auto_disable.no_success_days` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS` | `5` |
-| `outbound.webhooks.auto_disable.min_consecutive_failures` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES` | `10` |
-| `outbound.webhooks.auto_disable.notify_owner` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER` | `true` |
 | `outbound.webhooks.auto_disable.endpoint_url` | `OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL` | `null` |
 | `outbound.webhooks.scope_column` | `OUTBOUND_WEBHOOK_SCOPE_COLUMN` | `null` |
 | `outbound.webhooks.users_table` | `OUTBOUND_WEBHOOK_USERS_TABLE` | `users` |
+
+See the [environment standard](docs/public-api.md#environment-standard-and-deployment-exceptions)
+for the permitted deployment trust exceptions.
 
 ## Documentation
 

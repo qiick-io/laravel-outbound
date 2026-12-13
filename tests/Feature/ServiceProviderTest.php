@@ -21,6 +21,7 @@ use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Ssrf\DnsHostResolver;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
+use Qiick\Outbound\Ssrf\UrlGuardOptions;
 use Qiick\Outbound\Testing\FakeHostResolver;
 use Qiick\Outbound\Tests\Support\RecordingTransferHandler;
 use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
@@ -60,7 +61,6 @@ it('merges the package defaults into the outbound config', function (): void {
             'retry_preset' => 'standard',
             'retry_jitter_seconds' => 30,
             'timeout_seconds' => 15,
-            'respect_retry_after' => true,
             'retry_after_cap_seconds' => 86_400,
             'default_max_concurrency' => 2,
             'max_attempts' => 10,
@@ -69,10 +69,6 @@ it('merges the package defaults into the outbound config', function (): void {
             'delivery_retention_days' => 90,
             'schedule' => true,
             'auto_disable' => [
-                'enabled' => true,
-                'no_success_days' => 5,
-                'min_consecutive_failures' => 10,
-                'notify_owner' => true,
                 'endpoint_url' => null,
             ],
             'scope_column' => null,
@@ -120,6 +116,27 @@ it('requires HTTPS for webhook deliveries using the container defaults', functio
         ->and(WebhookDeliveryAttempt::query()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused);
     $http->assertNothingSent();
 })->with(['inherit HTTPS' => [null], 'cannot loosen deployment policy' => [false]]);
+
+it('applies deployment trust exceptions without lifting per-call restrictions or the metadata block', function (): void {
+    $hostResolver = new FakeHostResolver(answers: ['lan.example' => ['10.0.0.2'], 'public.example' => ['93.184.216.34']]);
+    $this->app->instance(HostResolverContract::class, $hostResolver);
+    $this->app->forgetInstance(RemoteUrlGuard::class);
+    $guard = $this->app->make(RemoteUrlGuard::class);
+
+    expect($guard->tryAuthorize('https://lan.example', new UrlGuardOptions(allowPrivateHosts: true))['ok'])->toBeFalse()
+        ->and($guard->tryAuthorize('http://public.example')['ok'])->toBeFalse();
+
+    $this->configBeforeBoot = ['outbound.ssrf' => ['allow_private_hosts' => true, 'https_only' => false]];
+    $this->refreshApplication();
+    $this->app->instance(HostResolverContract::class, $hostResolver);
+    $this->app->forgetInstance(RemoteUrlGuard::class);
+    $guard = $this->app->make(RemoteUrlGuard::class);
+
+    expect($guard->tryAuthorize('http://lan.example', new UrlGuardOptions(allowPrivateHosts: true))['ok'])->toBeTrue()
+        ->and($guard->tryAuthorize('http://lan.example', new UrlGuardOptions(allowPrivateHosts: false))['ok'])->toBeFalse()
+        ->and($guard->tryAuthorize('http://public.example', new UrlGuardOptions(httpsOnly: true))['ok'])->toBeFalse()
+        ->and($guard->tryAuthorize('https://169.254.169.254', new UrlGuardOptions(allowPrivateHosts: true))['ok'])->toBeFalse();
+});
 
 it('lets an app publish the config file', function (): void {
     $this->artisan('vendor:publish', ['--tag' => 'outbound-config', '--force' => true])
@@ -253,11 +270,9 @@ it('refuses to boot with a config value of the wrong type, naming the key', func
     'the replay tolerance' => ['outbound.webhooks.replay_tolerance_seconds', '300', 'outbound.webhooks.replay_tolerance_seconds must be an integer.'],
     'the signature cap' => ['outbound.webhooks.max_signatures', 5.0, 'outbound.webhooks.max_signatures must be an integer.'],
     'the retry jitter' => ['outbound.webhooks.retry_jitter_seconds', '5', 'outbound.webhooks.retry_jitter_seconds must be an integer.'],
-    'the Retry-After switch' => ['outbound.webhooks.respect_retry_after', 1, 'outbound.webhooks.respect_retry_after must be true or false.'],
     'the webhook timeout' => ['outbound.webhooks.timeout_seconds', '10', 'outbound.webhooks.timeout_seconds must be an integer.'],
     'the default concurrency' => ['outbound.webhooks.default_max_concurrency', '4', 'outbound.webhooks.default_max_concurrency must be an integer.'],
     'the response cap' => ['outbound.http.max_response_bytes', '65536', 'outbound.http.max_response_bytes must be an integer.'],
-    'a nested switch' => ['outbound.webhooks.auto_disable.notify_owner', 'no', 'outbound.webhooks.auto_disable.notify_owner must be true or false.'],
     'a whole section' => ['outbound.ssrf', 'strict', 'outbound.ssrf must be an array.'],
     'the retry preset' => ['outbound.webhooks.retry_preset', 'fast', 'outbound.webhooks.retry_preset must be standard or short.'],
     'the scope column' => ['outbound.webhooks.scope_column', 7, 'outbound.webhooks.scope_column must be a string.'],
@@ -336,25 +351,48 @@ it('gives the guard the metadata policy a product binds', function (): void {
     expect($result['ok'] ? null : $result['reason'])->toBe('Host is not allowed.');
 });
 
-it('registers the owner listener only while the owner email is on', function (array $autoDisable, bool $isListening): void {
-    $this->configBeforeBoot = ['outbound.webhooks.auto_disable' => [...config('outbound.webhooks.auto_disable'), ...$autoDisable]];
-    $this->refreshApplication();
-
+it('registers the automatic disable notice listener and a default recipient binding', function (): void {
     $listeners = array_map(
         static fn (mixed $listener): string => is_string($listener) ? $listener : '',
         app('events')->getRawListeners()[WebhookEndpointDisabledEvent::class] ?? [],
     );
 
-    expect(in_array(NotifyWebhookEndpointOwnerListener::class, $listeners, true))->toBe($isListening)
-        ->and($this->app->bound(WebhookEndpointNoticeRecipientsContract::class))->toBe($isListening);
+    expect($listeners)->toContain(NotifyWebhookEndpointOwnerListener::class)
+        ->and($this->app->bound(WebhookEndpointNoticeRecipientsContract::class))->toBeTrue();
+});
 
+it('refuses retired published webhook settings before applying new defaults', function (string $key, mixed $value): void {
+    $this->configBeforeBoot = [$key => $value];
+    expect(fn () => $this->refreshApplication())->toThrow(InvalidArgumentException::class, "{$key} was removed.");
     $this->configBeforeBoot = [];
     $this->refreshApplication();
 })->with([
-    'both on' => [['enabled' => true, 'notify_owner' => true], true],
-    // An endpoint's own `auto_disable` can still turn it on.
-    'auto-disable off in the config' => [['enabled' => false, 'notify_owner' => true], true],
-    'owner email off' => [['enabled' => true, 'notify_owner' => false], false],
+    ['outbound.webhooks.auto_disable.enabled', false],
+    ['outbound.webhooks.auto_disable.no_success_days', 10],
+    ['outbound.webhooks.auto_disable.min_consecutive_failures', 20],
+    ['outbound.webhooks.auto_disable.notify_owner', null],
+    ['outbound.webhooks.respect_retry_after', true],
+]);
+
+it('refuses retired environment variables even when their value is empty or the old default', function (string $key, string $value): void {
+    putenv("{$key}={$value}");
+
+    try {
+        expect(fn () => $this->refreshApplication())->toThrow(InvalidArgumentException::class, "{$key} was removed.");
+    } finally {
+        putenv($key);
+        $this->refreshApplication();
+    }
+})->with([
+    ['OUTBOUND_WEBHOOK_AUTO_DISABLE', 'false'],
+    ['OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS', '5'],
+    ['OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES', '10'],
+    ['OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER', ''],
+    ['OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER', 'null'],
+    ['OUTBOUND_WEBHOOK_RETRY_PRESET', 'standard'],
+    ['OUTBOUND_WEBHOOK_RETRY_JITTER', '30'],
+    ['OUTBOUND_WEBHOOK_TIMEOUT_SECONDS', '15'],
+    ['OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY', '2'],
 ]);
 
 it('writes the shipped default of every key an older published config lacks into the config, so config:cache keeps it', function (): void {
@@ -381,11 +419,11 @@ it('refuses a malformed boolean or integer variable instead of casting it', func
 })->with([
     // A cast would read this typo as true and open private hosts.
     'a boolean typo' => ['OUTBOUND_ALLOW_PRIVATE_HOSTS', 'flase', 'outbound.ssrf.allow_private_hosts must be true or false.'],
-    'an integer in words' => ['OUTBOUND_WEBHOOK_TIMEOUT_SECONDS', 'ten', 'outbound.webhooks.timeout_seconds must be an integer.'],
-    'a boolean as an integer' => ['OUTBOUND_WEBHOOK_TIMEOUT_SECONDS', 'true', 'outbound.webhooks.timeout_seconds must be an integer.'],
+    'an integer in words' => ['OUTBOUND_TIMEOUT_SECONDS', 'ten', 'outbound.http.timeout_seconds must be an integer.'],
+    'a boolean as an integer' => ['OUTBOUND_TIMEOUT_SECONDS', 'true', 'outbound.http.timeout_seconds must be an integer.'],
     'null as a boolean' => ['OUTBOUND_HTTPS_ONLY', 'null', 'outbound.ssrf.https_only must be true or false.'],
     'an empty boolean' => ['OUTBOUND_HTTPS_ONLY', '', 'outbound.ssrf.https_only must be true or false.'],
-    'a zero-padded integer' => ['OUTBOUND_WEBHOOK_TIMEOUT_SECONDS', '030', 'outbound.webhooks.timeout_seconds must be an integer.'],
+    'a zero-padded integer' => ['OUTBOUND_TIMEOUT_SECONDS', '030', 'outbound.http.timeout_seconds must be an integer.'],
 ]);
 
 it('does not register the deprecated delivery status alias', function (): void {

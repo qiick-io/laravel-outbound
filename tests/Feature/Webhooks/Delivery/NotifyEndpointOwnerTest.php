@@ -21,8 +21,8 @@ use Qiick\Outbound\Tests\Support\NotifiableUser;
 
 /*
  * the maintainer's decision Q2 of 2026-11-22: an automatically disabled endpoint's owner hears
- * of it by email. The package notifies `created_by`; a product can turn that
- * off and listen to WebhookEndpointDisabledEvent for its own channels.
+ * of it by email. A product can provide recipients and listen to
+ * WebhookEndpointDisabledEvent for its own channels.
  */
 
 beforeEach(function (): void {
@@ -96,7 +96,9 @@ it('emails the owner of a soft-deleted endpoint too', function (): void {
 });
 
 it('lets a product turn the owner email off and keep the event for its own channels', function (): void {
-    config()->set('outbound.webhooks.auto_disable.notify_owner', false);
+    $recipients = Mockery::mock(WebhookEndpointNoticeRecipientsContract::class);
+    $recipients->shouldReceive('recipientsFor')->once()->andReturn([]);
+    app()->instance(WebhookEndpointNoticeRecipientsContract::class, $recipients);
     $endpoint = endpointOwnedBy(ownerUserId());
     $endpoint->subscriptions()->create(['event_type' => 'invoice.paid']);
     $seenEvents = [];
@@ -116,8 +118,8 @@ it('queues the email so a worker run does not wait on mail', function (): void {
         ->toBeInstanceOf(ShouldQueue::class);
 });
 
-it('emails the owner when the config has no notify_owner key', function (): void {
-    config()->set('outbound.webhooks.auto_disable', ['enabled' => true]);
+it('emails the owner when the config has no endpoint link', function (): void {
+    config()->set('outbound.webhooks.auto_disable', []);
     $ownerId = ownerUserId();
 
     announceDisabled(endpointOwnedBy($ownerId), WebhookEndpointDisabledReasonEnum::GoneHttp410);
@@ -243,8 +245,7 @@ it('sends no link when the endpoint page setting is empty', function (): void {
 });
 
 /*
- * Signaculum adoption: the product chooses the recipients instead of turning
- * notify_owner off.
+ * Products choose the recipients through the same contract.
  */
 
 it('emails the recipients a product binds instead of the creator', function (): void {

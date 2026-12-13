@@ -58,11 +58,33 @@ to date with product migrations.
   and scheme list use `TEXT`. Refresh the published create migrations if you
   own a copy. Follow [Upgrading from a beta](#upgrading-from-a-beta) to reset
   a disposable database and run `php artisan outbound:check` before resuming
-  dispatch or delivery. For a database the product must preserve, back up
-  first and use product-owned migrations to bring the five tables to the same
-  shape.
+  dispatch or delivery. The package ships only the five create migrations.
+  To retain a beta database, back it up and compare its schema with the
+  create migrations. Run product-owned migrations to resolve every drift
+  before resuming delivery. Rehearse on a copy and run `outbound:check`.
+- **Migrate webhook settings before upgrading.** Record any custom values
+  and apply the product settings or bindings below before resuming workers.
+  Delete the listed variables from `.env` and the process environment.
+  Remove the retired PHP keys from `config/outbound.php` even if they had
+  their former defaults. Boot refuses retired variables and keys by name.
+  Discard the old configuration cache during deployment before invoking
+  Artisan, using the configured cache path
+  (`bootstrap/cache/config.php` by default). Rebuild it with the updated
+  configuration and run `outbound:check`.
+
+  | Remove from the environment | Replacement |
+  | --- | --- |
+  | `OUTBOUND_WEBHOOK_AUTO_DISABLE`, `OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS`, `OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES` | Bind `WebhookEndpointDisableSettingsContract` to read product defaults. Defaults remain enabled, 5 days and 10 failures. Explicit endpoint settings still take precedence. Remove `outbound.webhooks.auto_disable.enabled`, `no_success_days` and `min_consecutive_failures` from that config group. |
+  | `OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER` | Bind `WebhookEndpointNoticeRecipientsContract` and return an empty iterable where owner notices were off. With no binding, the package emails the notifiable creator for automatic disables. Remove `outbound.webhooks.auto_disable.notify_owner`. |
+  | `OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER` | The delivery coordinator honours the receiver delay within the configured retry limits. Remove `outbound.webhooks.respect_retry_after`. |
+  | `OUTBOUND_WEBHOOK_RETRY_PRESET`, `OUTBOUND_WEBHOOK_TIMEOUT_SECONDS`, `OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY` | Use authorised endpoint settings (`retry_preset`, `timeout_seconds`, `max_concurrency`) or preserve intentional application defaults as literal PHP values under `outbound.webhooks` in the published config. |
+  | `OUTBOUND_WEBHOOK_RETRY_JITTER` | Use the default 30 seconds or preserve the application's PHP value at `outbound.webhooks.retry_jitter_seconds`. |
+
 - **Transport defaults.** HTTPS is required unless the deployment explicitly
-  allows HTTP. Refresh an older published config to pick up the default.
+  allows HTTP. Public destinations are the default. Review
+  [the deployment exceptions](docs/public-api.md#environment-standard-and-deployment-exceptions)
+  and refresh older published configuration. Private webhook targets
+  still require a product-authorised opt-in on each endpoint.
   `OUTBOUND_TIMEOUT_SECONDS` applies when the container client sends without
   explicit request options. Remove `OUTBOUND_MAX_REDIRECTS` and
   `outbound.http.max_redirects`. For calls that need redirects, set
@@ -92,8 +114,9 @@ to date with product migrations.
 
 - **Standard `organisation_id`.** `webhook_endpoints.organisation_id` and the
   delivery snapshot `webhook_deliveries.organisation_id` are nullable and indexed.
-  The migration preserves any existing organisation values and leaves newly added
-  values null. Null means instance-level. If the product used its own column for
+  When upgrading a populated database, preserve any existing organisation values
+  and add missing columns as nullable with their indexes. Null means
+  instance-level. If the product used its own column for
   organisation scope, backfill the endpoint from that authoritative mapping.
   Backfill historical deliveries only where the product knows the organisation
   at dispatch time. Copying an endpoint's current organisation may misattribute
@@ -108,9 +131,10 @@ to date with product migrations.
 
 - **Versioned encryption at rest.** `secret`, `headers` and `payload` are now
   written as `v1:<cipher>:<key id>:<Laravel payload>`, and `payload_hash` as
-  `sha256:<hex>`. The migration widens `payload_hash` from `CHAR(64)` to
-  `VARCHAR(160)` on MySQL, MariaDB and PostgreSQL. SQLite already stores it as
-  unbounded `varchar`. Existing bare hex digests and Laravel ciphertext remain
+  `sha256:<hex>`. If retaining beta rows, widen the old `CHAR(64)`
+  `payload_hash` to nullable `VARCHAR(160)` in a product migration on MySQL,
+  MariaDB or PostgreSQL. SQLite already stores it as unbounded `varchar`.
+  Existing bare hex digests and Laravel ciphertext remain
   readable. Run `php artisan outbound:reencrypt` (`--dry-run` first) to bring
   existing ciphertext into the new envelope. See README, "Encryption at rest
   and key rotation".

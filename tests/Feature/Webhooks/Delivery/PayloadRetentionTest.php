@@ -222,8 +222,8 @@ it('drops a pending redelivery request when the body expires', function (): void
  * Adversarial review of #37.
  */
 
-it('keeps the body until the end of the retry plan when Retry-After is not honoured, or the retention when longer', function (): void {
-    config()->set('outbound.webhooks.respect_retry_after', false);
+it('keeps the body until the end of the retry plan when the schedule exceeds the Retry-After ceiling', function (): void {
+    config()->set('outbound.webhooks.retry_after_cap_seconds', 1);
     config()->set('outbound.webhooks.payload_retention_days', 2);
 
     foreach ([RetryPolicy::class, DatabaseDeliveryStore::class, WebhookDeliveryCoordinator::class] as $singleton) {

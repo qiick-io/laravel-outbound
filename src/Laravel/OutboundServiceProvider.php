@@ -11,6 +11,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Env;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Qiick\Outbound\Console\Commands\CheckOutboundCommand;
@@ -21,6 +22,7 @@ use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Contracts\WebhookEndpointDisableSettingsContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
 use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
@@ -196,20 +198,13 @@ final class OutboundServiceProvider extends ServiceProvider
             return new RetryPolicy(
                 new SystemRandomizer,
                 jitterSeconds: $this->configInt($config, 'outbound.webhooks.retry_jitter_seconds'),
-                respectRetryAfter: $this->configBool($config, 'outbound.webhooks.respect_retry_after'),
                 retryAfterCapSeconds: $this->configInt($config, 'outbound.webhooks.retry_after_cap_seconds'),
             );
         });
 
-        $this->app->singleton(EndpointDisablePolicy::class, function (Application $app): EndpointDisablePolicy {
-            $config = $app->make(ConfigRepository::class);
-
-            return new EndpointDisablePolicy(
-                isEnabled: $this->configBool($config, 'outbound.webhooks.auto_disable.enabled'),
-                noSuccessDays: $this->configInt($config, 'outbound.webhooks.auto_disable.no_success_days'),
-                minConsecutiveFailures: $this->configInt($config, 'outbound.webhooks.auto_disable.min_consecutive_failures'),
-            );
-        });
+        $this->app->singleton(EndpointDisablePolicy::class, static fn (Application $app): EndpointDisablePolicy => new EndpointDisablePolicy(
+            $app->bound(WebhookEndpointDisableSettingsContract::class) ? $app->make(WebhookEndpointDisableSettingsContract::class) : null,
+        ));
 
         $this->app->singleton(UserPublicIdResolverContract::class, DatabaseUserPublicIdResolver::class);
 
@@ -262,10 +257,9 @@ final class OutboundServiceProvider extends ServiceProvider
             $config->set('outbound', array_replace_recursive($this->packageDefaults(), (array) $config->get('outbound', [])));
         }
 
+        $this->assertNoRetiredWebhookSettings($config);
+
         $this->app->make(SecretRotator::class);
-        // Refuses auto-disable thresholds below 1 and a payload retention
-        // shorter than the retry schedule at boot too.
-        $this->app->make(EndpointDisablePolicy::class);
         $this->app->make(DatabaseDeliveryStore::class);
         // Refuses an egress proxy that is not an http(s) proxy URL at boot.
         $this->app->make(PinnedHttpClient::class);
@@ -284,13 +278,8 @@ final class OutboundServiceProvider extends ServiceProvider
 
         $this->defaultRetryPreset($config);
 
-        // Off means off (F3): no listener and no recipients binding when the
-        // product sends its own notice. A product binds its own recipients
-        // to choose who hears of a disabled endpoint.
-        if ($this->configBool($config, 'outbound.webhooks.auto_disable.notify_owner')) {
-            $this->app->bindIf(WebhookEndpointNoticeRecipientsContract::class, EndpointCreatorRecipients::class);
-            $this->app->make(EventDispatcher::class)->listen(WebhookEndpointDisabledEvent::class, NotifyWebhookEndpointOwnerListener::class);
-        }
+        $this->app->bindIf(WebhookEndpointNoticeRecipientsContract::class, EndpointCreatorRecipients::class);
+        $this->app->make(EventDispatcher::class)->listen(WebhookEndpointDisabledEvent::class, NotifyWebhookEndpointOwnerListener::class);
 
         if ($this->configBool($config, 'outbound.webhooks.schedule')) {
             $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
@@ -344,7 +333,6 @@ final class OutboundServiceProvider extends ServiceProvider
         yield 'outbound.webhooks.retry_preset' => 'string';
         yield 'outbound.webhooks.retry_jitter_seconds' => 'int';
         yield 'outbound.webhooks.timeout_seconds' => 'int';
-        yield 'outbound.webhooks.respect_retry_after' => 'bool';
         yield 'outbound.webhooks.retry_after_cap_seconds' => 'int';
         yield 'outbound.webhooks.default_max_concurrency' => 'int';
         yield 'outbound.webhooks.max_attempts' => 'int';
@@ -352,10 +340,6 @@ final class OutboundServiceProvider extends ServiceProvider
         yield 'outbound.webhooks.payload_retention_days' => 'int';
         yield 'outbound.webhooks.delivery_retention_days' => 'int';
         yield 'outbound.webhooks.schedule' => 'bool';
-        yield 'outbound.webhooks.auto_disable.enabled' => 'bool';
-        yield 'outbound.webhooks.auto_disable.no_success_days' => 'int';
-        yield 'outbound.webhooks.auto_disable.min_consecutive_failures' => 'int';
-        yield 'outbound.webhooks.auto_disable.notify_owner' => 'bool';
         yield 'outbound.webhooks.auto_disable.endpoint_url' => '?string';
         yield 'outbound.webhooks.scope_column' => '?string';
         yield 'outbound.webhooks.users_table' => '?string';
@@ -385,6 +369,45 @@ final class OutboundServiceProvider extends ServiceProvider
                 'string' => $this->configString($config, $key),
                 '?string' => $this->configValue($config, $key) === null ? null : $this->configString($config, $key),
             };
+        }
+    }
+
+    /**
+     * Refuse old inputs before a worker can change an endpoint or send mail
+     * under defaults the operator previously overrode.
+     */
+    private function assertNoRetiredWebhookSettings(ConfigRepository $config): void
+    {
+        $environmentKeys = [
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE',
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS',
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES',
+            'OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER',
+            'OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER',
+            'OUTBOUND_WEBHOOK_RETRY_PRESET',
+            'OUTBOUND_WEBHOOK_RETRY_JITTER',
+            'OUTBOUND_WEBHOOK_TIMEOUT_SECONDS',
+            'OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY',
+        ];
+
+        foreach ($environmentKeys as $key) {
+            if (Env::getRepository()->has($key)) {
+                throw new InvalidArgumentException("{$key} was removed. Remove it from the environment and follow UPGRADING.md for webhook settings.");
+            }
+        }
+
+        $configKeys = [
+            'outbound.webhooks.auto_disable.enabled',
+            'outbound.webhooks.auto_disable.no_success_days',
+            'outbound.webhooks.auto_disable.min_consecutive_failures',
+            'outbound.webhooks.auto_disable.notify_owner',
+            'outbound.webhooks.respect_retry_after',
+        ];
+
+        foreach ($configKeys as $key) {
+            if ($config->has($key)) {
+                throw new InvalidArgumentException("{$key} was removed. Update config/outbound.php and rebuild the config cache. See UPGRADING.md for webhook settings.");
+            }
         }
     }
 

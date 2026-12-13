@@ -265,10 +265,12 @@ final class WebhookDeliveryCoordinator
         // An attempt another worker already recorded, or a refusal on the
         // package's side, decides nothing.
         if ($isRecorded && $isReceiverOutcome && ! $isSuccess) {
-            $disableReason = $this->disablePolicy->reasonToDisable($endpoint->refresh(), $httpStatus, $attemptedAt);
+            $endpoint->refresh();
+            $disableSettings = $this->disablePolicy->settingsFor($endpoint);
+            $disableReason = $this->disablePolicy->reasonToDisable($endpoint, $httpStatus, $attemptedAt, $disableSettings);
 
             if ($disableReason !== null) {
-                $this->disable($endpoint, $disableReason, $attemptedAt, $this->disablePolicy->streakStillRequired($disableReason, $attemptedAt));
+                $this->disable($endpoint, $disableReason, $attemptedAt, $this->disablePolicy->streakStillRequired($disableReason, $attemptedAt, $disableSettings));
             }
         }
     }
