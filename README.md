@@ -14,6 +14,14 @@ PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Acti
 
 SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.
 
+## What it is / who it is for / not for
+
+**What it is.** One canonical path for SSRF-safe outbound HTTP and Standard Webhooks (`whsec_` secrets, `v1` signatures, retries and disable policy).
+
+**Who it is for.** qiick Laravel products that call operator-configured URLs or deliver webhooks.
+
+**Who it is not for.** Not a general HTTP client without SSRF rules. Not an inbound webhook *product*; verification helpers exist so a product can receive Standard Webhooks, but the product owns the HTTP endpoint.
+
 ## Status
 
 The latest tagged release is **`0.2.0-beta.5`**. Pre-1.0 minor releases may
