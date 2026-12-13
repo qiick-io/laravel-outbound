@@ -446,8 +446,9 @@ reached.
   `OUTBOUND_WEBHOOK_SCOPE_COLUMN` (see the README, "Webhook tables").
 - Add the new `DeliveryStatus` cases (`Pending`, `Exhausted`, `Cancelled`) to
   any exhaustive `match`.
-- Until `1.0.0` the package edits its `create_` migrations instead of adding
-  new ones, so recreate the database after each pre-1.0 upgrade.
+- This beta changed the `create_` migrations. Follow the
+  [beta upgrade procedure](#upgrading-from-a-beta) for the applicable
+  disposable reset or product-owned migration.
 
 ## To 0.1.1 (webhook id stores)
 

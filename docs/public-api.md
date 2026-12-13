@@ -303,4 +303,6 @@ This package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 - **Deprecation in minor releases:** a deprecated public API (class, method, interface, config key, environment variable, command, event) is marked `@deprecated`, listed in `CHANGELOG.md` under `Deprecated` and in `UPGRADING.md` with its replacement, and keeps working for at least one minor release.
 - **Removal in major releases only:** nothing public is removed or changed incompatibly within a major version; removals wait for the next major.
 - **Contracts:** adding a method to an app-implemented Contract is a breaking change that requires a major release, because product classes must implement it. New capabilities within a major go in a separate optional interface. All Contracts listed above are app-implemented; none is consumed-only.
-- **Before 1.0.0:** a minor may break; every break is in `UPGRADING.md` before the tag. From `1.0.0` on, the API and the migrations are frozen and follow SemVer.
+- **Release candidate:** beta upgrades can break and are documented in
+  `UPGRADING.md`. The public API freezes at `1.0.0-rc.1`, and later schema
+  changes use new migrations with a tested upgrade path.
