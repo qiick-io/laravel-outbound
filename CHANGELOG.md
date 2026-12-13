@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Root `llms.txt` (llmstxt.org v2.1) and a README "what / who / not for" section so agents, GitHub and Packagist share one description (fleet F55; Team Leader item 261).
+- Root `llms.txt` and a README "what / who / not for" section so agents, GitHub and Packagist share one description.
 
 ### Upgrade notes
 

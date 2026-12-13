@@ -2,23 +2,21 @@
 
 > SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.
 
-Base URL: https://github.com/qiick-io/laravel-outbound/blob/develop/
-
 ## Start here
 
-- [README](README.md): purpose, install and `outbound:check`
-- [Docs index](docs/README.md): tutorials, how-to, reference and explanation
-- [Public API](docs/public-api.md): the `@api` surface and the deprecation policy
-- [Upgrade guide](UPGRADING.md): moving from a beta
-- [Security checklist](docs/security-checklist.md): properties mapped to tests
+- [README](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/README.md): purpose, install and `outbound:check`
+- [Docs index](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/README.md): tutorials, how-to, reference and explanation
+- [Public API](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/public-api.md): the `@api` surface and the deprecation policy
+- [Upgrade guide](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/UPGRADING.md): moving from a beta
+- [Security checklist](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/security-checklist.md): properties mapped to tests
 
 ## Reference
 
-- [Cryptography](docs/cryptography.md): webhook signing and HTTP pinning
-- [Dependencies](docs/dependencies.md): Composer `require` register
-- [Changelog](CHANGELOG.md): released and unreleased changes
+- [Cryptography](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/cryptography.md): webhook signing and HTTP pinning
+- [Dependencies](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/dependencies.md): Composer `require` register
+- [Changelog](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/CHANGELOG.md): released and unreleased changes
 
 ## Agents
 
-- [AGENTS.md](AGENTS.md): hard rules for agents and contributors
-- [Package agent notes](docs/agents/laravel-outbound.md): outbound-specific constraints
+- [AGENTS.md](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/AGENTS.md): hard rules for agents and contributors
+- [Package agent notes](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/agents/laravel-outbound.md): outbound-specific constraints
