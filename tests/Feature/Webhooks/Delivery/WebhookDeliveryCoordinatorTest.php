@@ -191,7 +191,7 @@ it('fails dispatch when the configured product scope column is missing', functio
     expect(fn () => coordinator()->dispatch(invoicePaidMessage()))->toThrow(QueryException::class, 'project_id');
 });
 
-it('upgrades the populated beta.5 schema and delivers an existing pending webhook', function (): void {
+it('preserves pending beta.5 deliveries after a product-owned schema upgrade', function (): void {
     $driverName = Schema::getConnection()->getDriverName();
 
     if (in_array($driverName, ['mysql', 'mariadb'], true)) {
@@ -246,21 +246,32 @@ it('upgrades the populated beta.5 schema and delivers an existing pending webhoo
     $tableNames = ['webhook_endpoints', 'webhook_endpoint_secrets', 'webhook_subscriptions', 'webhook_deliveries', 'webhook_delivery_attempts'];
     $betaRows = array_map($readRows, $tableNames);
 
-    // Run the pending migration through Artisan, as an installed beta product would.
-    $migrationName = '2026_12_04_000001_upgrade_beta_webhook_schema';
-    DB::table('migrations')->where('migration', $migrationName)->delete();
+    $this->artisan('migrate')->assertSuccessful();
     $check = $this->artisan('outbound:check')->assertFailed();
+    $check->expectsOutputToContain('webhook_endpoints.organisation_id');
 
     if ($driverName !== 'sqlite') {
         $check->expectsOutputToContain('database: column webhook_deliveries.payload_hash must be VARCHAR(160)');
     }
 
     $check->run();
-    $this->artisan('migrate')->assertSuccessful();
-    $this->artisan('outbound:check')->assertSuccessful();
 
-    $migration = require __DIR__.'/../../../../database/migrations/'.$migrationName.'.php';
-    $migration->up();
+    // A product that retains its beta rows owns this schema transition.
+    Schema::table('webhook_endpoints', function (Blueprint $table): void {
+        $table->uuid('organisation_id')->nullable()->index();
+    });
+    Schema::table('webhook_deliveries', function (Blueprint $table): void {
+        $table->uuid('organisation_id')->nullable();
+        $table->index(['organisation_id', 'subject_public_id']);
+    });
+
+    if ($driverName !== 'sqlite') {
+        Schema::table('webhook_deliveries', function (Blueprint $table): void {
+            $table->string('payload_hash', 160)->nullable()->change();
+        });
+    }
+
+    $this->artisan('outbound:check')->assertSuccessful();
 
     expect(array_map($readRows, $tableNames))->toEqual($betaRows)
         ->and($delivery->refresh()->organisation_id)->toBeNull()
@@ -276,7 +287,6 @@ it('upgrades the populated beta.5 schema and delivers an existing pending webhoo
     $organisationId = (string) Str::uuid();
     $endpoint->forceFill(['organisation_id' => $organisationId])->save();
     $newDelivery = coordinator()->dispatch(invoicePaidMessage('msg_after_upgrade'), organisationId: $organisationId)->sole();
-    $migration->up();
 
     expect($newDelivery->refresh()->organisation_id)->toBe($organisationId)
         ->and($endpoint->refresh()->organisation_id)->toBe($organisationId)
@@ -766,17 +776,14 @@ it('drops its result when another worker recorded this attempt after the lease r
         ->and(WebhookEndpoint::query()->sole()->last_success_at)->toBeNull();
 });
 
-it('ignores Retry-After when the configuration turns it off', function (): void {
-    config()->set('outbound.webhooks.respect_retry_after', false);
-    $this->app->forgetInstance(RetryPolicy::class);
-    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+it('honours the receiver Retry-After floor on a rate-limited delivery', function (): void {
     deliveryEndpoint();
-    $this->transfer->respond(503, ['Retry-After' => '120']);
+    $this->transfer->respond(429, ['Retry-After' => '120']);
     coordinator()->dispatch(invoicePaidMessage());
 
     coordinator()->work(50);
 
-    expect(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:05');
+    expect(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:02:00');
 });
 
 it('treats an empty scope column setting as instance scope', function (): void {

@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   create migrations. Run `outbound:check` after the reset. See
   [Upgrading from a beta](UPGRADING.md#upgrading-from-a-beta) for the reset and
   options for product-managed databases.
+- Migrate webhook defaults and owner notices to the product bindings or
+  endpoint settings before resuming workers. Remove retired environment
+  variables and published keys, and rebuild the config cache. See
+  [Upgrading](UPGRADING.md#to-100-rc1-unreleased).
 
 ### Changed
 
@@ -24,9 +28,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   create migrations. Check the new column types in `outbound:check`.
 - Move all interfaces into `Qiick\Outbound\Contracts` and mark the former
   `DeliveryAttempt` value object internal.
+- Use the product's auto-disable settings and notice recipient contracts.
+  The defaults disable on 410 or after five days without success and ten
+  consecutive failures, and notify the endpoint's creator when available.
+- Honour the receiver's `Retry-After` on overload responses within the
+  retry limits. Retry preset, jitter, timeout and concurrency defaults are
+  configured in PHP.
 
 ### Fixed
 
+- Report errors reading the product's auto-disable settings and apply the
+  package defaults so an unavailable settings source cannot prevent a disable.
 - Require portable visible ASCII webhook ids. Write erasure timestamps in UTC
   and honour explicitly named timezones when parsing a model date.
 - Retry transient lease conflicts and continue the worker batch if a claim
@@ -57,9 +69,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `webhook_endpoints.legacy_profile`. See `UPGRADING.md` for existing endpoints.
 - `OrganisationScopeUnsupportedException`: erasure and export now honour an
   organisation.
+- The package beta upgrade migration. The five create migrations define
+  the RC schema and products that preserve beta data own that transition.
+- The webhook auto-disable, owner-notice and `Retry-After` switches, and the
+  webhook behaviour environment overrides listed in the upgrade guide.
 
 ### Security
 
+- Document private-network and plain-HTTP access as deployment trust
+  exceptions with public-only, HTTPS defaults. `outbound:check` warns when
+  either exception is active.
+- Refuse webhook timestamp tolerances outside 1–3600 seconds at boot. The
+  default remains 300 seconds.
 - Require Guzzle `^7.17.4 || ^8.6.4` to include the fix for
   [PKSA-3vmw-783p-b41f](https://github.com/guzzle/guzzle/security/advisories/GHSA-q8xj-qg45-4pvq).
 - Encrypted columns (`secret`, `headers`, `payload`) name their envelope

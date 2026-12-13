@@ -30,8 +30,27 @@ beforeEach(function (): void {
 it('passes on a migrated database with a usable dedupe store', function (): void {
     $this->artisan('outbound:check')
         ->expectsOutput('outbound: configuration and environment are ready.')
+        ->doesntExpectOutputToContain('WARNING OUTBOUND_')
         ->assertSuccessful();
 });
+
+it('warns about active outbound trust exceptions without blocking deployment', function (string $relaxedKey, bool $relaxedValue, string $activeWarning, string $inactiveWarning): void {
+    config()->set($relaxedKey, $relaxedValue);
+
+    $this->artisan('outbound:check')
+        ->expectsOutputToContain($activeWarning)
+        ->doesntExpectOutputToContain($inactiveWarning)
+        ->assertSuccessful();
+})->with([
+    'plain HTTP' => [
+        'outbound.ssrf.https_only', false,
+        'WARNING OUTBOUND_HTTPS_ONLY=false', 'WARNING OUTBOUND_ALLOW_PRIVATE_HOSTS=true',
+    ],
+    'private networks' => [
+        'outbound.ssrf.allow_private_hosts', true,
+        'WARNING OUTBOUND_ALLOW_PRIVATE_HOSTS=true', 'WARNING OUTBOUND_HTTPS_ONLY=false',
+    ],
+]);
 
 it('flags former signing column types even after the tables are migrated', function (): void {
     Schema::table('webhook_endpoint_secrets', function (Blueprint $table): void {
@@ -97,7 +116,7 @@ it('fails on a webhook schema from an older beta, naming each column and the fix
         $table->text('response_excerpt')->nullable();
     });
 
-    $fix = 'run the migrations and see UPGRADING.md if the problem persists.';
+    $fix = 'see UPGRADING.md#upgrading-from-a-beta for a beta reset or product-owned migrations.';
 
     $this->artisan('outbound:check')
         ->expectsOutput("database: column webhook_deliveries.subject_public_id is missing; {$fix}")

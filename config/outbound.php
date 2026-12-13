@@ -51,16 +51,15 @@ return [
     'ssrf' => [
 
         /*
-         * Allow private, ULA, link-local and CGNAT destinations. Metadata,
-         * NAT64, 6to4 and Teredo stay blocked either way. The ceiling: a
-         * call's UrlGuardOptions or an endpoint's `allow_private_hosts` can
-         * only narrow it, never allow what this refuses.
+         * Deployment exception for deliberately routed private services.
+         * Calls may narrow this ceiling. A webhook endpoint must separately
+         * opt in. Metadata, NAT64, 6to4 and Teredo remain blocked.
          */
         'allow_private_hosts' => $boolean(env('OUTBOUND_ALLOW_PRIVATE_HOSTS', false)),
 
         /*
-         * Restrict server-side fetches to https. Browser-target checks may use
-         * a different UrlGuardOptions per call.
+         * Deployment exception for legacy peers that need plain HTTP.
+         * Per-call and per-endpoint options may still require HTTPS.
          */
         'https_only' => $boolean(env('OUTBOUND_HTTPS_ONLY', true)),
 
@@ -101,6 +100,7 @@ return [
 
     'webhooks' => [
 
+        // Clock skew accepted on either side of the current time, limited to 1–3600 seconds.
         'replay_tolerance_seconds' => $integer(env('OUTBOUND_WEBHOOK_TOLERANCE_SECONDS', 300)),
 
         'max_payload_bytes' => $integer(env('OUTBOUND_WEBHOOK_MAX_PAYLOAD_BYTES', 1_048_576)),
@@ -120,9 +120,9 @@ return [
          * RetrySchedule preset: "standard" (Standard Webhooks example) or
          * "short" ([10, 30, 60], migration window only).
          */
-        'retry_preset' => env('OUTBOUND_WEBHOOK_RETRY_PRESET', 'standard'),
+        'retry_preset' => 'standard',
 
-        'retry_jitter_seconds' => $integer(env('OUTBOUND_WEBHOOK_RETRY_JITTER', 30)),
+        'retry_jitter_seconds' => 30,
 
         /*
          * Timeout of one webhook POST. Standard Webhooks "Request timeouts"
@@ -131,23 +131,20 @@ return [
          * `http.max_timeout_seconds`, and the chain deadline still applies.
          * The product's scheduler or job timeout must be longer.
          */
-        'timeout_seconds' => $integer(env('OUTBOUND_WEBHOOK_TIMEOUT_SECONDS', 15)),
+        'timeout_seconds' => 15,
 
         /*
          * Honour Retry-After on 429, 502, 503 and 504: the retry never comes
          * sooner. A Retry-After above the cap stops automatic retries
          * (`exhausted`, `retry_after_exceeds_cap`) instead of being shortened.
          */
-        'respect_retry_after' => $boolean(env('OUTBOUND_WEBHOOK_RESPECT_RETRY_AFTER', true)),
-
-        // Effective ceiling 30 days: longer Retry-After values are read as 30 days.
         'retry_after_cap_seconds' => $integer(env('OUTBOUND_WEBHOOK_RETRY_AFTER_CAP_SECONDS', 86_400)),
 
         /*
          * Attempts in flight at once per endpoint, unless the endpoint sets
          * `max_concurrency`.
          */
-        'default_max_concurrency' => $integer(env('OUTBOUND_WEBHOOK_DEFAULT_MAX_CONCURRENCY', 2)),
+        'default_max_concurrency' => 2,
 
         // Deployment ceilings on endpoint overrides. Attempts include the first send.
         'max_attempts' => $integer(env('OUTBOUND_WEBHOOK_MAX_ATTEMPTS', 10)),
@@ -180,18 +177,7 @@ return [
          */
         'schedule' => $boolean(env('OUTBOUND_WEBHOOK_SCHEDULE', true)),
 
-        /*
-         * Disable an endpoint at once on 410 Gone, and after
-         * `no_success_days` without a success with at least
-         * `min_consecutive_failures` failed attempts in a row. On by default
-         * (standards review R8); an endpoint's `auto_disable` overrides it.
-         */
         'auto_disable' => [
-            'enabled' => $boolean(env('OUTBOUND_WEBHOOK_AUTO_DISABLE', true)),
-            'no_success_days' => $integer(env('OUTBOUND_WEBHOOK_AUTO_DISABLE_NO_SUCCESS_DAYS', 5)),
-            'min_consecutive_failures' => $integer(env('OUTBOUND_WEBHOOK_AUTO_DISABLE_MIN_CONSECUTIVE_FAILURES', 10)),
-            // Email the endpoint's `created_by` user when it is disabled automatically.
-            'notify_owner' => $boolean(env('OUTBOUND_WEBHOOK_AUTO_DISABLE_NOTIFY_OWNER', true)),
             // The product's page for an endpoint, `{endpoint}` being its public
             // id: the email's only link. Null sends the email without a link.
             'endpoint_url' => env('OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL'),
