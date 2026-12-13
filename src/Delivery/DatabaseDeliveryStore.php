@@ -182,6 +182,11 @@ final class DatabaseDeliveryStore
             ->where('webhook_endpoints.is_active', true)
             ->whereNull('webhook_endpoints.deleted_at')
             ->where('webhook_deliveries.next_attempt_at', '<=', $now)
+            // Reserve the batch for endpoints with lanes to claim. Null uses the default.
+            ->where(function (Builder $concurrencyQuery): void {
+                $concurrencyQuery->whereNull('webhook_endpoints.max_concurrency')
+                    ->orWhere('webhook_endpoints.max_concurrency', '>', 0);
+            })
             // An endpoint at its rate limit would only take slots it cannot use.
             ->where(function (Builder $windowQuery) use ($now): void {
                 $windowQuery->whereNull('webhook_endpoints.rate_limit_per_minute')

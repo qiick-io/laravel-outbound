@@ -102,13 +102,12 @@ it('refuses a v1 row without secret bytes', function (): void {
     (new DatabaseWebhookSecretResolver)->signingSetFor($endpoint);
 })->throws(WebhookException::class, 'Webhook signing secret has no secret bytes.');
 
-it('refuses raw base64 even on a row marked as a legacy secret', function (bool $isLegacyRaw): void {
+it('refuses stored raw base64 secrets', function (): void {
     $endpoint = resolverEndpoint();
     resolverSecret($endpoint, [
         'is_primary' => true,
         'secret' => base64_encode(str_repeat('k', 32)),
-        'is_legacy_raw' => $isLegacyRaw,
     ]);
 
     (new DatabaseWebhookSecretResolver)->signingSetFor($endpoint);
-})->with([true, false])->throws(WebhookException::class, 'Webhook secret must use the whsec_ prefix.');
+})->throws(WebhookException::class, 'Webhook secret must use the whsec_ prefix.');

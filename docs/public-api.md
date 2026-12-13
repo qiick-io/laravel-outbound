@@ -7,6 +7,8 @@ The deprecation policy below governs the public API. Everything else in `src/` i
 `qiick/laravel-oidc` and `qiick/laravel-mcp-oauth` require these at 1.0; they change only in a major release.
 
 - **URL guard:** `RemoteUrlGuard::authorize()`, `tryAuthorize()` (`['ok' => true, 'destination' => AuthorizedDestination]` or `['ok' => false, 'reason' => string]`) and `assertBrowserUrlIsSafe()`, with `UrlGuardOptions`, `PortPolicyContract`, `UnsafeUrlException` and the `HostResolverContract` / `MetadataPolicyContract` seams. What it refuses is the contract (README, "Threat model", and `docs/security-checklist.md`); the order of its checks and the wording of a `reason` are not. A policy can only add blocked hosts.
+  `AuthorizedDestination::normalizedUrl` uses a lowercased scheme and canonical host, elides the default port, and percent-encodes path, query and fragment bytes as needed. The pinned client sends that URL, with any first-hop query parameters supplied by the caller.
+  The 2,048-byte limit applies to the input URL after trimming spaces. Percent-encoding can make `normalizedUrl` longer. Pass the original URL when authorising again.
 - **Claim store:** `SeenWebhookIdStoreContract::claim(WebhookIdClaim $claim, int $ttlSeconds): bool` atomically reserves the scope and webhook id. `release(WebhookIdClaim $claim): void` atomically deletes only the record owned by the claim's token. Make a new claim with `WebhookIdClaim::generate($scope, $webhookId)`. On a failed store operation the package throws `WebhookIdStoreFailedException`.
 - **Dedupe scope:** `StandardWebhookVerifier::verify(..., string $dedupeScope)` is mandatory. The caller owns its isolation: two tenants that pass the same scope share one webhook-id namespace, so a product passes a value unique per tenant and sender (for example the endpoint's public id).
 - **Delivery status:** `WebhookDeliveryStatusEnum::Pending = 'pending'`, `Delivered = 'delivered'`, `Failed = 'failed'`, `Refused = 'refused'`, `Exhausted = 'exhausted'`, `Cancelled = 'cancelled'`; the backing values are stored in `webhook_deliveries.status`.
@@ -253,7 +255,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 
 ## Tables
 
-`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, with the columns of their `create_` migrations in `database/migrations/`. The historical `is_legacy_raw` marker on secrets is reserved for older databases.
+`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, with the columns of their `create_` migrations in `database/migrations/`.
 
 | Field | Contract |
 | --- | --- |
@@ -266,16 +268,18 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 | `webhook_endpoints.verified_at`, `webhook_delivery_attempts.pinned_address` | Reserved for endpoint verification and transport diagnostics, respectively. |
 | Every date column | `dateTime`, including `created_at`, `updated_at`, `deleted_at` and `attempted_at` (millisecond precision); PHP writes UTC. `created_at` and `updated_at` are explicit non-null columns with no database default; `deleted_at` stays nullable for soft deletes. |
 
-`created_by`, `triggered_by`, `next_attempt_triggered_by` and `claimed_triggered_by` reference `outbound.webhooks.users_table` (bigint `id`); with the key null or empty they are plain nullable columns without a foreign key, the option for a product whose user ids are not bigints. The publish tags `outbound-config` and `outbound-migrations` are public too.
+`created_by`, `triggered_by`, `next_attempt_triggered_by` and `claimed_triggered_by` are nullable unsigned bigint columns. A configured `outbound.webhooks.users_table` adds foreign keys to that table's bigint `id`. A product with non-bigint user ids sets the key to null or empty and leaves these columns null. `redeliver()` accepts an integer initiator and `UserPublicIdResolverContract::publicId()` accepts an integer user id, so the package cannot record a non-bigint initiator. The publish tags `outbound-config` and `outbound-migrations` are public too.
 
 The package reserves `WebhookDeliveryStatusEnum::Failed` and `::Refused`,
 `WebhookDeliveryTriggerEnum::Manual`, `::Bulk` and `::Test`, and
 `WebhookAttemptTriggerEnum::Test`. Workers record individual failures on the
 attempt; the delivery moves from pending to delivered, exhausted or cancelled.
 
-Product policies must authorize actions against the record's immutable
+Product policies must authorize actions against the endpoint's current
 `organisation_id` before using a route-bound model for redelivery, disablement
-or secret rotation.
+or secret rotation. An endpoint can move between organisations. Each delivery
+retains its dispatch-time organisation, and the package refuses to send or
+redeliver it while the endpoint's organisation differs from that snapshot.
 
 The 1.0 schema has one create migration per table. It includes the delivery
 subject reference, nullable payload hash and active-claim initiator in the

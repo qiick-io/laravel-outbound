@@ -60,7 +60,7 @@ return new class implements ErasureFixture
                     'metadata', 'created_at', 'updated_at', 'deleted_at']),
                 'created_by' => 'personal',
             ],
-            'webhook_endpoint_secrets' => self::other(['id', 'public_id', 'endpoint_id', 'scheme', 'secret', 'is_legacy_raw', 'public_key',
+            'webhook_endpoint_secrets' => self::other(['id', 'public_id', 'endpoint_id', 'scheme', 'secret', 'public_key',
                 'key_ref', 'is_primary', 'expires_at', 'revoked_at', 'metadata', 'created_at', 'updated_at']),
             'webhook_subscriptions' => self::other(['id', 'public_id', 'endpoint_id', 'event_type', 'filter', 'created_at', 'updated_at']),
             'webhook_deliveries' => [

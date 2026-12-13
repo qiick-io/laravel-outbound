@@ -43,7 +43,6 @@ it('issues a v1 whsec_ primary secret whose plaintext the caller can show once',
         ->and(strlen(WebhookSecret::parse((string) $issued->secret)->signingKey()))->toBe(32)
         ->and($stored->secret)->toBe($issued->secret)
         ->and($stored->is_primary)->toBeTrue()
-        ->and($stored->is_legacy_raw)->toBeFalse()
         ->and($stored->scheme)->toBe(WebhookSignatureSchemeEnum::V1)
         ->and($stored->expires_at)->toBeNull()
         ->and($stored->revoked_at)->toBeNull()

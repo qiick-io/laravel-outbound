@@ -68,7 +68,7 @@ it('creates the five tables with the standard fixed names and every column of th
         'metadata', 'created_by', 'created_at', 'updated_at', 'deleted_at',
     ]],
     'webhook_endpoint_secrets' => ['webhook_endpoint_secrets', [
-        'id', 'public_id', 'endpoint_id', 'scheme', 'secret', 'is_legacy_raw', 'public_key', 'key_ref',
+        'id', 'public_id', 'endpoint_id', 'scheme', 'secret', 'public_key', 'key_ref',
         'is_primary', 'expires_at', 'revoked_at', 'metadata', 'created_at', 'updated_at',
     ]],
     'webhook_subscriptions' => ['webhook_subscriptions', [
@@ -146,7 +146,6 @@ it('applies the documented column defaults', function (): void {
         ->and($endpoint->https_only)->toBeNull()
         ->and($endpoint->auto_disable)->toBeNull()
         ->and($secret->scheme)->toBe('v1')
-        ->and((bool) $secret->is_legacy_raw)->toBeFalse()
         ->and((bool) $secret->is_primary)->toBeFalse()
         ->and($delivery->status)->toBe('pending')
         ->and((int) $delivery->attempts_count)->toBe(0)
