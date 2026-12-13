@@ -1,0 +1,22 @@
+# qiick/laravel-outbound
+
+> SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.
+
+## Start here
+
+- [README](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/README.md): purpose, install and `outbound:check`
+- [Docs index](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/README.md): tutorials, how-to, reference and explanation
+- [Public API](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/public-api.md): the `@api` surface and the deprecation policy
+- [Upgrade guide](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/UPGRADING.md): moving from a beta
+- [Security checklist](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/security-checklist.md): properties mapped to tests
+
+## Reference
+
+- [Cryptography](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/cryptography.md): webhook signing and HTTP pinning
+- [Dependencies](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/dependencies.md): Composer `require` register
+- [Changelog](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/CHANGELOG.md): released and unreleased changes
+
+## Agents
+
+- [AGENTS.md](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/AGENTS.md): hard rules for agents and contributors
+- [Package agent notes](https://raw.githubusercontent.com/qiick-io/laravel-outbound/develop/docs/agents/laravel-outbound.md): outbound-specific constraints
