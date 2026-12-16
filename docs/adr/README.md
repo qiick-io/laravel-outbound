@@ -16,6 +16,7 @@ Format: [MADR-light](https://github.com/adr/madr/blob/main/docs/madr-light/templ
 | 0006 | Public API boundary for 1.0 | 2026-11-27 | Accepted |
 | 0007 | Asymmetric signing deferred past 1.0 | 2026-11-24 | Accepted |
 | 0008 | Standard personal-data eraser shape | 2026-11-24 | Accepted |
+| 0009 | Ship Laravel Boost guidance in the package | 2026-12-16 | Accepted |
 
 ## Fleet decisions this package implements
 

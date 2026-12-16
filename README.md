@@ -108,6 +108,8 @@ that still use the removed beta name `outbound:webhooks:work` or
 and plain-HTTP exceptions appear as warnings. Boot refuses invalid
 config and names the key.
 
+In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-outbound-dispatch-webhook/SKILL.md).
+
 ## Public API
 
 ### SSRF
