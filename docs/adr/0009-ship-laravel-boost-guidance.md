@@ -28,3 +28,4 @@ Update the guidance alongside the README and public API.
 ## Links
 
 - [Laravel Boost package guidelines and skills](https://laravel.com/docs/13.x/boost#third-party-package-ai-guidelines)
+- [Package pull request](https://github.com/qiick-io/laravel-outbound/pull/167)
