@@ -144,7 +144,7 @@ jobs:
     timeout-minutes: 5
     services:
       redis:
-        image: ${{ needs.package-matrix.outputs.docs-only != 'true' && 'redis:7.4.12@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738' || '' }}
+        image: ${{ needs.package-matrix.outputs.docs-only != 'true' && 'mirror.gcr.io/library/redis:7.4.12@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738' || '' }}
         ports:
           - 6379/tcp
         options: --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=3s --health-retries=10
@@ -248,7 +248,7 @@ jobs:
       database:
         # v0.15.0's path classifier misses some database users. Until the
         # fleet changes that output, exercise every non-docs change here.
-        image: ${{ (needs.package-matrix.outputs.run-databases == 'true' || needs.package-matrix.outputs.docs-only != 'true') && matrix.database.image || '' }}
+        image: ${{ (needs.package-matrix.outputs.run-databases == 'true' || needs.package-matrix.outputs.docs-only != 'true') && matrix.database.image && (contains(matrix.database.image, '/') && matrix.database.image || format('mirror.gcr.io/library/{0}', matrix.database.image)) || '' }}
         env: ${{ matrix.database.environment }}
         ports:
           - ${{ matrix.database.port }}:${{ matrix.database.port }}
@@ -312,7 +312,7 @@ jobs:
       registry: false
 
   reuse:
-    uses: qiick-io/app-ui/.github/workflows/reuse.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
+    uses: qiick-io/app-ui/.github/workflows/reuse.yml@5f6a3fc9e61119ca4d6ba02f25c17ff9f99896d4 # app-ui develop after #480
 
   workflow-pins:
     name: Workflow action pins
