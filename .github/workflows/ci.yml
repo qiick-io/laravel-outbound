@@ -95,7 +95,7 @@ jobs:
       matrix:
         # Exact supported floors from composer.json. A newer patch must not
         # mask an advisory or a transport regression at either floor.
-        guzzle: ['7.17.4', '8.6.4']
+        guzzle: ['7.19.1', '8.8.1']
     steps:
       - name: Checkout
         if: needs.package-matrix.outputs.docs-only != 'true'
