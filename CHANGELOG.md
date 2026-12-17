@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release SBOMs, build provenance and signed tags.
 - Pull request titles accept the `security` Conventional Commit type.
 - Record that public value classes, package roles and boolean options keep
-  their current names for 1.0. See
+  their current names for 1.0, and an architecture test rejects new ones. See
   [ADR 0010](docs/adr/0010-public-names-keep-domain-terms-for-1-0.md).
 
 ## [1.0.0-rc.1] - 2026-12-13
