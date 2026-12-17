@@ -68,6 +68,17 @@ The disposable beta reset ends with the RC.
   and run `outbound:check`. The versioned encryption and the
   `organisation_id` entries of that section come after this beta.
 
+## To 1.0.0-rc.2
+
+From `1.0.0-rc.1`:
+
+- **Guzzle.** The package now requires `guzzlehttp/guzzle:^7.19.1 || ^8.8.1`
+  (PKSA-m2sm-vwsc-j9wy). Run
+  `composer update qiick/laravel-outbound guzzlehttp/guzzle --with-dependencies`,
+  and raise any root constraint that pins Guzzle below 7.19.1 on the 7.x line
+  or 8.8.1 on the 8.x line.
+- There are no config, schema or public API changes.
+
 ## To 1.0.0-rc.1
 
 - **PHP.** Update the web, CLI and queue worker runtimes to PHP 8.4 or later
