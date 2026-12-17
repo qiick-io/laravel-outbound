@@ -312,7 +312,7 @@ jobs:
       registry: false
 
   reuse:
-    uses: qiick-io/app-ui/.github/workflows/reuse.yml@50994e08fef1dccc54c5764767d7deeb89aee560 # app-ui PR 480
+    uses: qiick-io/app-ui/.github/workflows/reuse.yml@5f6a3fc9e61119ca4d6ba02f25c17ff9f99896d4 # app-ui develop after #480
 
   workflow-pins:
     name: Workflow action pins
