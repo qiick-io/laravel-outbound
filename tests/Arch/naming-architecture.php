@@ -15,6 +15,9 @@ return [
     // exception to the shared naming rules.
     'ignoring' => [],
 
+    // The namespaces are domains (Webhooks, Http, Retry), not role folders,
+    // so no namespace maps to one suffix. The public names that keep a domain
+    // term instead of a fleet role suffix are recorded in ADR 0010.
     'suffixes' => [],
 
     'controllerPublicMethods' => [],

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The security policy names `1.x` as the first supported line, with its end
+  date set at the 1.0.0 release, and describes security releases, CVE IDs,
+  release SBOMs, build provenance and signed tags.
+- Pull request titles accept the `security` Conventional Commit type.
+- Record that public value classes, package roles and boolean options keep
+  their current names for 1.0. See
+  [ADR 0010](docs/adr/0010-public-names-keep-domain-terms-for-1-0.md).
+
 ## [1.0.0-rc.1] - 2026-12-13
 
 ### Upgrade notes
