@@ -84,7 +84,7 @@ describes the algorithms and key management in use.
 - PHP `^8.4` with `ext-curl`, `ext-intl`, and `ext-mbstring`
 - `illuminate/contracts`, `illuminate/database`, `illuminate/http`,
   `illuminate/notifications` and `illuminate/support` ^12.71 or ^13.40
-- `guzzlehttp/guzzle` ^7.17.4 or ^8.6.4
+- `guzzlehttp/guzzle` ^7.19.1 or ^8.8.1
 - SQLite, MySQL, MariaDB or PostgreSQL. The CI matrix includes MySQL 8.4,
   MariaDB 11.4 and PostgreSQL 17. MySQL requires `utf8mb4_0900_bin` (8.0.17+)
   and MariaDB requires `utf8mb4_nopad_bin`.
