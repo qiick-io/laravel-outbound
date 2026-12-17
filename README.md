@@ -24,9 +24,9 @@ SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products
 
 ## Status
 
-**`1.0.0-rc.1`** is the release candidate for 1.0. The documented public API
+**`1.0.0-rc.2`** is the latest release candidate for 1.0. The documented public API
 and published migrations freeze at the candidate. Check the
-[upgrade guide](UPGRADING.md#to-100-rc1) before updating an existing install.
+[upgrade guide](UPGRADING.md#to-100-rc2) before updating an existing install.
 
 ## Purpose
 
@@ -84,9 +84,9 @@ describes the algorithms and key management in use.
 - PHP `^8.4` with `ext-curl`, `ext-intl`, and `ext-mbstring`
 - `illuminate/contracts`, `illuminate/database`, `illuminate/http`,
   `illuminate/notifications` and `illuminate/support` ^12.71 or ^13.40
-- `guzzlehttp/guzzle` ^7.17.4 or ^8.6.4
+- `guzzlehttp/guzzle` ^7.19.1 or ^8.8.1
 - SQLite, MySQL, MariaDB or PostgreSQL. The CI matrix includes MySQL 8.4,
-  MariaDB 11.4 and PostgreSQL 17. MySQL requires `utf8mb4_0900_bin` (8.0.17+)
+  MariaDB 11.4 and PostgreSQL 17 through mirror.gcr.io. MySQL requires `utf8mb4_0900_bin` (8.0.17+)
   and MariaDB requires `utf8mb4_nopad_bin`.
 
 ## Install
@@ -107,6 +107,8 @@ that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. Active private-network
 and plain-HTTP exceptions appear as warnings. Boot refuses invalid
 config and names the key.
+
+In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-outbound-dispatch-webhook/SKILL.md).
 
 ## Public API
 

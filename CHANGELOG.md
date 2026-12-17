@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-17
+
+### Upgrade notes
+
+- Requires `guzzlehttp/guzzle` `^7.19.1 || ^8.8.1` (PKSA-m2sm-vwsc-j9wy). Run
+  `composer update guzzlehttp/guzzle` with the package. See
+  [Upgrading](UPGRADING.md#to-100-rc2).
+
+### Security
+
+- Require Guzzle `^7.19.1 || ^8.8.1` to include the fix for
+  [PKSA-m2sm-vwsc-j9wy](https://github.com/guzzle/guzzle/security/advisories/GHSA-jxpx-53gf-mvvw).
+
+### Changed
+
+- The security policy names `1.x` as the first supported line, with its end
+  date set at the 1.0.0 release, and describes security releases, CVE IDs,
+  release SBOMs, build provenance and signed tags.
+- Pull request titles accept the `security` Conventional Commit type.
+- Record that public value classes, package roles and boolean options keep
+  their current names for 1.0, and an architecture test rejects new ones. See
+  [ADR 0010](docs/adr/0010-public-names-keep-domain-terms-for-1-0.md).
+
 ## [1.0.0-rc.1] - 2026-12-13
 
 ### Upgrade notes
@@ -656,7 +679,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.2...develop
+[1.0.0-rc.2]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
 [0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5
 [0.2.0-beta.4]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.3...v0.2.0-beta.4
