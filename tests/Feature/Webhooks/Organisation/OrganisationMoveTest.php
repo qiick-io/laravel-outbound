@@ -94,12 +94,13 @@ it('stops a claimed delivery right before the transport once the endpoint has mo
     $delivery = movedEndpointDelivery(MOVE_ORGANISATION, MOVE_ORGANISATION);
     $store = app(DatabaseDeliveryStore::class);
 
-    expect($store->claim($delivery->id, 60, 10))->not->toBeNull()
-        ->and($store->isSendable($delivery->id))->toBeTrue();
+    $claim = $store->claim($delivery->id, 60, 10);
+    expect($claim)->not->toBeNull()
+        ->and($store->isSendable($claim))->toBeTrue();
 
     $delivery->endpoint->forceFill(['organisation_id' => MOVE_OTHER_ORGANISATION])->save();
 
-    expect($store->isSendable($delivery->id))->toBeFalse();
+    expect($store->isSendable($claim))->toBeFalse();
 });
 
 it('refuses a single redelivery after the endpoint moved, and the bulk one skips it', function (): void {
@@ -167,7 +168,8 @@ it('reads the final guard from the writer, not from a replica that has not seen 
     try {
         $delivery = movedEndpointDelivery(MOVE_ORGANISATION, MOVE_ORGANISATION);
         $store = app(DatabaseDeliveryStore::class);
-        expect($store->claim($delivery->id, 60, 10))->not->toBeNull();
+        $claim = $store->claim($delivery->id, 60, 10);
+        expect($claim)->not->toBeNull();
 
         // The replica is a copy taken before the move, as a lagging one would be.
         copy($writerPath, $replicaPath);
@@ -175,7 +177,7 @@ it('reads the final guard from the writer, not from a replica that has not seen 
         DB::connection('outbound_split')->forgetRecordModificationState();
 
         expect(DB::connection('outbound_split')->table('webhook_endpoints')->value('organisation_id'))->toBe(MOVE_ORGANISATION)
-            ->and($store->isSendable($delivery->id))->toBeFalse();
+            ->and($store->isSendable($claim))->toBeFalse();
     } finally {
         config()->set('database.default', $suiteConnection);
         DB::purge('outbound_split');

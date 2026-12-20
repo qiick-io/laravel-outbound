@@ -300,12 +300,18 @@ final class WebhookDeliveryCoordinator
     ): bool {
         $response = $outcome->response;
         $httpStatus = $response?->status();
+        $responseReceivedAt = CarbonImmutable::now('UTC');
         // A missing header reads as '', which parses to null.
-        $retryAfterSeconds = $response === null ? null : RetryAfter::parse($this->firstHeaderValue($response, 'Retry-After'), $attemptedAt);
+        $retryAfterSeconds = $response === null ? null : RetryAfter::parseForDelivery($this->firstHeaderValue($response, 'Retry-After'), $responseReceivedAt);
+        // The receiver's wait starts with its response. Round up for database
+        // timestamps stored in whole seconds so the wait cannot be shortened.
+        $retryFrom = ($retryAfterSeconds ?? 0) > 0 && RetryPolicy::isOverloadStatus($httpStatus)
+            ? $responseReceivedAt->ceilSecond()
+            : $attemptedAt;
         $isSuccess = $outcome->status === WebhookAttemptStatusEnum::Delivered;
         $statusChanges = $isSuccess
             ? ['status' => WebhookDeliveryStatusEnum::Delivered, 'delivered_at' => $attemptedAt, 'next_attempt_at' => null]
-            : $this->scheduleAfterFailure($delivery, $endpoint, $attemptNumber, $httpStatus, $retryAfterSeconds, $attemptedAt);
+            : $this->scheduleAfterFailure($delivery, $endpoint, $attemptNumber, $httpStatus, $retryAfterSeconds, $retryFrom);
 
         $errorMessage = DeliveryAttempt::sanitizeErrorMessage($outcome->errorMessage);
 
@@ -585,7 +591,7 @@ final class WebhookDeliveryCoordinator
                 // cancel committed after this read, while the request is
                 // being written, is not stopped; it cannot be recalled.
                 function () use ($delivery): void {
-                    if (! $this->store->isSendable($delivery->id)) {
+                    if (! $this->store->isSendable($delivery)) {
                         throw new DeliveryNotSendableException;
                     }
                 },
@@ -650,7 +656,7 @@ final class WebhookDeliveryCoordinator
         int $attemptNumber,
         ?int $httpStatus,
         ?int $retryAfterSeconds,
-        CarbonImmutable $attemptedAt,
+        CarbonImmutable $retryFrom,
     ): array {
         $decision = $this->retryPolicy->decide($attemptNumber, $delivery->max_attempts, $this->retryDelaysFor($endpoint), $httpStatus, $retryAfterSeconds);
 
@@ -658,7 +664,7 @@ final class WebhookDeliveryCoordinator
             return ['status' => WebhookDeliveryStatusEnum::Exhausted, 'exhausted_reason' => $decision->exhaustedReason, 'next_attempt_at' => null];
         }
 
-        return ['next_attempt_at' => $attemptedAt->addSeconds($decision->delaySeconds)];
+        return ['next_attempt_at' => $retryFrom->addSeconds($decision->delaySeconds)];
     }
 
     /**

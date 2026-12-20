@@ -176,7 +176,7 @@ final class DatabaseDeliveryStore
     {
         $now = CarbonImmutable::now('UTC');
 
-        // The endpoints whose oldest due delivery waits longest, at most `$limit` of them.
+        // Examine endpoints in order of their oldest due delivery.
         $endpointsWithDueDeliveries = $this->claimable(WebhookDelivery::query(), $now)
             ->join('webhook_endpoints', 'webhook_endpoints.id', '=', 'webhook_deliveries.endpoint_id')
             ->where('webhook_endpoints.is_active', true)
@@ -197,25 +197,48 @@ final class DatabaseDeliveryStore
             })
             ->groupBy('webhook_deliveries.endpoint_id')
             ->select('webhook_deliveries.endpoint_id')
-            ->selectRaw('min(next_attempt_at) as oldest_due_at')
-            ->orderBy('oldest_due_at')
-            ->orderBy('webhook_deliveries.endpoint_id')
-            ->limit($limit)
-            ->toBase()
-            ->get();
+            ->selectRaw('min(next_attempt_at) as oldest_due_at');
+
+        $endpoints = WebhookEndpoint::query()
+            ->joinSub($endpointsWithDueDeliveries, 'due', 'due.endpoint_id', '=', 'webhook_endpoints.id')
+            ->orderBy('due.oldest_due_at')
+            ->orderBy('webhook_endpoints.id')
+            ->select('webhook_endpoints.*')
+            ->withCount(['deliveries as active_lease_count' => fn (Builder $deliveriesQuery): Builder => self::withActiveLease($deliveriesQuery, $now)])
+            ->lazy();
 
         /** @var \Illuminate\Support\Collection<int, WebhookDelivery> $candidateDeliveries */
         $candidateDeliveries = new \Illuminate\Support\Collection;
 
-        // As many of each endpoint as claim() would lease now.
-        foreach (WebhookEndpoint::query()->findMany($endpointsWithDueDeliveries->pluck('endpoint_id')) as $endpoint) {
-            $candidateDeliveries->push(...$this->claimable(WebhookDelivery::query(), $now)
+        $eligibleEndpoints = 0;
+
+        foreach ($endpoints as $endpoint) {
+            /** @var int $activeLeaseCount The SQL count is an integer on each supported connection. */
+            $activeLeaseCount = $endpoint->getAttribute('active_lease_count');
+            $freeSlots = $this->concurrencyOf($endpoint, $defaultMaxConcurrency) - $activeLeaseCount;
+
+            if ($freeSlots <= 0) {
+                continue;
+            }
+
+            $endpointCandidates = $this->claimable(WebhookDelivery::query(), $now)
                 ->where('endpoint_id', $endpoint->id)
                 ->where('next_attempt_at', '<=', $now)
                 ->orderBy('next_attempt_at')
                 ->orderBy('id')
-                ->limit(min($limit, $this->concurrencyOf($endpoint, $defaultMaxConcurrency), self::attemptsLeftInWindow($endpoint, $now) ?? PHP_INT_MAX))
-                ->get(['id', 'next_attempt_at']));
+                ->limit(min($limit, $freeSlots, self::attemptsLeftInWindow($endpoint, $now) ?? PHP_INT_MAX))
+                ->get(['id', 'next_attempt_at']);
+
+            if ($endpointCandidates->isEmpty()) {
+                continue;
+            }
+
+            $candidateDeliveries->push(...$endpointCandidates);
+
+            // Each eligible endpoint contributed at least one candidate.
+            if (++$eligibleEndpoints === $limit) {
+                break;
+            }
         }
 
         // Oldest first across endpoints, the id breaking ties. The stored UTC
@@ -248,10 +271,8 @@ final class DatabaseDeliveryStore
                 return null;
             }
 
-            $leasedCount = WebhookDelivery::query()
+            $leasedCount = self::withActiveLease(WebhookDelivery::query(), $now)
                 ->where('endpoint_id', $endpoint->id)
-                ->where('status', WebhookDeliveryStatusEnum::Pending->value)
-                ->where('claimed_until', '>', $now)
                 ->count();
 
             $attemptsLeft = self::attemptsLeftInWindow($endpoint, $now);
@@ -290,26 +311,27 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Whether the delivery may still be sent: pending, with a body that has
-     * not expired, to an endpoint still in the delivery's organisation. Read
+     * Whether the claim may still be sent: the worker holds the current lease,
+     * and the pending delivery still has a live body in its organisation. Read
      * from the writer rather than from a model claimed earlier: a lagging read
      * replica could still show a cancel or an organisation move as not done.
      */
-    public function isSendable(int $deliveryId): bool
+    public function isSendable(WebhookDelivery $delivery): bool
     {
-        return self::withEndpointInItsOrganisation(WebhookDelivery::onWriteConnection())
-            ->whereKey($deliveryId)
-            ->where('status', WebhookDeliveryStatusEnum::Pending->value)
+        $now = CarbonImmutable::now('UTC');
+
+        return self::withEndpointInItsOrganisation(self::withActiveLease(WebhookDelivery::onWriteConnection(), $now))
+            ->whereKey($delivery->id)
+            ->where('claimed_until', $delivery->claimed_until)
             ->whereNotNull('payload')
-            ->where('payload_expires_at', '>', CarbonImmutable::now('UTC'))
+            ->where('payload_expires_at', '>', $now)
             ->exists();
     }
 
     /**
      * Record one attempt and its outcome, and move the endpoint's failure
-     * streak, in one transaction. Nothing is written when another worker has
-     * already recorded this attempt (its lease had expired and the delivery
-     * was taken again): the stored attempt count no longer matches.
+     * streak, in one transaction. Only the worker with the current lease
+     * can record the result, even if a replacement has yet to record its own.
      *
      * @param  array<string, mixed>  $attemptAttributes
      * @param  array<string, mixed>  $deliveryChanges
@@ -323,9 +345,16 @@ final class DatabaseDeliveryStore
     {
         /** @var bool $isRecorded Laravel 12 types transaction() as mixed. */
         $isRecorded = WebhookDelivery::query()->getConnection()->transaction(function () use ($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome): bool {
-            $storedDelivery = WebhookDelivery::query()->whereKey($delivery->id)->lockForUpdate()->first();
+            // A replacement sets a later deadline. Lock only if the lease
+            // version still matches, even if its owner finished after expiry.
+            $storedDelivery = WebhookDelivery::query()
+                ->whereKey($delivery->id)
+                ->whereNotNull('claimed_until')
+                ->where('claimed_until', $delivery->claimed_until)
+                ->lockForUpdate()
+                ->first();
 
-            // Gone (deleted while it was sent) or recorded by another worker.
+            // Gone, taken over, or recorded by another worker.
             if ($storedDelivery?->attempts_count !== $delivery->attempts_count) {
                 return false;
             }
@@ -593,6 +622,16 @@ final class DatabaseDeliveryStore
         return $deliveriesQuery->where(function (Builder $leaseQuery) use ($now): void {
             $leaseQuery->whereNull('claimed_until')->orWhere('claimed_until', '<=', $now);
         });
+    }
+
+    /**
+     * @param  Builder<WebhookDelivery>  $deliveriesQuery
+     * @return Builder<WebhookDelivery>
+     */
+    private static function withActiveLease(Builder $deliveriesQuery, CarbonImmutable $now): Builder
+    {
+        return $deliveriesQuery->where('status', WebhookDeliveryStatusEnum::Pending->value)
+            ->where('claimed_until', '>', $now);
     }
 
     /**

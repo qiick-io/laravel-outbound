@@ -36,6 +36,22 @@ final class RetryAfter
      */
     public static function parse(string $headerValue, DateTimeImmutable $now): ?int
     {
+        return self::parseUpTo($headerValue, $now, RetrySchedule::maxDelaySeconds());
+    }
+
+    /**
+     * Keep an above-ceiling value distinct so delivery can stop instead of
+     * retrying too early. The recorded maximum plus one fits the attempt column.
+     *
+     * @internal
+     */
+    public static function parseForDelivery(string $headerValue, DateTimeImmutable $now): ?int
+    {
+        return self::parseUpTo($headerValue, $now, RetrySchedule::maxDelaySeconds() + 1);
+    }
+
+    private static function parseUpTo(string $headerValue, DateTimeImmutable $now, int $limit): ?int
+    {
         $headerValue = trim($headerValue, " \t");
 
         // D: `$` must not accept a trailing newline.
@@ -44,9 +60,9 @@ final class RetryAfter
 
             // Longer than the cap's own digits is above it; a cast would
             // overflow, and past ~308 digits even become 0 through INF.
-            return strlen($digits) > strlen((string) RetrySchedule::maxDelaySeconds())
-                ? RetrySchedule::maxDelaySeconds()
-                : self::capped((int) $digits);
+            return strlen($digits) > strlen((string) $limit)
+                ? $limit
+                : min((int) $digits, $limit);
         }
 
         $retryAt = self::httpDate($headerValue, $now);
@@ -57,12 +73,7 @@ final class RetryAfter
 
         // Whole seconds: the date has none, and dropping the fraction of
         // "now" rounds the wait up, never down.
-        return self::capped(max(0, $retryAt->getTimestamp() - $now->getTimestamp()));
-    }
-
-    private static function capped(int $seconds): int
-    {
-        return min($seconds, RetrySchedule::maxDelaySeconds());
+        return min($limit, max(0, $retryAt->getTimestamp() - $now->getTimestamp()));
     }
 
     private static function httpDate(string $headerValue, DateTimeImmutable $now): ?DateTimeImmutable

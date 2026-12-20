@@ -28,13 +28,18 @@ use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
  */
 final class RetryPolicy
 {
+    private readonly int $retryAfterCapSeconds;
+
     /** @internal Resolve the production service from the container. */
     public function __construct(
         private readonly JitterSourceContract $random,
         private readonly int $jitterSeconds = 30,
         private readonly bool $respectRetryAfter = true,
-        private readonly int $retryAfterCapSeconds = 86_400,
-    ) {}
+        int $retryAfterCapSeconds = 86_400,
+    ) {
+        // A body can never be kept beyond the package's 30-day limit.
+        $this->retryAfterCapSeconds = min($retryAfterCapSeconds, RetrySchedule::maxDelaySeconds());
+    }
 
     /**
      * @param  int  $attemptNumber  the 1-based attempt that just failed
@@ -42,7 +47,7 @@ final class RetryPolicy
      * @param  list<int>  $delays  the wait before each retry; the last repeats
      *                             when `$maxAttempts` outlasts the schedule
      * @param  int|null  $httpStatus  null for a transport error or a refusal
-     * @param  int|null  $retryAfterSeconds  from {@see RetryAfter::parse()}
+     * @param  int|null  $retryAfterSeconds  from {@see RetryAfter::parseForDelivery()}
      *
      * @throws InvalidArgumentException when the schedule is empty
      */

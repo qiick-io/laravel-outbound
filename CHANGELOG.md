@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Ignore stale webhook attempt results after another worker takes over the
+  lease, and check lease ownership again before starting transport.
+- Use only free concurrency when selecting due deliveries so a saturated
+  endpoint leaves batch capacity for other endpoints.
+- Exhaust delivery when the receiver's `Retry-After` exceeds the effective
+  cap, even when the configured cap is 30 days or more. Measure accepted
+  delays from receipt of the response.
+
 ## [1.0.0-rc.2] - 2026-12-17
 
 ### Upgrade notes
