@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject negative webhook retry jitter and Retry-After caps at boot. Both
+  settings still accept zero.
 - Ignore stale webhook attempt results after another worker takes over the
   lease, and check lease ownership again before starting transport.
 - Use only free concurrency when selecting due deliveries so a saturated
