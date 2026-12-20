@@ -146,7 +146,7 @@ it('leaves out the secret of an endpoint that moves while the export runs', func
         ->and(array_column($export['webhook_endpoints']['rows'], 'public_id'))->not->toContain($newSecretPublicId);
 });
 
-it('reads claim capacity and the final organisation check from the writer', function (): void {
+it('reads claim capacity and the final organisation check from the writer', function (int $concurrency): void {
     // Start the suite's own transaction first, so the split connection below stays outside it.
     DB::select('select 1');
 
@@ -167,11 +167,12 @@ it('reads claim capacity and the final organisation check from the writer', func
 
     try {
         $delivery = movedEndpointDelivery(MOVE_ORGANISATION, MOVE_ORGANISATION);
-        $delivery->endpoint->forceFill(['max_concurrency' => 1])->save();
+        $delivery->endpoint->forceFill(['max_concurrency' => $concurrency])->save();
         app(WebhookDeliveryCoordinator::class)->dispatch(
             new WebhookMessage('msg_backlog', 'person.updated', new DateTimeImmutable, []),
             organisationId: MOVE_ORGANISATION,
         );
+        $backlog = $delivery->endpoint->deliveries()->where('event_id', 'msg_backlog')->sole();
         $free = movedEndpointDelivery(null, null);
 
         // The replica has both endpoints' backlogs but has not seen the lease.
@@ -183,7 +184,7 @@ it('reads claim capacity and the final organisation check from the writer', func
         $connection = DB::connection('outbound_split');
         $connection->forgetRecordModificationState();
         expect($connection->table('webhook_deliveries')->where('id', $delivery->id)->value('claimed_until'))->toBeNull()
-            ->and($store->dueCandidates(1, 10))->toBe([$free->id]);
+            ->and($store->dueCandidates($concurrency, 10))->toBe($concurrency === 1 ? [$free->id] : [$backlog->id, $free->id]);
 
         $connection->table('webhook_endpoints')->where('id', $delivery->endpoint_id)->update(['organisation_id' => MOVE_OTHER_ORGANISATION]);
         $connection->forgetRecordModificationState();
@@ -196,4 +197,4 @@ it('reads claim capacity and the final organisation check from the writer', func
         @unlink($writerPath);
         @unlink($replicaPath);
     }
-});
+})->with(['saturated endpoint' => 1, 'one free slot' => 2]);

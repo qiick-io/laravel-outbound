@@ -178,23 +178,7 @@ final class DatabaseDeliveryStore
 
         // Examine endpoints in order of their oldest due delivery.
         $endpointsWithDueDeliveries = $this->claimable(WebhookDelivery::query(), $now)
-            ->join('webhook_endpoints', 'webhook_endpoints.id', '=', 'webhook_deliveries.endpoint_id')
-            ->where('webhook_endpoints.is_active', true)
-            ->whereNull('webhook_endpoints.deleted_at')
             ->where('webhook_deliveries.next_attempt_at', '<=', $now)
-            // Reserve the batch for endpoints with lanes to claim. Null uses the default.
-            ->where(function (Builder $concurrencyQuery): void {
-                $concurrencyQuery->whereNull('webhook_endpoints.max_concurrency')
-                    ->orWhere('webhook_endpoints.max_concurrency', '>', 0);
-            })
-            // An endpoint at its rate limit would only take slots it cannot use.
-            ->where(function (Builder $windowQuery) use ($now): void {
-                $windowQuery->whereNull('webhook_endpoints.rate_limit_per_minute')
-                    ->orWhere('webhook_endpoints.rate_limit_per_minute', '<', 1)
-                    ->orWhereNull('webhook_endpoints.rate_window_started_at')
-                    ->orWhere('webhook_endpoints.rate_window_started_at', '<=', $now->subMinute())
-                    ->orWhereColumn('webhook_endpoints.rate_window_attempts', '<', 'webhook_endpoints.rate_limit_per_minute');
-            })
             ->groupBy('webhook_deliveries.endpoint_id')
             ->select('webhook_deliveries.endpoint_id')
             ->selectRaw('min(next_attempt_at) as oldest_due_at');
@@ -203,52 +187,55 @@ final class DatabaseDeliveryStore
         // another candidate and could crowd a free endpoint out of the batch.
         $endpoints = WebhookEndpoint::onWriteConnection()
             ->joinSub($endpointsWithDueDeliveries, 'due', 'due.endpoint_id', '=', 'webhook_endpoints.id')
+            ->where('webhook_endpoints.is_active', true)
             ->orderBy('due.oldest_due_at')
             ->orderBy('webhook_endpoints.id')
             ->select('webhook_endpoints.*')
             ->withCount(['deliveries as active_lease_count' => fn (Builder $deliveriesQuery): Builder => self::withActiveLease($deliveriesQuery, $now)])
             ->lazy();
 
-        /** @var \Illuminate\Support\Collection<int, WebhookDelivery> $candidateDeliveries */
-        $candidateDeliveries = new \Illuminate\Support\Collection;
+        // Bound the scan by endpoints that contributed candidates.
+        $candidateBatches = $endpoints
+            ->map(fn (WebhookEndpoint $endpoint): Collection => $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency))
+            ->reject(static fn (Collection $deliveries): bool => $deliveries->isEmpty())
+            ->take($limit);
 
-        $eligibleEndpoints = 0;
+        $orderedCandidates = [];
 
-        foreach ($endpoints as $endpoint) {
-            /** @var int $activeLeaseCount The SQL count is an integer on each supported connection. */
-            $activeLeaseCount = $endpoint->getAttribute('active_lease_count');
-            $freeSlots = $this->concurrencyOf($endpoint, $defaultMaxConcurrency) - $activeLeaseCount;
-
-            if ($freeSlots <= 0) {
-                continue;
-            }
-
-            $endpointCandidates = $this->claimable(WebhookDelivery::onWriteConnection(), $now)
-                ->where('endpoint_id', $endpoint->id)
-                ->where('next_attempt_at', '<=', $now)
-                ->orderBy('next_attempt_at')
-                ->orderBy('id')
-                ->limit(min($limit, $freeSlots, self::attemptsLeftInWindow($endpoint, $now) ?? PHP_INT_MAX))
-                ->get(['id', 'next_attempt_at']);
-
-            if ($endpointCandidates->isEmpty()) {
-                continue;
-            }
-
-            $candidateDeliveries->push(...$endpointCandidates);
-
-            // Each eligible endpoint contributed at least one candidate.
-            if (++$eligibleEndpoints === $limit) {
-                break;
-            }
+        foreach ($candidateBatches as $deliveries) {
+            array_push($orderedCandidates, ...$deliveries);
         }
 
         // Oldest first across endpoints, the id breaking ties. The stored UTC
         // "Y-m-d H:i:s" strings sort chronologically as they are.
-        $orderedCandidates = $candidateDeliveries->all();
         usort($orderedCandidates, static fn (WebhookDelivery $first, WebhookDelivery $second): int => [$first->getRawOriginal('next_attempt_at'), $first->id] <=> [$second->getRawOriginal('next_attempt_at'), $second->id]);
 
         return array_map(static fn (WebhookDelivery $delivery): int => $delivery->id, array_slice($orderedCandidates, 0, $limit));
+    }
+
+    /**
+     * The candidate scan uses the same slot and rate window rules as claim().
+     *
+     * @return Collection<int, WebhookDelivery>
+     */
+    private function dueForEndpoint(WebhookEndpoint $endpoint, CarbonImmutable $now, int $limit, int $defaultMaxConcurrency): Collection
+    {
+        /** @var int $activeLeaseCount */
+        $activeLeaseCount = $endpoint->getAttribute('active_lease_count');
+        $freeSlots = $this->concurrencyOf($endpoint, $defaultMaxConcurrency) - $activeLeaseCount;
+        $candidateLimit = min($limit, $freeSlots, self::attemptsLeftInWindow($endpoint, $now) ?? $limit);
+
+        if ($candidateLimit < 1) {
+            return new Collection;
+        }
+
+        return $this->claimable(WebhookDelivery::onWriteConnection(), $now)
+            ->where('endpoint_id', $endpoint->id)
+            ->where('next_attempt_at', '<=', $now)
+            ->orderBy('next_attempt_at')
+            ->orderBy('id')
+            ->limit($candidateLimit)
+            ->get(['id', 'next_attempt_at']);
     }
 
     /**

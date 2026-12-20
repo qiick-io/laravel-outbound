@@ -479,9 +479,9 @@ it('waits at least the Retry-After of a 503', function (): void {
         ->and(WebhookDeliveryAttempt::query()->sole()->retry_after_seconds)->toBe(120);
 });
 
-it('waits the full Retry-After delay from receipt of the response', function (): void {
+it('waits from receipt only for a positive Retry-After on an overload response', function (int $status, ?string $retryAfter, string $nextAttemptAt): void {
     deliveryEndpoint();
-    $this->transfer->respond(503, ['Retry-After' => '120']);
+    $this->transfer->respond($status, $retryAfter === null ? [] : ['Retry-After' => $retryAfter]);
     $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
         new HttpFactory,
         new RemoteUrlGuard($this->hostResolver),
@@ -496,8 +496,14 @@ it('waits the full Retry-After delay from receipt of the response', function ():
     coordinator()->dispatch(invoicePaidMessage());
 
     expect(coordinator()->work(1))->toBe(1)
-        ->and(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:02:08');
-});
+        ->and(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe($nextAttemptAt);
+})->with([
+    'full delay from fractional receipt time' => [503, '120', '2026-11-23 10:02:08'],
+    'shortest positive floor' => [503, '1', '2026-11-23 10:00:13'],
+    'zero delay' => [503, '0', '2026-11-23 10:00:05'],
+    'missing delay' => [503, null, '2026-11-23 10:00:05'],
+    'ordinary failure status' => [500, '120', '2026-11-23 10:00:05'],
+]);
 
 it('exhausts a Retry-After beyond the 30 day ceiling without shortening it', function (int $configuredCap, string $retryAfter): void {
     config()->set('outbound.webhooks.retry_after_cap_seconds', $configuredCap);
