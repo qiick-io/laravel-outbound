@@ -278,6 +278,13 @@ final class OutboundServiceProvider extends ServiceProvider
         $this->assertConfigTypes($config);
         $this->webhookReplayToleranceSeconds($config);
 
+        // A failed attempt must be recordable after the request reaches the receiver.
+        foreach (['outbound.webhooks.retry_jitter_seconds', 'outbound.webhooks.retry_after_cap_seconds'] as $key) {
+            if ($this->configInt($config, $key) < 0) {
+                throw new InvalidArgumentException("{$key} must not be negative.");
+            }
+        }
+
         // A disabled published default is harmless. Active settings must
         // be removed explicitly so a deployment cannot silently lose its format.
         foreach (['outbound.webhooks.allow_raw_legacy_secret' => false, 'outbound.webhooks.legacy_profiles' => []] as $removedKey => $disabledValue) {
