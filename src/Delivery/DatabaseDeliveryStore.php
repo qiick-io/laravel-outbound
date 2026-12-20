@@ -199,7 +199,9 @@ final class DatabaseDeliveryStore
             ->select('webhook_deliveries.endpoint_id')
             ->selectRaw('min(next_attempt_at) as oldest_due_at');
 
-        $endpoints = WebhookEndpoint::query()
+        // A replica that has not seen a recent lease would give its slot to
+        // another candidate and could crowd a free endpoint out of the batch.
+        $endpoints = WebhookEndpoint::onWriteConnection()
             ->joinSub($endpointsWithDueDeliveries, 'due', 'due.endpoint_id', '=', 'webhook_endpoints.id')
             ->orderBy('due.oldest_due_at')
             ->orderBy('webhook_endpoints.id')
@@ -221,7 +223,7 @@ final class DatabaseDeliveryStore
                 continue;
             }
 
-            $endpointCandidates = $this->claimable(WebhookDelivery::query(), $now)
+            $endpointCandidates = $this->claimable(WebhookDelivery::onWriteConnection(), $now)
                 ->where('endpoint_id', $endpoint->id)
                 ->where('next_attempt_at', '<=', $now)
                 ->orderBy('next_attempt_at')

@@ -146,7 +146,7 @@ it('leaves out the secret of an endpoint that moves while the export runs', func
         ->and(array_column($export['webhook_endpoints']['rows'], 'public_id'))->not->toContain($newSecretPublicId);
 });
 
-it('reads the final guard from the writer, not from a replica that has not seen the move', function (): void {
+it('reads claim capacity and the final organisation check from the writer', function (): void {
     // Start the suite's own transaction first, so the split connection below stays outside it.
     DB::select('select 1');
 
@@ -167,16 +167,28 @@ it('reads the final guard from the writer, not from a replica that has not seen 
 
     try {
         $delivery = movedEndpointDelivery(MOVE_ORGANISATION, MOVE_ORGANISATION);
+        $delivery->endpoint->forceFill(['max_concurrency' => 1])->save();
+        app(WebhookDeliveryCoordinator::class)->dispatch(
+            new WebhookMessage('msg_backlog', 'person.updated', new DateTimeImmutable, []),
+            organisationId: MOVE_ORGANISATION,
+        );
+        $free = movedEndpointDelivery(null, null);
+
+        // The replica has both endpoints' backlogs but has not seen the lease.
+        copy($writerPath, $replicaPath);
         $store = app(DatabaseDeliveryStore::class);
         $claim = $store->claim($delivery->id, 60, 10);
         expect($claim)->not->toBeNull();
 
-        // The replica is a copy taken before the move, as a lagging one would be.
-        copy($writerPath, $replicaPath);
-        DB::connection('outbound_split')->table('webhook_endpoints')->update(['organisation_id' => MOVE_OTHER_ORGANISATION]);
-        DB::connection('outbound_split')->forgetRecordModificationState();
+        $connection = DB::connection('outbound_split');
+        $connection->forgetRecordModificationState();
+        expect($connection->table('webhook_deliveries')->where('id', $delivery->id)->value('claimed_until'))->toBeNull()
+            ->and($store->dueCandidates(1, 10))->toBe([$free->id]);
 
-        expect(DB::connection('outbound_split')->table('webhook_endpoints')->value('organisation_id'))->toBe(MOVE_ORGANISATION)
+        $connection->table('webhook_endpoints')->where('id', $delivery->endpoint_id)->update(['organisation_id' => MOVE_OTHER_ORGANISATION]);
+        $connection->forgetRecordModificationState();
+
+        expect($connection->table('webhook_endpoints')->where('id', $delivery->endpoint_id)->value('organisation_id'))->toBe(MOVE_ORGANISATION)
             ->and($store->isSendable($claim))->toBeFalse();
     } finally {
         config()->set('database.default', $suiteConnection);
