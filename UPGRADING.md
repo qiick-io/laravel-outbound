@@ -39,6 +39,24 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
+## Delivery workers after RC.2
+
+The package now refuses to boot if `outbound.webhooks.retry_jitter_seconds`
+or `outbound.webhooks.retry_after_cap_seconds` is negative. Check
+`OUTBOUND_WEBHOOK_RETRY_AFTER_CAP_SECONDS` as well if you set the cap through
+the environment. Replace negative values with zero or a positive integer and
+rebuild the configuration cache before restarting workers.
+
+Let in-flight attempts finish and restart delivery workers together so every
+worker uses the lease ownership check when saving results. The existing
+`claimed_until` column serves as the lease version.
+
+Automatic `Retry-After` delays are limited by the lower of the configured
+`outbound.webhooks.retry_after_cap_seconds` and 30 days. A receiver delay
+above that limit exhausts delivery with `retry_after_exceeds_cap`.
+The worker measures accepted delays from receipt of the response. The public
+parser still caps its return value at 30 days.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.

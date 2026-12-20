@@ -308,6 +308,26 @@ it('validates every shipped config key at boot', function (string $key, mixed $i
     }
 });
 
+it('rejects negative retry settings before a worker can send a delivery', function (string $key): void {
+    $this->configBeforeBoot = [$key => -1];
+
+    expect(fn () => $this->refreshApplication())->toThrow(InvalidArgumentException::class, "{$key} must not be negative.");
+})->with([
+    'jitter' => ['outbound.webhooks.retry_jitter_seconds'],
+    'Retry-After cap' => ['outbound.webhooks.retry_after_cap_seconds'],
+]);
+
+it('allows zero jitter and a zero Retry-After cap', function (): void {
+    $this->configBeforeBoot = [
+        'outbound.webhooks.retry_jitter_seconds' => 0,
+        'outbound.webhooks.retry_after_cap_seconds' => 0,
+    ];
+    $this->refreshApplication();
+
+    expect(config('outbound.webhooks.retry_jitter_seconds'))->toBe(0)
+        ->and(config('outbound.webhooks.retry_after_cap_seconds'))->toBe(0);
+});
+
 it('reads the types from the shipped schema, not from the environment', function (): void {
     // env() turns "false" into a boolean: the default must not change type with it.
     putenv('OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL=false');

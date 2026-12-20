@@ -94,12 +94,13 @@ it('stops a claimed delivery right before the transport once the endpoint has mo
     $delivery = movedEndpointDelivery(MOVE_ORGANISATION, MOVE_ORGANISATION);
     $store = app(DatabaseDeliveryStore::class);
 
-    expect($store->claim($delivery->id, 60, 10))->not->toBeNull()
-        ->and($store->isSendable($delivery->id))->toBeTrue();
+    $claim = $store->claim($delivery->id, 60, 10);
+    expect($claim)->not->toBeNull()
+        ->and($store->isSendable($claim))->toBeTrue();
 
     $delivery->endpoint->forceFill(['organisation_id' => MOVE_OTHER_ORGANISATION])->save();
 
-    expect($store->isSendable($delivery->id))->toBeFalse();
+    expect($store->isSendable($claim))->toBeFalse();
 });
 
 it('refuses a single redelivery after the endpoint moved, and the bulk one skips it', function (): void {
@@ -145,7 +146,7 @@ it('leaves out the secret of an endpoint that moves while the export runs', func
         ->and(array_column($export['webhook_endpoints']['rows'], 'public_id'))->not->toContain($newSecretPublicId);
 });
 
-it('reads the final guard from the writer, not from a replica that has not seen the move', function (): void {
+it('reads claim capacity and the final organisation check from the writer', function (int $concurrency): void {
     // Start the suite's own transaction first, so the split connection below stays outside it.
     DB::select('select 1');
 
@@ -166,20 +167,34 @@ it('reads the final guard from the writer, not from a replica that has not seen 
 
     try {
         $delivery = movedEndpointDelivery(MOVE_ORGANISATION, MOVE_ORGANISATION);
-        $store = app(DatabaseDeliveryStore::class);
-        expect($store->claim($delivery->id, 60, 10))->not->toBeNull();
+        $delivery->endpoint->forceFill(['max_concurrency' => $concurrency])->save();
+        app(WebhookDeliveryCoordinator::class)->dispatch(
+            new WebhookMessage('msg_backlog', 'person.updated', new DateTimeImmutable, []),
+            organisationId: MOVE_ORGANISATION,
+        );
+        $backlog = $delivery->endpoint->deliveries()->where('event_id', 'msg_backlog')->sole();
+        $free = movedEndpointDelivery(null, null);
 
-        // The replica is a copy taken before the move, as a lagging one would be.
+        // The replica has both endpoints' backlogs but has not seen the lease.
         copy($writerPath, $replicaPath);
-        DB::connection('outbound_split')->table('webhook_endpoints')->update(['organisation_id' => MOVE_OTHER_ORGANISATION]);
-        DB::connection('outbound_split')->forgetRecordModificationState();
+        $store = app(DatabaseDeliveryStore::class);
+        $claim = $store->claim($delivery->id, 60, 10);
+        expect($claim)->not->toBeNull();
 
-        expect(DB::connection('outbound_split')->table('webhook_endpoints')->value('organisation_id'))->toBe(MOVE_ORGANISATION)
-            ->and($store->isSendable($delivery->id))->toBeFalse();
+        $connection = DB::connection('outbound_split');
+        $connection->forgetRecordModificationState();
+        expect($connection->table('webhook_deliveries')->where('id', $delivery->id)->value('claimed_until'))->toBeNull()
+            ->and($store->dueCandidates($concurrency, 10))->toBe($concurrency === 1 ? [$free->id] : [$backlog->id, $free->id]);
+
+        $connection->table('webhook_endpoints')->where('id', $delivery->endpoint_id)->update(['organisation_id' => MOVE_OTHER_ORGANISATION]);
+        $connection->forgetRecordModificationState();
+
+        expect($connection->table('webhook_endpoints')->where('id', $delivery->endpoint_id)->value('organisation_id'))->toBe(MOVE_ORGANISATION)
+            ->and($store->isSendable($claim))->toBeFalse();
     } finally {
         config()->set('database.default', $suiteConnection);
         DB::purge('outbound_split');
         @unlink($writerPath);
         @unlink($replicaPath);
     }
-});
+})->with(['saturated endpoint' => 1, 'one free slot' => 2]);
