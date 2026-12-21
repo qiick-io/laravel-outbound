@@ -78,6 +78,15 @@ it('caps a far-future date like a large delay', function (): void {
     expect(RetryAfter::parse('Fri, 31 Dec 9999 23:59:59 GMT', retryAfterNow()))->toBe(RetrySchedule::maxDelaySeconds());
 });
 
+it('distinguishes a delivery delay at the ceiling from one above it', function (string $headerValue, int $seconds): void {
+    expect(RetryAfter::parseForDelivery($headerValue, retryAfterNow()))->toBe($seconds);
+})->with([
+    'exactly 30 days' => ['2592000', RetrySchedule::maxDelaySeconds()],
+    'numeric delay above 30 days' => ['2592600', RetrySchedule::maxDelaySeconds() + 1],
+    'unrepresentable numeric delay' => [str_repeat('9', 400), RetrySchedule::maxDelaySeconds() + 1],
+    'HTTP-date above 30 days' => ['Thu, 24 Dec 2026 10:00:00 GMT', RetrySchedule::maxDelaySeconds() + 1],
+]);
+
 it('rounds a fractional "now" up so the wait is never shortened', function (): void {
     $now = new DateTimeImmutable('2026-11-23 10:00:00.250', new DateTimeZone('UTC'));
 

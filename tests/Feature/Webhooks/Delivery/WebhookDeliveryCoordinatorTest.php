@@ -37,6 +37,7 @@ use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Retry\RetryPolicy;
+use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Testing\FakeHostResolver;
 use Qiick\Outbound\Tests\Support\RecordingTransferHandler;
@@ -478,6 +479,46 @@ it('waits at least the Retry-After of a 503', function (): void {
         ->and(WebhookDeliveryAttempt::query()->sole()->retry_after_seconds)->toBe(120);
 });
 
+it('waits from receipt only for a positive Retry-After on an overload response', function (int $status, ?string $retryAfter, string $nextAttemptAt): void {
+    deliveryEndpoint();
+    $this->transfer->respond($status, $retryAfter === null ? [] : ['Retry-After' => $retryAfter]);
+    $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard($this->hostResolver),
+        $this->app->make(OutboundHttpLimits::class),
+        $this->clock,
+        function ($request, array $options) {
+            CarbonImmutable::setTestNow('2026-11-23 10:00:07.250');
+
+            return ($this->transfer)($request, $options);
+        },
+    ));
+    coordinator()->dispatch(invoicePaidMessage());
+
+    expect(coordinator()->work(1))->toBe(1)
+        ->and(onlyDelivery()->next_attempt_at?->toDateTimeString())->toBe($nextAttemptAt);
+})->with([
+    'full delay from fractional receipt time' => [503, '120', '2026-11-23 10:02:08'],
+    'shortest positive floor' => [503, '1', '2026-11-23 10:00:13'],
+    'zero delay' => [503, '0', '2026-11-23 10:00:05'],
+    'missing delay' => [503, null, '2026-11-23 10:00:05'],
+    'ordinary failure status' => [500, '120', '2026-11-23 10:00:05'],
+]);
+
+it('exhausts a Retry-After beyond the 30 day ceiling without shortening it', function (int $configuredCap, string $retryAfter): void {
+    config()->set('outbound.webhooks.retry_after_cap_seconds', $configuredCap);
+    deliveryEndpoint();
+    $this->transfer->respond(503, ['Retry-After' => $retryAfter]);
+    coordinator()->dispatch(invoicePaidMessage());
+
+    expect(coordinator()->work(1))->toBe(1)
+        ->and(onlyDelivery()->exhausted_reason)->toBe(WebhookExhaustedReasonEnum::RetryAfterExceedsCap)
+        ->and(onlyDelivery()->next_attempt_at)->toBeNull();
+})->with([
+    'decimal delay over the configured cap' => [RetrySchedule::maxDelaySeconds(), '2592001'],
+    'HTTP-date over the hard ceiling' => [PHP_INT_MAX, 'Thu, 24 Dec 2026 10:00:00 GMT'],
+]);
+
 it('stops automatic retries when Retry-After exceeds the cap, and on 410 Gone', function (int $httpStatus, array $headers, WebhookExhaustedReasonEnum $reason, string $errorCode): void {
     config()->set('outbound.webhooks.retry_after_cap_seconds', 3600);
     $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
@@ -638,6 +679,28 @@ it('skips the oldest endpoint with zero concurrency so a limit of one still serv
         ->and($paused->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
+it('uses only free concurrency so a leased endpoint cannot block another in a limited batch', function (int $concurrency, int $limit): void {
+    $busy = deliveryEndpoint(['max_concurrency' => $concurrency]);
+
+    foreach (['msg_leased', 'msg_busy_first', 'msg_busy_second'] as $messageId) {
+        coordinator()->dispatch(invoicePaidMessage($messageId));
+    }
+
+    $store = app(DatabaseDeliveryStore::class);
+    expect($store->claim($busy->deliveries()->where('event_id', 'msg_leased')->sole()->id, 60, 2))->not->toBeNull();
+    $busy->subscriptions()->delete();
+
+    CarbonImmutable::setTestNow('2026-11-23 10:00:05');
+    $free = deliveryEndpoint(['url' => 'https://other.example.com/receive']);
+    coordinator()->dispatch(invoicePaidMessage('msg_free'));
+
+    expect(coordinator()->work($limit))->toBe($limit)
+        ->and($free->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+})->with([
+    'saturated endpoint' => [1, 1],
+    'one free slot' => [2, 2],
+]);
+
 it('takes a delivery back once a crashed worker\'s lease expires', function (): void {
     deliveryEndpoint();
     coordinator()->dispatch(invoicePaidMessage());
@@ -794,6 +857,51 @@ it('drops its result when another worker recorded this attempt after the lease r
         ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Pending)
         ->and(onlyDelivery()->claimed_until)->not->toBeNull()
         ->and(WebhookEndpoint::query()->sole()->last_success_at)->toBeNull();
+});
+
+it('keeps the replacement lease and its successful result when an older lease reports failure first', function (): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    $store = app(DatabaseDeliveryStore::class);
+    $deliveryId = onlyDelivery()->id;
+    $expiredClaim = $store->claim($deliveryId, 1, 2);
+    expect($expiredClaim)->not->toBeNull();
+
+    CarbonImmutable::setTestNow('2026-11-23 10:00:01');
+    expect($store->isSendable($expiredClaim))->toBeFalse();
+    $replacementClaim = $store->claim($deliveryId, 60, 2);
+    expect($replacementClaim)->not->toBeNull()
+        ->and($store->isSendable($expiredClaim))->toBeFalse()
+        ->and($store->isSendable($replacementClaim))->toBeTrue();
+
+    $attemptedAt = CarbonImmutable::now('UTC');
+    $attempt = [
+        'attempt' => 1,
+        'webhook_timestamp' => $attemptedAt->getTimestamp(),
+        'signature_schemes' => 'v1',
+        'attempted_at' => $attemptedAt,
+    ];
+    $recordedOldFailure = $store->recordAttempt(
+        $expiredClaim,
+        [...$attempt, 'status' => WebhookAttemptStatusEnum::Failed, 'http_status' => 500],
+        ['status' => WebhookDeliveryStatusEnum::Pending, 'next_attempt_at' => $attemptedAt->addSecond()],
+        false,
+        true,
+    );
+    $recordedCurrentSuccess = $store->recordAttempt(
+        $replacementClaim,
+        [...$attempt, 'status' => WebhookAttemptStatusEnum::Delivered, 'http_status' => 200],
+        ['status' => WebhookDeliveryStatusEnum::Delivered, 'next_attempt_at' => null, 'delivered_at' => $attemptedAt],
+        true,
+        true,
+    );
+    CarbonImmutable::setTestNow('2026-11-23 10:00:02');
+
+    expect($recordedOldFailure)->toBeFalse()
+        ->and($recordedCurrentSuccess)->toBeTrue()
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and(WebhookDeliveryAttempt::query()->sole()->http_status)->toBe(200)
+        ->and(coordinator()->work(1))->toBe(0);
 });
 
 it('honours the receiver Retry-After floor on a rate-limited delivery', function (): void {

@@ -24,7 +24,7 @@ SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products
 
 ## Status
 
-**`1.0.0-rc.2`** is the latest release candidate for 1.0. The documented public API
+**`1.0.0-rc.3`** is the latest release candidate for 1.0. The documented public API
 and published migrations freeze at the candidate. Check the
 [upgrade guide](UPGRADING.md#to-100-rc2) before updating an existing install.
 
@@ -384,20 +384,23 @@ schedule above, and a retry 24 h away survives a queue loss.
   delivery at once (`exhausted`, `gone`) and disables the endpoint (see
   [Auto-disable](#auto-disable)).
 - **Retry-After** (429, 502, 503, 504): jitter is applied to the schedule
-  first, then the retry never comes before the header's delay, plus up to
-  min(jitter, delay / 2). A delay above `retry_after_cap_seconds` (24 h) stops
-  automatic retries (`exhausted`, `retry_after_exceeds_cap`) instead of being
-  shortened; values above 30 days read as 30 days, so a cap above that is
-  never reached. Only the first `Retry-After` counts. All three HTTP-date
-  formats are read (`RetryAfter::parse()`).
+  first, then the retry waits at least the header's delay from receipt of the
+  response, plus up to min(jitter, delay / 2). A delay above
+  `retry_after_cap_seconds` (24 h by
+  default, at most 30 days) stops automatic retries with
+  `retry_after_exceeds_cap`. Attempts record delays beyond 30 days as
+  2,592,001 seconds to indicate they exceeded the limit. The public
+  `RetryAfter::parse()` helper still returns at most 30 days. Only the first
+  `Retry-After` counts. The worker accepts all three HTTP-date formats.
 - **Concurrency and fairness:** at most the endpoint's `max_concurrency`
   (`default_max_concurrency`, 2) attempts in flight per endpoint, across
-  workers and within `outbound.webhooks.max_concurrency`. Each delivery is leased atomically just before its send, for the
-  chain deadline plus a minute, so overlapping runs never send one twice, and
-  a crashed worker's lease simply expires. A run takes at most each
-  endpoint's concurrency from its backlog, so one busy endpoint (or tenant)
-  cannot starve the others. Setting an endpoint's concurrency to zero pauses
-  new sends and leaves room in the batch for other endpoints.
+  workers and within `outbound.webhooks.max_concurrency`. Each delivery is
+  leased atomically before its send for the chain deadline plus a minute.
+  Once another worker takes over an expired lease, the previous worker's
+  result cannot change that delivery. A crash before the sender records the
+  receiver's response can still cause another attempt with the same webhook
+  ID. Each batch uses the free slots at each endpoint. An endpoint with all
+  slots leased or with concurrency set to zero leaves room for other endpoints.
 - **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
   caps the attempts started for it in a fixed one-minute window; a delivery
