@@ -1,7 +1,7 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
     "name": "qiick/laravel-outbound",
-    "version": "1.0.0-rc.2",
+    "version": "1.0.0-rc.3",
     "description": "SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products.",
     "type": "library",
     "keywords": [
