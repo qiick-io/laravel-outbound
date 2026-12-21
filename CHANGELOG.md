@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2026-12-21
+
+### Upgrade notes
+
+- Fix negative retry settings, drain in-flight attempts and restart the delivery workers together. No schema migration is required. See [UPGRADING](UPGRADING.md#to-100-rc3).
+
 ### Fixed
 
 - Reject negative webhook retry jitter and Retry-After caps at boot. Both
@@ -691,7 +697,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.2...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.3...develop
+[1.0.0-rc.3]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
 [0.2.0-beta.5]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.4...v0.2.0-beta.5

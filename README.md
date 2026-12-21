@@ -24,7 +24,7 @@ SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products
 
 ## Status
 
-**`1.0.0-rc.2`** is the latest release candidate for 1.0. The documented public API
+**`1.0.0-rc.3`** is the latest release candidate for 1.0. The documented public API
 and published migrations freeze at the candidate. Check the
 [upgrade guide](UPGRADING.md#to-100-rc2) before updating an existing install.
 

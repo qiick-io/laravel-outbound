@@ -39,7 +39,10 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
-## Delivery workers after RC.2
+## To 1.0.0-rc.3
+
+From `1.0.0-rc.2`, run `composer update qiick/laravel-outbound`.
+No database migration is required.
 
 The package now refuses to boot if `outbound.webhooks.retry_jitter_seconds`
 or `outbound.webhooks.retry_after_cap_seconds` is negative. Check
@@ -49,7 +52,8 @@ rebuild the configuration cache before restarting workers.
 
 Let in-flight attempts finish and restart delivery workers together so every
 worker uses the lease ownership check when saving results. The existing
-`claimed_until` column serves as the lease version.
+`claimed_until` column serves as the lease version. If an endpoint is at
+capacity, it leaves room in the batch for other endpoints.
 
 Automatic `Retry-After` delays are limited by the lower of the configured
 `outbound.webhooks.retry_after_cap_seconds` and 30 days. A receiver delay
