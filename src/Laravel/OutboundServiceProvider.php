@@ -106,15 +106,12 @@ final class OutboundServiceProvider extends ServiceProvider
 
         $this->app->singleton(PinnedHttpClient::class, function (Application $app): PinnedHttpClient {
             $config = $app->make(ConfigRepository::class);
-            $egressProxy = $config->get('outbound.http.egress_proxy');
 
             return new PinnedHttpClient(
                 new HttpFactory,
                 $app->make(RemoteUrlGuard::class),
                 $app->make(OutboundHttpLimits::class),
-                // Only null or '' (an unset env variable) mean no proxy; any
-                // other value, a boolean or an array included, is refused.
-                egressProxy: $egressProxy === null || $egressProxy === '' ? null : EgressProxy::fromUrl(is_string($egressProxy) ? $egressProxy : ''),
+                egressProxy: $this->configuredEgressProxy($config),
                 events: $app->make(EventDispatcher::class),
                 defaultOptions: new HttpRequestOptions(
                     timeoutSeconds: $this->configInt($config, 'outbound.http.timeout_seconds'),
@@ -270,20 +267,15 @@ final class OutboundServiceProvider extends ServiceProvider
 
         $this->app->make(SecretRotator::class);
         $this->app->make(DatabaseDeliveryStore::class);
-        // Refuses an egress proxy that is not an http(s) proxy URL at boot.
-        $this->app->make(PinnedHttpClient::class);
+        // Validate the proxy without resolving the client or guard. A product
+        // provider may bind the resolver and metadata policy later in boot.
+        $this->configuredEgressProxy($config);
         // The other services are built on first use, after a test or a
         // product has changed the config or a binding; their values are
         // checked here against their shipped types and security limits.
         $this->assertConfigTypes($config);
         $this->webhookReplayToleranceSeconds($config);
-
-        // A failed attempt must be recordable after the request reaches the receiver.
-        foreach (['outbound.webhooks.retry_jitter_seconds', 'outbound.webhooks.retry_after_cap_seconds'] as $key) {
-            if ($this->configInt($config, $key) < 0) {
-                throw new InvalidArgumentException("{$key} must not be negative.");
-            }
-        }
+        $this->assertNumericRanges($config);
 
         // A disabled published default is harmless. Active settings must
         // be removed explicitly so a deployment cannot silently lose its format.
@@ -387,6 +379,57 @@ final class OutboundServiceProvider extends ServiceProvider
                 '?string' => $this->configValue($config, $key) === null ? null : $this->configString($config, $key),
             };
         }
+    }
+
+    /**
+     * Reject unusable defaults before a worker can send or record a delivery.
+     */
+    private function assertNumericRanges(ConfigRepository $config): void
+    {
+        $timeoutCeilingKey = 'outbound.http.max_timeout_seconds';
+        $connectTimeoutCeilingKey = 'outbound.http.max_connect_timeout_seconds';
+
+        foreach ([
+            $timeoutCeilingKey, $connectTimeoutCeilingKey, 'outbound.http.total_deadline_seconds',
+            'outbound.webhooks.max_payload_bytes', 'outbound.webhooks.max_signatures',
+        ] as $key) {
+            if ($this->configInt($config, $key) < 1) {
+                throw new InvalidArgumentException("{$key} must be at least 1.");
+            }
+        }
+
+        foreach ([
+            'outbound.http.timeout_seconds' => $timeoutCeilingKey,
+            'outbound.http.connect_timeout_seconds' => $connectTimeoutCeilingKey,
+            'outbound.webhooks.timeout_seconds' => $timeoutCeilingKey,
+        ] as $key => $ceilingKey) {
+            $value = $this->configInt($config, $key);
+            $maximum = $this->configInt($config, $ceilingKey);
+
+            if ($value < 1 || $value > $maximum) {
+                throw new InvalidArgumentException("{$key} must be between 1 and {$maximum}.");
+            }
+        }
+
+        foreach ([
+            'outbound.http.max_response_bytes', 'outbound.webhooks.default_max_concurrency',
+            'outbound.webhooks.secret_rotation_grace_seconds', 'outbound.webhooks.retry_jitter_seconds',
+            'outbound.webhooks.retry_after_cap_seconds',
+        ] as $key) {
+            if ($this->configInt($config, $key) < 0) {
+                throw new InvalidArgumentException("{$key} must not be negative.");
+            }
+        }
+    }
+
+    /**
+     * Only null and an empty environment value disable the dedicated proxy.
+     */
+    private function configuredEgressProxy(ConfigRepository $config): ?EgressProxy
+    {
+        $proxy = $config->get('outbound.http.egress_proxy');
+
+        return $proxy === null || $proxy === '' ? null : EgressProxy::fromUrl(is_string($proxy) ? $proxy : '');
     }
 
     /**

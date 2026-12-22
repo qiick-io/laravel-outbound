@@ -124,7 +124,7 @@ final class WebhookDeliveryCoordinator
      * @throws InvalidArgumentException when a scope is given without a scope
      *                                  column, or the subject or the
      *                                  organisation is not a UUID
-     * @throws WebhookException when the message cannot be encoded
+     * @throws WebhookException when the message cannot be encoded or exceeds the payload limit
      * @throws WebhookDeliveryStorageException when a row cannot be written
      */
     public function dispatch(WebhookMessage $message, ?string $scope = null, ?string $subjectPublicId = null, ?string $organisationId = null): Collection
@@ -138,6 +138,7 @@ final class WebhookDeliveryCoordinator
         }
 
         $body = $message->toPayloadJson();
+        $this->signer->assertPayloadSize($body);
         $createdDeliveries = new Collection;
 
         foreach ($this->store->subscribedEndpoints($message->type, $scope, $organisationId === null ? null : strtolower($organisationId)) as $endpoint) {
@@ -303,9 +304,11 @@ final class WebhookDeliveryCoordinator
         $responseReceivedAt = CarbonImmutable::now('UTC');
         // A missing header reads as '', which parses to null.
         $retryAfterSeconds = $response === null ? null : RetryAfter::parseForDelivery($this->firstHeaderValue($response, 'Retry-After'), $responseReceivedAt);
-        // The receiver's wait starts with its response. Round up for database
-        // timestamps stored in whole seconds so the wait cannot be shortened.
-        $retryFrom = ($retryAfterSeconds ?? 0) > 0 && RetryPolicy::isOverloadStatus($httpStatus)
+        $hasPreparationTimedOut = $outcome->status === WebhookAttemptStatusEnum::Refused && $outcome->errorCode === 'dns';
+        // Receiver-directed waits start with the response. A DNS refusal
+        // starts its wait once preparation ends, so slow lookups back off.
+        // Round up because the database stores whole seconds.
+        $retryFrom = $hasPreparationTimedOut || (($retryAfterSeconds ?? 0) > 0 && RetryPolicy::isOverloadStatus($httpStatus))
             ? $responseReceivedAt->ceilSecond()
             : $attemptedAt;
         $isSuccess = $outcome->status === WebhookAttemptStatusEnum::Delivered;
@@ -347,9 +350,9 @@ final class WebhookDeliveryCoordinator
         $isReceiverOutcome = $outcome->status !== WebhookAttemptStatusEnum::Refused;
 
         try {
-            return $this->store->recordAttempt($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome);
+            return $this->store->recordAttempt($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome, $hasPreparationTimedOut);
         } catch (Throwable) {
-            return $this->store->recordAttempt($delivery, [...$attemptAttributes, 'response_headers' => null, 'receiver_request_id' => null], $deliveryChanges, $isSuccess, $isReceiverOutcome);
+            return $this->store->recordAttempt($delivery, [...$attemptAttributes, 'response_headers' => null, 'receiver_request_id' => null], $deliveryChanges, $isSuccess, $isReceiverOutcome, $hasPreparationTimedOut);
         }
     }
 
@@ -592,12 +595,14 @@ final class WebhookDeliveryCoordinator
                 // being written, is not stopped; it cannot be recalled.
                 function () use ($delivery): void {
                     if (! $this->store->isSendable($delivery)) {
-                        throw new DeliveryNotSendableException;
+                        throw new DeliveryNotSendableException($this->store->hasOwnedExpiredClaim($delivery));
                     }
                 },
             );
-        } catch (DeliveryNotSendableException) {
-            return null;
+        } catch (DeliveryNotSendableException $exception) {
+            return $exception->hasOwnedLeaseExpired
+                ? $this->outcome(WebhookAttemptStatusEnum::Refused, 'dns', 'Webhook lease expired during address resolution.')
+                : null;
         } catch (UnsafeUrlException $exception) {
             return $this->outcome(WebhookAttemptStatusEnum::Refused, 'ssrf_refused', $exception->getMessage(), null, $secretPublicIds);
         } catch (InvalidArgumentException $exception) {

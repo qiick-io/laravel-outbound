@@ -12,9 +12,35 @@ use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Http\HttpRequestOptions;
 use Qiick\Outbound\Http\OutboundHttpException;
 use Qiick\Outbound\Http\OutboundHttpLimits;
+use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Testing\FakeHostResolver;
+
+it('redacts request data from exception stack arguments', function (): void {
+    $previous = ini_set('zend.exception_ignore_args', '0');
+    $client = PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']])),
+        new OutboundHttpLimits,
+        null,
+        static fn (RequestInterface $request) => PromiseCreate::rejectionFor(new ConnectException('Transport failure.', $request)),
+    );
+
+    try {
+        $client->send('POST', 'https://example.test/?token=trace-url-token', static function (OutboundRequest $request): void {
+            $request->withHeader('Authorization', 'trace-header-token')->asForm(['secret' => 'trace-form-token']);
+        });
+        test()->fail('Expected the simulated transport failure.');
+    } catch (OutboundHttpException $exception) {
+        $frames = array_column($exception->getTrace(), null, 'function');
+
+        expect($frames['send']['args'][1])->toBeInstanceOf(SensitiveParameterValue::class)
+            ->and($frames['dispatch']['args'][2])->toBeInstanceOf(SensitiveParameterValue::class);
+    } finally {
+        ini_set('zend.exception_ignore_args', (string) $previous);
+    }
+});
 
 /*
  * A webhook attempt records why the transport failed (standards review,

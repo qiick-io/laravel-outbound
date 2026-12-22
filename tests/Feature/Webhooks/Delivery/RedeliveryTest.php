@@ -101,6 +101,52 @@ function redeliveryUserId(?string $publicId = null): int
     ]);
 }
 
+it('retries the whole redelivery request when a scheduling update deadlocks', function (bool $isBulk): void {
+    $connection = DB::connection();
+    // Laravel retries the outer transaction. Release Testbench's transaction
+    // so the scheduler owns it just as it does in a standalone request.
+    $connection->rollBack(0);
+    $endpoint = redeliveryEndpoint();
+    $pending = sentDelivery($endpoint, 'msg_pending');
+    $exhausted = settledDelivery($endpoint, 'msg_exhausted', ['status' => 'exhausted']);
+    $deadlocks = 0;
+    $connection->beforeExecuting(static function (string $statement) use (&$deadlocks): void {
+        // Fail the settled update after the pending update has already run.
+        if ($deadlocks < 2 && str_starts_with($statement, 'update')
+            && str_contains($statement, 'redelivery_requests') && str_contains($statement, 'max_attempts')) {
+            $deadlocks++;
+
+            throw new PDOException('Deadlock found when trying to get lock', 40001);
+        }
+    });
+
+    try {
+        $coordinator = app(WebhookDeliveryCoordinator::class);
+
+        if ($isBulk) {
+            expect($coordinator->redeliverRange(
+                $endpoint,
+                CarbonImmutable::parse('2026-11-23 00:00:00', 'UTC'),
+                CarbonImmutable::parse('2026-11-24 00:00:00', 'UTC'),
+                [WebhookDeliveryStatusEnum::Pending, WebhookDeliveryStatusEnum::Exhausted],
+            ))->toBe(2);
+        } else {
+            expect($coordinator->redeliver($exhausted))->toBeTrue();
+        }
+
+        expect($deadlocks)->toBe(2)
+            ->and($pending->refresh()->redelivery_requests)->toBe($isBulk ? 1 : 0)
+            ->and($exhausted->refresh()->redelivery_requests)->toBe(1)
+            ->and($exhausted->status)->toBe(WebhookDeliveryStatusEnum::Pending);
+        Event::assertDispatchedTimes(WebhookRedeliveryRequestedEvent::class, 1);
+    } finally {
+        $endpoint->deliveries()->delete();
+        $endpoint->subscriptions()->delete();
+        $endpoint->secrets()->delete();
+        $endpoint->forceDelete();
+    }
+})->with(['single delivery' => [false], 'bulk range' => [true]]);
+
 it('redelivers an exhausted delivery with the same webhook-id, a fresh timestamp and its own attempt', function (): void {
     $endpoint = redeliveryEndpoint();
     $delivery = settledDelivery($endpoint, 'msg_1', ['status' => 'exhausted', 'exhausted_reason' => 'max_attempts', 'max_attempts' => 10]);

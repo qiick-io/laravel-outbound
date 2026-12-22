@@ -37,7 +37,7 @@ final class OutboundRequest
     /**
      * @param  array<string, string>  $headers
      */
-    public function withHeaders(array $headers): self
+    public function withHeaders(#[\SensitiveParameter] array $headers): self
     {
         foreach ($headers as $name => $value) {
             // A numeric name arrives as an integer array key.
@@ -47,7 +47,7 @@ final class OutboundRequest
         return $this;
     }
 
-    public function withHeader(string $name, string $value): self
+    public function withHeader(string $name, #[\SensitiveParameter] string $value): self
     {
         $this->assertHeaderAllowed($name);
         $this->headers[$name] = $value;
@@ -58,7 +58,7 @@ final class OutboundRequest
     /**
      * @param  array<string, scalar|null>  $query
      */
-    public function withQuery(array $query): self
+    public function withQuery(#[\SensitiveParameter] array $query): self
     {
         foreach ($query as $key => $value) {
             $this->query[$key] = $value;
@@ -77,7 +77,7 @@ final class OutboundRequest
         return $this->withHeader('Content-Type', $value);
     }
 
-    public function withBody(string $body, ?string $contentType = null): self
+    public function withBody(#[\SensitiveParameter] string $body, ?string $contentType = null): self
     {
         $this->body = ['type' => 'raw', 'payload' => $body, 'contentType' => $contentType];
 
@@ -91,7 +91,7 @@ final class OutboundRequest
     /**
      * @param  array<string, mixed>  $data
      */
-    public function asJson(array $data): self
+    public function asJson(#[\SensitiveParameter] array $data): self
     {
         $this->body = ['type' => 'json', 'payload' => $data, 'contentType' => 'application/json'];
 
@@ -101,7 +101,7 @@ final class OutboundRequest
     /**
      * @param  array<string, mixed>  $data
      */
-    public function asForm(array $data): self
+    public function asForm(#[\SensitiveParameter] array $data): self
     {
         $this->body = ['type' => 'form', 'payload' => $data, 'contentType' => 'application/x-www-form-urlencoded'];
 
@@ -111,7 +111,7 @@ final class OutboundRequest
     /**
      * @param  list<array<string, mixed>>  $data  the parts, as Guzzle's `multipart` option takes them
      */
-    public function asMultipart(array $data): self
+    public function asMultipart(#[\SensitiveParameter] array $data): self
     {
         $this->body = ['type' => 'multipart', 'payload' => $data, 'contentType' => null];
 
@@ -133,7 +133,7 @@ final class OutboundRequest
     /**
      * @param  array{headers: array<string, string>, query: array<string, scalar|null>, body: array{type: string, payload: mixed, contentType: ?string}|null}  $snapshot
      */
-    public static function fromSnapshot(array $snapshot): self
+    public static function fromSnapshot(#[\SensitiveParameter] array $snapshot): self
     {
         $request = new self;
         $request->withHeaders($snapshot['headers']);
@@ -167,7 +167,7 @@ final class OutboundRequest
         }
     }
 
-    private static function stringPayload(mixed $payload, string $label): string
+    private static function stringPayload(#[\SensitiveParameter] mixed $payload, string $label): string
     {
         if (! is_string($payload)) {
             throw new InvalidArgumentException($label.' body must be a string.');
@@ -179,7 +179,7 @@ final class OutboundRequest
     /**
      * @return array<string, mixed>
      */
-    private static function stringKeyedArray(mixed $payload, string $label): array
+    private static function stringKeyedArray(#[\SensitiveParameter] mixed $payload, string $label): array
     {
         if (! is_array($payload)) {
             throw new InvalidArgumentException($label.' body must be an array.');
@@ -201,7 +201,7 @@ final class OutboundRequest
     /**
      * @return list<array<string, mixed>>
      */
-    private static function multipartParts(mixed $payload): array
+    private static function multipartParts(#[\SensitiveParameter] mixed $payload): array
     {
         if (! is_array($payload) || ! array_is_list($payload)) {
             throw new InvalidArgumentException('Multipart body must be a list of parts.');

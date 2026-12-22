@@ -5,7 +5,7 @@
 | Version | Security fixes | Supported until |
 | --- | --- | --- |
 | `1.x` (first stable line, from `1.0.0`) | Yes, as a patch release. | Set at the 1.0.0 release. |
-| `1.0.0-rc.3` and `develop` | Fixed in the next candidate or stable release. | None: not a supported line. |
+| `1.0.0-rc.4` and `develop` | Fixed in the next candidate or stable release. | None: not a supported line. |
 | `0.x` | No: upgrade to the latest release. | Ended. |
 
 The end date of a major line is published here as a calendar date when the

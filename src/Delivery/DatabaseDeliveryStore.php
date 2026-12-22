@@ -37,8 +37,8 @@ final class DatabaseDeliveryStore
 {
     private const MAX_PAYLOAD_RETENTION_DAYS = 30;
 
-    /** A claim can race with attempt recording or erasure over the same rows. */
-    private const CLAIM_TRANSACTION_ATTEMPTS = 3;
+    /** A delivery write can race with another worker or an erasure. */
+    private const DELIVERY_TRANSACTION_ATTEMPTS = 3;
 
     /** Attempts are stored in an unsigned tiny integer. */
     private const MAX_STORED_ATTEMPTS = 255;
@@ -247,11 +247,19 @@ final class DatabaseDeliveryStore
      */
     public function claim(int $deliveryId, int $leaseSeconds, int $defaultMaxConcurrency): ?WebhookDelivery
     {
+        // Resolve the endpoint before opening the transaction. An unlocked
+        // subquery in the endpoint lock can open an InnoDB snapshot while
+        // another worker still holds the slot.
+        $endpointId = WebhookDelivery::onWriteConnection()->whereKey($deliveryId)->value('endpoint_id');
+
+        if ($endpointId === null) {
+            return null;
+        }
+
         /** @var WebhookDelivery|null $claimedDelivery Laravel 12 types transaction() as mixed. */
-        $claimedDelivery = WebhookDelivery::query()->getConnection()->transaction(function () use ($deliveryId, $leaseSeconds, $defaultMaxConcurrency): ?WebhookDelivery {
-            $now = CarbonImmutable::now('UTC');
+        $claimedDelivery = WebhookDelivery::query()->getConnection()->transaction(function () use ($endpointId, $deliveryId, $leaseSeconds, $defaultMaxConcurrency): ?WebhookDelivery {
             $endpoint = WebhookEndpoint::query()
-                ->whereKey(WebhookDelivery::query()->whereKey($deliveryId)->select('endpoint_id'))
+                ->whereKey($endpointId)
                 ->where('is_active', true)
                 ->lockForUpdate()
                 ->first();
@@ -260,19 +268,30 @@ final class DatabaseDeliveryStore
                 return null;
             }
 
-            $leasedCount = self::withActiveLease(WebhookDelivery::query(), $now)
-                ->where('endpoint_id', $endpoint->id)
-                ->count();
-
+            $now = CarbonImmutable::now('UTC');
+            $concurrency = $this->concurrencyOf($endpoint, $defaultMaxConcurrency);
             $attemptsLeft = self::attemptsLeftInWindow($endpoint, $now);
 
-            if ($leasedCount >= $this->concurrencyOf($endpoint, $defaultMaxConcurrency) || $attemptsLeft === 0) {
+            if ($concurrency === 0 || $attemptsLeft === 0) {
+                return null;
+            }
+
+            // This first snapshot read sees the leases committed by the
+            // previous endpoint lock holder. Capacity checks need no locks
+            // on the deliveries themselves.
+            $lastSlotLease = self::withActiveLease(WebhookDelivery::query(), $now)
+                ->where('endpoint_id', $endpoint->id)
+                ->offset($concurrency - 1)
+                ->first(['id']);
+
+            if ($lastSlotLease !== null) {
                 return null;
             }
 
             $isNewWindow = self::isNewWindow($endpoint, $now);
 
             $leasedRows = $this->claimable(WebhookDelivery::query()->whereKey($deliveryId), $now)
+                ->where('endpoint_id', $endpoint->id)
                 ->where('next_attempt_at', '<=', $now)
                 // The asker this attempt is for, on the row where the eraser
                 // can still unlink them while the attempt is on the wire.
@@ -294,7 +313,7 @@ final class DatabaseDeliveryStore
             }
 
             return WebhookDelivery::query()->findOrFail($deliveryId)->setRelation('endpoint', $endpoint);
-        }, attempts: self::CLAIM_TRANSACTION_ATTEMPTS);
+        }, attempts: self::DELIVERY_TRANSACTION_ATTEMPTS);
 
         return $claimedDelivery;
     }
@@ -309,8 +328,25 @@ final class DatabaseDeliveryStore
     {
         $now = CarbonImmutable::now('UTC');
 
-        return self::withEndpointInItsOrganisation(self::withActiveLease(WebhookDelivery::onWriteConnection(), $now))
+        return $delivery->claimed_until?->gt($now) === true && $this->hasLiveClaim($delivery, $now);
+    }
+
+    /**
+     * An overdue worker can record a refusal only if its lease version is
+     * still current and the delivery is still eligible.
+     */
+    public function hasOwnedExpiredClaim(WebhookDelivery $delivery): bool
+    {
+        $now = CarbonImmutable::now('UTC');
+
+        return $delivery->claimed_until?->lte($now) === true && $this->hasLiveClaim($delivery, $now);
+    }
+
+    private function hasLiveClaim(WebhookDelivery $delivery, CarbonImmutable $now): bool
+    {
+        return self::withEndpointInItsOrganisation(WebhookDelivery::onWriteConnection())
             ->whereKey($delivery->id)
+            ->where('status', WebhookDeliveryStatusEnum::Pending->value)
             ->where('claimed_until', $delivery->claimed_until)
             ->whereNotNull('payload')
             ->where('payload_expires_at', '>', $now)
@@ -328,12 +364,17 @@ final class DatabaseDeliveryStore
      *                                   (signing, SSRF guard, internal error):
      *                                   it says nothing about the receiver, so
      *                                   the streak stays as it is
+     * @param  bool  $shouldRequireLiveDelivery  a preparation refusal only counts while it can still be retried
      * @return bool whether the attempt was recorded
      */
-    public function recordAttempt(WebhookDelivery $delivery, array $attemptAttributes, array $deliveryChanges, bool $isSuccess, bool $isReceiverOutcome): bool
+    public function recordAttempt(WebhookDelivery $delivery, array $attemptAttributes, array $deliveryChanges, bool $isSuccess, bool $isReceiverOutcome, bool $shouldRequireLiveDelivery = false): bool
     {
         /** @var bool $isRecorded Laravel 12 types transaction() as mixed. */
-        $isRecorded = WebhookDelivery::query()->getConnection()->transaction(function () use ($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome): bool {
+        $isRecorded = WebhookDelivery::query()->getConnection()->transaction(function () use ($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome, $shouldRequireLiveDelivery): bool {
+            // Claims take the endpoint lock first. Match that order when
+            // recording an attempt and updating the endpoint's streak.
+            WebhookEndpoint::withTrashed()->whereKey($delivery->endpoint_id)->lockForUpdate()->first(['id']);
+
             // A replacement sets a later deadline. Lock only if the lease
             // version still matches, even if its owner finished after expiry.
             $storedDelivery = WebhookDelivery::query()
@@ -351,6 +392,10 @@ final class DatabaseDeliveryStore
             // Cancelled while it was sent (the eraser cancels a person's
             // pending deliveries): it stays cancelled, with no attempt row.
             if ($storedDelivery->status === WebhookDeliveryStatusEnum::Cancelled) {
+                return false;
+            }
+
+            if ($shouldRequireLiveDelivery && ! $this->hasLiveClaim($delivery, CarbonImmutable::now('UTC'))) {
                 return false;
             }
 
@@ -385,7 +430,7 @@ final class DatabaseDeliveryStore
             }
 
             return true;
-        });
+        }, attempts: self::DELIVERY_TRANSACTION_ATTEMPTS);
 
         return $isRecorded;
     }
@@ -475,7 +520,7 @@ final class DatabaseDeliveryStore
                 ]);
 
             return $pendingCount + $settledCount;
-        });
+        }, attempts: self::DELIVERY_TRANSACTION_ATTEMPTS);
 
         return $scheduledCount;
     }

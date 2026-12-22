@@ -44,6 +44,7 @@ use Qiick\Outbound\Tests\Support\RecordingTransferHandler;
 use Qiick\Outbound\Webhooks\SecretRotator;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
+use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
 
@@ -117,6 +118,53 @@ function onlyDelivery(): WebhookDelivery
 {
     return WebhookDelivery::query()->sole();
 }
+
+it('checks the encoded webhook byte limit before persisting a delivery', function (bool $isOversized): void {
+    $message = invoicePaidMessage();
+    config()->set('outbound.webhooks.max_payload_bytes', strlen($message->toPayloadJson()) - (int) $isOversized);
+    deliveryEndpoint();
+
+    if ($isOversized) {
+        expect(fn () => coordinator()->dispatch($message))->toThrow(WebhookException::class, 'payload exceeds')
+            ->and(WebhookDelivery::query()->count())->toBe(0);
+    } else {
+        expect(coordinator()->dispatch($message)->sole()->payload)->toBe($message->toPayloadJson());
+    }
+})->with(['one byte over' => true, 'exact size' => false]);
+
+it('backs off and exhausts when resolution repeatedly outlasts the claim', function (): void {
+    $endpoint = deliveryEndpoint(['max_attempts' => 2]);
+    $resolver = new class implements HostResolverContract
+    {
+        public function resolve(string $host): array
+        {
+            CarbonImmutable::setTestNow(CarbonImmutable::now('UTC')->addSeconds(91));
+
+            return ['93.184.216.34'];
+        }
+    };
+    $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
+        new HttpFactory, new RemoteUrlGuard($resolver), app(OutboundHttpLimits::class), $this->clock, $this->transfer,
+    ));
+    coordinator()->dispatch(invoicePaidMessage());
+
+    expect(coordinator()->work(1))->toBe(1);
+    $delivery = onlyDelivery();
+    $attempt = WebhookDeliveryAttempt::query()->sole();
+
+    expect($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
+        ->and($attempt->error_code)->toBe('dns')
+        ->and($delivery->next_attempt_at?->greaterThan(CarbonImmutable::now('UTC')))->toBeTrue()
+        ->and(coordinator()->work(1))->toBe(0);
+
+    CarbonImmutable::setTestNow($delivery->next_attempt_at);
+
+    expect(coordinator()->work(1))->toBe(1)
+        ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Exhausted)
+        ->and($delivery->attempts_count)->toBe(2)
+        ->and($endpoint->refresh()->consecutive_failures)->toBe(0)
+        ->and($this->transfer->requests)->toBeEmpty();
+});
 
 it('creates one pending delivery per active endpoint subscribed to the type or to every type', function (): void {
     $exact = deliveryEndpoint();
@@ -863,15 +911,23 @@ it('keeps the replacement lease and its successful result when an older lease re
     deliveryEndpoint();
     coordinator()->dispatch(invoicePaidMessage());
     $store = app(DatabaseDeliveryStore::class);
-    $deliveryId = onlyDelivery()->id;
+    $pending = onlyDelivery();
+    $deliveryId = $pending->id;
+    expect($store->isSendable($pending))->toBeFalse()
+        ->and($store->hasOwnedExpiredClaim($pending))->toBeFalse();
+
     $expiredClaim = $store->claim($deliveryId, 1, 2);
-    expect($expiredClaim)->not->toBeNull();
+    expect($expiredClaim)->not->toBeNull()
+        ->and($store->isSendable($expiredClaim))->toBeTrue()
+        ->and($store->hasOwnedExpiredClaim($expiredClaim))->toBeFalse();
 
     CarbonImmutable::setTestNow('2026-11-23 10:00:01');
-    expect($store->isSendable($expiredClaim))->toBeFalse();
+    expect($store->isSendable($expiredClaim))->toBeFalse()
+        ->and($store->hasOwnedExpiredClaim($expiredClaim))->toBeTrue();
     $replacementClaim = $store->claim($deliveryId, 60, 2);
     expect($replacementClaim)->not->toBeNull()
         ->and($store->isSendable($expiredClaim))->toBeFalse()
+        ->and($store->hasOwnedExpiredClaim($expiredClaim))->toBeFalse()
         ->and($store->isSendable($replacementClaim))->toBeTrue();
 
     $attemptedAt = CarbonImmutable::now('UTC');
@@ -888,6 +944,9 @@ it('keeps the replacement lease and its successful result when an older lease re
         false,
         true,
     );
+    // The replacement already sent its request. Body expiry only prevents
+    // preparation refusals from counting and must preserve a receiver result.
+    onlyDelivery()->forceFill(['payload_expires_at' => $attemptedAt])->save();
     $recordedCurrentSuccess = $store->recordAttempt(
         $replacementClaim,
         [...$attempt, 'status' => WebhookAttemptStatusEnum::Delivered, 'http_status' => 200],
@@ -903,6 +962,41 @@ it('keeps the replacement lease and its successful result when an older lease re
         ->and(WebhookDeliveryAttempt::query()->sole()->http_status)->toBe(200)
         ->and(coordinator()->work(1))->toBe(0);
 });
+
+it('drops a preparation refusal if its delivery stops being eligible before recording', function (array $changes): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    $store = app(DatabaseDeliveryStore::class);
+    $claim = $store->claim(onlyDelivery()->id, 1, 2);
+    expect($claim)->not->toBeNull();
+    CarbonImmutable::setTestNow('2026-11-23 10:00:01');
+    expect($store->hasOwnedExpiredClaim($claim))->toBeTrue();
+
+    onlyDelivery()->forceFill($changes)->save();
+    $attemptedAt = CarbonImmutable::now('UTC');
+
+    expect($store->hasOwnedExpiredClaim($claim))->toBeFalse()
+        ->and($store->recordAttempt(
+            $claim,
+            [
+                'attempt' => 1,
+                'webhook_timestamp' => $attemptedAt->getTimestamp(),
+                'signature_schemes' => 'v1',
+                'attempted_at' => $attemptedAt,
+                'status' => WebhookAttemptStatusEnum::Refused,
+                'error_code' => 'dns',
+            ],
+            ['status' => WebhookDeliveryStatusEnum::Pending, 'next_attempt_at' => $attemptedAt->addSecond()],
+            false,
+            false,
+            shouldRequireLiveDelivery: true,
+        ))->toBeFalse()
+        ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
+})->with([
+    'payload expires at this second' => [['payload_expires_at' => '2026-11-23 10:00:01']],
+    'payload was cleared' => [['payload' => null]],
+    'delivery was settled' => [['status' => WebhookDeliveryStatusEnum::Delivered]],
+]);
 
 it('honours the receiver Retry-After floor on a rate-limited delivery', function (): void {
     deliveryEndpoint();

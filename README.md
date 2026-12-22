@@ -24,7 +24,7 @@ SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products
 
 ## Status
 
-**`1.0.0-rc.3`** is the latest release candidate for 1.0. The documented public API
+**`1.0.0-rc.4`** is the latest release candidate for 1.0. The documented public API
 and published migrations freeze at the candidate. Check the
 [upgrade guide](UPGRADING.md#to-100-rc2) before updating an existing install.
 
@@ -54,10 +54,10 @@ The package supports a filtering egress proxy. Asymmetric Standard Webhooks
 Attackers who control a destination URL (webhook endpoint, IdP discovery URL,
 user-supplied fetch target) must not reach:
 
-- Cloud metadata (`169.254.169.254`, `fd00:ec2::254`, `100.100.100.200`,
-  `192.0.0.192`, `metadata` / `metadata.google.internal`)
-- Loopback, private, CGNAT, link-local, ULA, or unspecified addresses when
-  private hosts are disallowed
+- Known cloud metadata addresses and names, including Oracle Cloud and
+  Scaleway IPv6 addresses, even when private hosts are allowed
+- Loopback, private, CGNAT, link-local, ULA, unspecified and special-purpose
+  networks such as documentation ranges when private hosts are disallowed
 - IPv4-translated IPv6 addresses and transition prefixes (NAT64, 6to4, Teredo)
 - DNS-rebinding races (pin the checked address with `CURLOPT_CONNECT_TO` on
   every hop; redirects never use transport auto-follow)
@@ -75,8 +75,11 @@ endpoint's current `organisation_id` and any finer product scope.
 
 Encrypted columns protect confidentiality and integrity under the application
 key. The database is trusted to keep each encrypted value associated with its
-row. DNS resolution uses the deployment's resolver, whose latency can exceed the
-configured HTTP deadline. The [cryptography inventory](docs/cryptography.md)
+row. Endpoint URLs are stored in plaintext. Put credentials in encrypted
+endpoint headers. DNS resolution uses the deployment's resolver, whose latency
+can exceed the configured HTTP deadline. If resolution outlasts the delivery's
+lease, the worker refuses the send and backs off when it still owns the claim.
+The [cryptography inventory](docs/cryptography.md)
 describes the algorithms and key management in use.
 
 ## Requirements
@@ -129,7 +132,9 @@ browser redirects. Both guard entry points refuse raw ASCII control characters.
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
-`Contracts\MetadataPolicyContract`. The guard normalises
+`Contracts\MetadataPolicyContract`. Bind it in a provider's `register()` or
+`boot()` before first resolving `RemoteUrlGuard` or `PinnedHttpClient`.
+The same applies to a custom `HostResolverContract`. The guard normalises
 each entry (a lowercased name without its trailing dot, a canonical IP) and
 takes the union with its own list, so a policy can never unblock a host.
 
@@ -359,8 +364,9 @@ Schedule::command('outbound:work-deliveries')->everyFiveSeconds();
 ```
 
 `dispatch()` stores one pending delivery per active endpoint subscribed to the
-type (or to `*`), with the exact body every attempt signs; dispatching the same
-message again creates nothing. `outbound:work-deliveries` takes up to `--limit`
+type (or to `*`), with the exact body every attempt signs. It throws
+`WebhookException` before storing a body above `outbound.webhooks.max_payload_bytes`.
+Dispatching the same message again creates nothing. `outbound:work-deliveries` takes up to `--limit`
 (50) due deliveries, and with `--max-seconds` starts no attempt once that
 long has passed (an attempt on the wire finishes, so a run can overrun by one
 send); it leases each delivery on its own right before its send, signs
@@ -397,9 +403,11 @@ schedule above, and a retry 24 h away survives a queue loss.
   workers and within `outbound.webhooks.max_concurrency`. Each delivery is
   leased atomically before its send for the chain deadline plus a minute.
   Once another worker takes over an expired lease, the previous worker's
-  result cannot change that delivery. A crash before the sender records the
-  receiver's response can still cause another attempt with the same webhook
-  ID. Each batch uses the free slots at each endpoint. An endpoint with all
+  result cannot change that delivery. If DNS outlasts the lease while it
+  still belongs to this worker, the delivery records a refused `dns` attempt
+  and schedules a retry from the end of resolution. A crash before the sender
+  records the receiver's response can still cause another attempt with the same
+  webhook ID. Each batch uses the free slots at each endpoint. An endpoint with all
   slots leased or with concurrency set to zero leaves room for other endpoints.
 - **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
@@ -604,10 +612,10 @@ organisation's, so nothing is deleted. In one transaction it:
 
 - cancels every pending delivery whose `subject_public_id` is the person's
   public id or one of `$publicIds` (compared in lower case, as `dispatch()`
-  stores it), and drops the payload, its hash and the reference of every
+  stores it), and drops the payload, its hash, metadata and the reference of every
   delivery about them, delivered ones included (the erasure report is the
   evidence that remains);
-- clears receiver diagnostics (`response_headers` and `receiver_request_id`)
+- clears metadata and receiver diagnostics (`response_headers` and `receiver_request_id`)
   on every attempt of those deliveries, whoever
   triggered it;
 - nulls `created_by`, `next_attempt_triggered_by` and `triggered_by` where

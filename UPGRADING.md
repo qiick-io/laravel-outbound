@@ -61,6 +61,42 @@ above that limit exhausts delivery with `retry_after_exceeds_cap`.
 The worker measures accepted delays from receipt of the response. The public
 parser still caps its return value at 30 days.
 
+## To 1.0.0-rc.4
+
+From `1.0.0-rc.3`, run `composer update qiick/laravel-outbound`.
+No database migration is required.
+
+Let in-flight attempts finish and restart delivery workers together when
+upgrading. The existing schema supports these changes.
+
+- The package now refuses to boot when HTTP or webhook numeric limits are
+  unusable. Use positive HTTP and webhook timeouts within the configured
+  maximums. The timeout ceilings, total HTTP deadline, webhook payload byte
+  limit and signature limit must be positive. Response bytes, default webhook
+  concurrency, rotation grace, retry jitter and the Retry-After cap accept
+  zero. Rebuild the configuration cache before restarting workers.
+- Handle `WebhookException` from `dispatch()` if an event might exceed
+  `outbound.webhooks.max_payload_bytes` after JSON encoding. The worker
+  still applies the current limit to previously queued deliveries.
+- DNS that outlasts an owned lease now consumes an attempt and backs off from
+  the end of the lookup. Expect `refused` attempts with the `dns` code for
+  these cases.
+- Review destinations against the expanded address blocks. The guard always
+  refuses additional cloud metadata addresses and names, including Oracle
+  Cloud and Scaleway, AWS ECS and EKS, GCP IPv6 and the Azure wireserver,
+  even when private hosts are allowed. When private hosts are disallowed it
+  also refuses special-purpose networks such as the documentation ranges.
+  Bind a custom metadata policy and host resolver before the application's
+  first use of the guard or client.
+- Claims, attempt recording and erasure lock the endpoint before deliveries,
+  so endpoint concurrency and a single active primary during secret rotation
+  hold under MySQL repeatable-read isolation.
+- A single or bulk redelivery retries the scheduling transaction when a
+  transient deadlock interrupts it.
+- Erasure now clears metadata from deliveries about the person and from their
+  attempts. Export still returns the complete document as an array, so it
+  needs memory proportional to the exported content.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.

@@ -9,6 +9,7 @@ use DateTimeInterface;
 use DateTimeZone;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use JsonException;
@@ -58,6 +59,9 @@ final readonly class OutboundExporter
 
     /** Access-only data the package observed about the person. */
     public const string OBSERVED = 'observed';
+
+    /** Encrypted delivery bodies can be large even before they are decoded. */
+    private const int DELIVERY_BATCH_SIZE = 25;
 
     /**
      * Columns and scalar kinds of the three stores of `ErasureReport`.
@@ -145,9 +149,14 @@ final readonly class OutboundExporter
         try {
             $endpoints = $this->endpoints($connection, $userKey, $organisationId, $stores['webhook_endpoints']);
             $secretRows = $this->endpointSecretRows($connection, $endpoints, $userKey, $organisationId);
-            $deliverySubjects = $this->deliverySubjects($connection, $subjectPublicIds, $organisationId);
-            $deliveries = $this->deliveries($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_deliveries']);
-            $attempts = $this->attempts($connection, $userKey, array_keys($deliverySubjects), $organisationId, $stores['webhook_delivery_attempts']);
+            $deliveryRows = $this->deliveryRows(
+                $this->deliveries($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_deliveries']),
+                $userKey, $subjectPublicIds, $stores['webhook_deliveries'],
+            );
+            $attemptRows = $this->attemptRows(
+                $this->attempts($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_delivery_attempts']),
+                $userKey, $subjectPublicIds, $stores['webhook_delivery_attempts'],
+            );
         } catch (PDOException) {
             // Laravel errors interpolate every binding, which includes the
             // subject's ids. A failed read leaves no partial export behind.
@@ -156,8 +165,8 @@ final readonly class OutboundExporter
 
         return [
             'webhook_endpoints' => $this->store($stores['webhook_endpoints'], [...$this->endpointRows($endpoints), ...$secretRows]),
-            'webhook_deliveries' => $this->store($stores['webhook_deliveries'], $this->deliveryRows($deliveries, $userKey, $subjectPublicIds, $stores['webhook_deliveries'])),
-            'webhook_delivery_attempts' => $this->store($stores['webhook_delivery_attempts'], $this->attemptRows($attempts, $userKey, $deliverySubjects, $subjectPublicIds, $stores['webhook_delivery_attempts'])),
+            'webhook_deliveries' => $this->store($stores['webhook_deliveries'], $deliveryRows),
+            'webhook_delivery_attempts' => $this->store($stores['webhook_delivery_attempts'], $attemptRows),
         ];
     }
 
@@ -300,36 +309,17 @@ final readonly class OutboundExporter
     }
 
     /**
-     * Delivery id => lower-cased subject public id. The eraser uses the same
-     * set to decide which deliveries and attempts belong to the person.
-     *
-     * @param  list<string>  $subjectPublicIds
-     * @return array<int|string, string|null>
-     */
-    private function deliverySubjects(ConnectionInterface $connection, array $subjectPublicIds, ?string $organisationId): array
-    {
-        /** @var array<int|string, string|null> $subjects */
-        $subjects = $connection->table('webhook_deliveries')
-            ->whereIn('subject_public_id', $subjectPublicIds)
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
-            ->pluck('subject_public_id', 'id')
-            ->all();
-
-        return $subjects;
-    }
-
-    /**
      * The subject's deliveries plus the ones they asked to redeliver, whoever
      * the delivery is about.
      *
      * @param  list<string>  $subjectPublicIds
      * @param  StoreDefinition  $store
-     * @return list<stdClass>
+     * @return LazyCollection<int, stdClass>
      */
-    private function deliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, array $store): array
+    private function deliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, array $store): LazyCollection
     {
-        $deliveriesQuery = $connection->table('webhook_deliveries')
-            ->select($store['columns'])
+        return $connection->table('webhook_deliveries')
+            ->select(['id', ...$store['columns']])
             ->where(function (Builder $ownQuery) use ($subjectPublicIds, $userKey): void {
                 $ownQuery->whereIn('subject_public_id', $subjectPublicIds);
 
@@ -339,46 +329,39 @@ final readonly class OutboundExporter
                         ->orWhere('claimed_triggered_by', $userKey));
                 }
             })
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId));
-
-        /** @var list<stdClass> $deliveries */
-        $deliveries = $deliveriesQuery->get()->all();
-
-        return $deliveries;
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
+            ->lazyById(self::DELIVERY_BATCH_SIZE);
     }
 
     /**
      * The attempts the person triggered and every attempt of a delivery about
      * them, whoever triggered it: exactly the rows the eraser scrubs.
      *
-     * @param  list<int|string>  $deliveryIdsAboutThePerson
+     * @param  list<string>  $subjectPublicIds
      * @param  StoreDefinition  $store
-     * @return list<stdClass>
+     * @return LazyCollection<int, stdClass>
      */
-    private function attempts(ConnectionInterface $connection, ?int $userKey, array $deliveryIdsAboutThePerson, ?string $organisationId, array $store): array
+    private function attempts(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, array $store): LazyCollection
     {
-        $attemptsQuery = $connection->table('webhook_delivery_attempts')
-            ->select([...$store['columns'], 'delivery_id'])
+        $columns = array_map(static fn (string $column): string => "webhook_delivery_attempts.{$column}", $store['columns']);
+
+        return $connection->table('webhook_delivery_attempts')
+            ->join('webhook_deliveries', 'webhook_deliveries.id', '=', 'webhook_delivery_attempts.delivery_id')
+            ->select(['webhook_delivery_attempts.id', ...$columns, 'webhook_deliveries.subject_public_id'])
             ->where(fn (Builder $ownQuery): Builder => $ownQuery
-                ->whereIn('delivery_id', $deliveryIdsAboutThePerson)
-                ->when($userKey !== null, fn (Builder $query): Builder => $query->orWhere('triggered_by', $userKey)))
-            // An attempt belongs to its delivery's organisation.
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->whereIn('delivery_id', fn (Builder $deliveries): Builder => $deliveries
-                ->select('id')->from('webhook_deliveries')->where('organisation_id', $organisationId)));
-
-        /** @var list<stdClass> $attempts */
-        $attempts = $attemptsQuery->get()->all();
-
-        return $attempts;
+                ->whereIn('webhook_deliveries.subject_public_id', $subjectPublicIds)
+                ->when($userKey !== null, fn (Builder $query): Builder => $query->orWhere('webhook_delivery_attempts.triggered_by', $userKey)))
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_deliveries.organisation_id', $organisationId))
+            ->lazyById(column: 'webhook_delivery_attempts.id', alias: 'id');
     }
 
     /**
-     * @param  list<stdClass>  $deliveries
+     * @param  iterable<stdClass>  $deliveries
      * @param  list<string>  $subjectPublicIds
      * @param  StoreDefinition  $store
      * @return list<ExportRow>
      */
-    private function deliveryRows(array $deliveries, ?int $userKey, array $subjectPublicIds, array $store): array
+    private function deliveryRows(iterable $deliveries, ?int $userKey, array $subjectPublicIds, array $store): array
     {
         $rows = [];
 
@@ -408,22 +391,17 @@ final readonly class OutboundExporter
     }
 
     /**
-     * @param  list<stdClass>  $attempts
-     * @param  array<int|string, string|null>  $deliverySubjects
+     * @param  iterable<stdClass>  $attempts
      * @param  list<string>  $subjectPublicIds
      * @param  StoreDefinition  $store
      * @return list<ExportRow>
      */
-    private function attemptRows(array $attempts, ?int $userKey, array $deliverySubjects, array $subjectPublicIds, array $store): array
+    private function attemptRows(iterable $attempts, ?int $userKey, array $subjectPublicIds, array $store): array
     {
         $rows = [];
 
         foreach ($attempts as $attempt) {
-            $deliveryId = $this->recordId($attempt, 'delivery_id');
-            $storedSubject = $deliverySubjects[$deliveryId] ?? null;
-            $isAboutThePerson = is_string($storedSubject) && in_array(strtolower($storedSubject), $subjectPublicIds, true);
-
-            if (! $isAboutThePerson) {
+            if (! $this->isAboutSubject($attempt, $subjectPublicIds)) {
                 if ($this->matchesUserKey($attempt->triggered_by ?? null, $userKey)) {
                     $rows[] = $this->referenceRow('webhook_delivery_attempt', $attempt, 'triggered_attempt', $attempt->attempted_at ?? null, $attempt->created_at ?? null);
                 }
@@ -553,10 +531,10 @@ final readonly class OutboundExporter
     /**
      * @throws RuntimeException when the stored id is not usable; the message carries no value
      */
-    private function recordId(stdClass $record, string $column = 'id'): int|string
+    private function recordId(stdClass $record): int|string
     {
         /** @var mixed $value */
-        $value = $record->{$column} ?? null;
+        $value = $record->id ?? null;
 
         if (is_int($value) || (is_string($value) && $value !== '')) {
             return $value;

@@ -7,6 +7,7 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Support\ServiceProvider;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
@@ -385,6 +386,54 @@ it('gives the guard the metadata policy a product binds', function (): void {
 
     expect($result['ok'] ? null : $result['reason'])->toBe('Host is not allowed.');
 });
+
+it('uses outbound policies registered during product boot', function (): void {
+    $this->configBeforeBoot = ['outbound.ssrf.allow_private_hosts' => true];
+    $this->refreshApplication();
+    $this->app->register(new class($this->app) extends ServiceProvider
+    {
+        public function boot(): void
+        {
+            $this->app->instance(HostResolverContract::class, new FakeHostResolver(answers: [
+                'protected.example.test' => ['10.0.0.21'],
+                'public.example.test' => ['93.184.216.34'],
+            ]));
+            $this->app->instance(MetadataPolicyContract::class, new class implements MetadataPolicyContract
+            {
+                public function additionalMetadataHosts(): array
+                {
+                    return ['10.0.0.21'];
+                }
+            });
+        }
+    });
+
+    $guard = $this->app->make(RemoteUrlGuard::class);
+    expect($guard->tryAuthorize('https://10.0.0.21/')['ok'])->toBeFalse()
+        ->and($guard->authorize('https://public.example.test/')->pinnedAddress)->toBe('93.184.216.34')
+        ->and($guard->tryAuthorize('https://protected.example.test/')['ok'])->toBeFalse();
+});
+
+it('rejects invalid outbound numeric configuration at boot', function (string $key, int $value): void {
+    $this->configBeforeBoot = [$key => $value];
+
+    expect(fn () => $this->refreshApplication())->toThrow(InvalidArgumentException::class, $key);
+})->with([
+    ['outbound.http.timeout_seconds', 0],
+    ['outbound.http.timeout_seconds', 61],
+    ['outbound.http.connect_timeout_seconds', 0],
+    ['outbound.http.connect_timeout_seconds', 31],
+    ['outbound.http.total_deadline_seconds', 0],
+    ['outbound.http.max_timeout_seconds', 0],
+    ['outbound.http.max_connect_timeout_seconds', 0],
+    ['outbound.http.max_response_bytes', -1],
+    ['outbound.webhooks.timeout_seconds', 0],
+    ['outbound.webhooks.timeout_seconds', 61],
+    ['outbound.webhooks.max_payload_bytes', 0],
+    ['outbound.webhooks.max_signatures', 0],
+    ['outbound.webhooks.default_max_concurrency', -1],
+    ['outbound.webhooks.secret_rotation_grace_seconds', -1],
+]);
 
 it('registers the automatic disable notice listener and a default recipient binding', function (): void {
     $listeners = array_map(
