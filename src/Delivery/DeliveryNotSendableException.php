@@ -15,8 +15,5 @@ use RuntimeException;
  */
 final class DeliveryNotSendableException extends RuntimeException
 {
-    public function __construct(public readonly bool $hasOwnedLeaseExpired = false)
-    {
-        parent::__construct();
-    }
+    public function __construct(public readonly bool $hasOwnedLeaseExpired) {}
 }

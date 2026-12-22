@@ -520,7 +520,7 @@ final class DatabaseDeliveryStore
                 ]);
 
             return $pendingCount + $settledCount;
-        });
+        }, attempts: self::DELIVERY_TRANSACTION_ATTEMPTS);
 
         return $scheduledCount;
     }
