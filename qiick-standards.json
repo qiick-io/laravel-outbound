@@ -4,7 +4,7 @@
     "php": true,
     "erasure": true,
     "conventions": {
-        "adopted": ["F36", "F37", "F38", "F41", "F43", "F44", "F45"],
+        "adopted": ["F36", "F37", "F41", "F43", "F44", "F45"],
         "divergences": {
             "F9": {
                 "reason": "The command delegates to DatabaseDeliveryStore, where both retention operations already run in 500-row batches. PayloadRetentionTest observes three updates and three deletes for 1,001 expired deliveries. The checker only scans the command source for the limit.",
