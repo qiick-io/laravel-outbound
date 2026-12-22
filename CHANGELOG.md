@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `conventions.adopted` drops F38 until `SECURITY.md` records the 2028-03-17 support date at the 1.0.0 tag. The F38 divergence stays for the historical 0.1.x line.
+
 ## [1.0.0-rc.4] - 2026-12-22
 
 ### Upgrade notes
