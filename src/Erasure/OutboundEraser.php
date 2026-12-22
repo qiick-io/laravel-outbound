@@ -32,7 +32,7 @@ use SensitiveParameter;
  *   on the wire) and the attempts those sent
  *   (`triggered_by`);
  * - a delivery the product queued about them (`subject_public_id`, set at
- *   dispatch) loses its payload, its hash and the reference, and a pending one is
+ *   dispatch) loses its payload, its hash, metadata and the reference, and a pending one is
  *   cancelled, so it is never sent; the coordinator never records an attempt
  *   over a cancelled delivery, even one a worker claimed before the cancel.
  *
@@ -54,6 +54,9 @@ final readonly class OutboundEraser
     public const string DELETE = 'delete';
 
     public const string ANONYMISE = 'anonymise';
+
+    /** Keep every update comfortably below the smallest supported bind limit. */
+    private const int BATCH_SIZE = 500;
 
     public function __construct(private Dispatcher $events) {}
 
@@ -148,8 +151,12 @@ final readonly class OutboundEraser
             ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
             ->lockForUpdate()->pluck('id')->all();
 
-        if (! $isDryRun && $endpointIds !== []) {
-            $connection->table('webhook_endpoints')->whereIn('id', $endpointIds)->update(['created_by' => null, 'updated_at' => CarbonImmutable::now('UTC')]);
+        if (! $isDryRun) {
+            $now = CarbonImmutable::now('UTC');
+
+            foreach (array_chunk($endpointIds, self::BATCH_SIZE) as $endpointBatch) {
+                $connection->table('webhook_endpoints')->whereIn('id', $endpointBatch)->update(['created_by' => null, 'updated_at' => $now]);
+            }
         }
 
         return count($endpointIds);
@@ -175,20 +182,20 @@ final readonly class OutboundEraser
 
         $now = CarbonImmutable::now('UTC');
 
-        if ($deliveryIdsAboutThePerson !== []) {
-            $connection->table('webhook_deliveries')->whereIn('id', $deliveryIdsAboutThePerson)->where('status', WebhookDeliveryStatusEnum::Pending->value)->update([
+        foreach (array_chunk($deliveryIdsAboutThePerson, self::BATCH_SIZE) as $deliveryBatch) {
+            $connection->table('webhook_deliveries')->whereIn('id', $deliveryBatch)->where('status', WebhookDeliveryStatusEnum::Pending->value)->update([
                 'status' => WebhookDeliveryStatusEnum::Cancelled->value,
                 'next_attempt_at' => null,
             ]);
-            $connection->table('webhook_deliveries')->whereIn('id', $deliveryIdsAboutThePerson)
-                ->update(['payload' => null, 'payload_hash' => null, 'subject_public_id' => null, 'updated_at' => $now]);
+            $connection->table('webhook_deliveries')->whereIn('id', $deliveryBatch)
+                ->update(['payload' => null, 'payload_hash' => null, 'subject_public_id' => null, 'metadata' => null, 'updated_at' => $now]);
         }
 
-        if ($askedForIds !== []) {
-            $connection->table('webhook_deliveries')->whereIn('id', $askedForIds)->where('next_attempt_triggered_by', $userKey)
+        foreach (array_chunk($askedForIds, self::BATCH_SIZE) as $askedForBatch) {
+            $connection->table('webhook_deliveries')->whereIn('id', $askedForBatch)->where('next_attempt_triggered_by', $userKey)
                 ->update(['next_attempt_triggered_by' => null, 'updated_at' => $now]);
             // An attempt on the wire for them records no asker.
-            $connection->table('webhook_deliveries')->whereIn('id', $askedForIds)->where('claimed_triggered_by', $userKey)
+            $connection->table('webhook_deliveries')->whereIn('id', $askedForBatch)->where('claimed_triggered_by', $userKey)
                 ->update(['claimed_triggered_by' => null, 'updated_at' => $now]);
         }
 
@@ -197,8 +204,8 @@ final readonly class OutboundEraser
 
     /**
      * The attempts the person triggered lose the link; every attempt of a
-     * delivery about them, whoever triggered it, loses what the receiver
-     * answered (`response_headers`, `receiver_request_id`): a
+     * delivery about them, whoever triggered it, loses metadata and what
+     * the receiver answered (`response_headers`, `receiver_request_id`): a
      * receiver may echo a customer reference in `X-Request-Id`.
      *
      * @param  array<mixed>  $aboutThePerson  the deliveries about the person, locked by the caller
@@ -206,29 +213,50 @@ final readonly class OutboundEraser
      */
     private function eraseAttempts(ConnectionInterface $connection, ?int $userKey, array $aboutThePerson, ?string $organisationId, bool $isDryRun): int
     {
-        $attemptIds = $connection->table('webhook_delivery_attempts')
-            ->where(fn (Builder $ownQuery): Builder => $ownQuery
-                ->whereIn('delivery_id', $aboutThePerson)
-                ->when($userKey !== null, fn (Builder $attemptsQuery): Builder => $attemptsQuery->orWhere('triggered_by', $userKey)))
-            // An attempt belongs to its delivery's organisation.
+        $count = 0;
+        $overlap = 0;
+
+        foreach (array_chunk($aboutThePerson, self::BATCH_SIZE) as $deliveryBatch) {
+            $subjectAttempts = $connection->table('webhook_delivery_attempts')->whereIn('delivery_id', $deliveryBatch);
+
+            $subjectAttempts->select('id', 'triggered_by')->lockForUpdate()->chunkById(self::BATCH_SIZE, function ($attempts) use ($connection, $userKey, $isDryRun, &$count, &$overlap): void {
+                $count += $attempts->count();
+
+                if ($isDryRun) {
+                    if ($userKey !== null) {
+                        $overlap += $attempts->whereNotNull('triggered_by')->where('triggered_by', $userKey)->count();
+                    }
+
+                    return;
+                }
+
+                $batch = $connection->table('webhook_delivery_attempts')->whereIn('id', $attempts->pluck('id')->all());
+                $batch->update(['response_headers' => null, 'receiver_request_id' => null, 'metadata' => null]);
+
+                if ($userKey !== null) {
+                    $batch->where('triggered_by', $userKey)->update(['triggered_by' => null]);
+                }
+            });
+        }
+
+        if ($userKey === null) {
+            return $count;
+        }
+
+        // The live run already unlinked the asker on subject attempts. A dry
+        // run sees those links here again and subtracts them from its total.
+        $connection->table('webhook_delivery_attempts')->where('triggered_by', $userKey)
             ->when($organisationId !== null, fn (Builder $query): Builder => $query->whereIn('delivery_id', fn (Builder $deliveries): Builder => $deliveries
                 ->select('id')->from('webhook_deliveries')->where('organisation_id', $organisationId)))
-            ->lockForUpdate()
-            ->pluck('id')
-            ->all();
+            ->select('id')->lockForUpdate()->chunkById(self::BATCH_SIZE, function ($attempts) use ($connection, $isDryRun, &$count): void {
+                $count += $attempts->count();
 
-        if ($isDryRun || $attemptIds === []) {
-            return count($attemptIds);
-        }
+                if (! $isDryRun) {
+                    $connection->table('webhook_delivery_attempts')->whereIn('id', $attempts->pluck('id')->all())->update(['triggered_by' => null]);
+                }
+            });
 
-        $connection->table('webhook_delivery_attempts')->whereIn('id', $attemptIds)->whereIn('delivery_id', $aboutThePerson)
-            ->update(['response_headers' => null, 'receiver_request_id' => null]);
-
-        if ($userKey !== null) {
-            $connection->table('webhook_delivery_attempts')->whereIn('id', $attemptIds)->where('triggered_by', $userKey)->update(['triggered_by' => null]);
-        }
-
-        return count($attemptIds);
+        return $count - $overlap;
     }
 
     /**

@@ -61,6 +61,28 @@ above that limit exhausts delivery with `retry_after_exceeds_cap`.
 The worker measures accepted delays from receipt of the response. The public
 parser still caps its return value at 30 days.
 
+## After 1.0.0-rc.3
+
+Let in-flight attempts finish and restart delivery workers together when
+upgrading. The existing schema supports these changes.
+
+- Use positive HTTP and webhook timeouts within the configured maximums.
+  The timeout ceilings, total HTTP deadline, webhook payload byte limit and
+  signature limit must be positive. Response bytes, default webhook concurrency,
+  rotation grace, retry jitter and the Retry-After cap accept zero.
+- Handle `WebhookException` from `dispatch()` if an event might exceed
+  `outbound.webhooks.max_payload_bytes` after JSON encoding. The worker
+  still applies the current limit to previously queued deliveries.
+- DNS that outlasts an owned lease now consumes an attempt and backs off from
+  the end of the lookup. Expect `refused` attempts with the `dns` code for
+  these cases.
+- Review any private destinations in light of the expanded metadata block.
+  Bind a custom metadata policy and host resolver before the application's
+  first use of the guard or client.
+- Erasure now clears metadata from deliveries about the person and from their
+  attempts. Export still returns the complete document as an array, so it
+  needs memory proportional to the exported content.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.

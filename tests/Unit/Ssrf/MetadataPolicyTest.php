@@ -51,3 +51,17 @@ it('keeps the package metadata hosts whatever the policy returns', function (): 
     expect($result['ok'] ? null : $result['reason'])->toBe('Host is not allowed.')
         ->and(guardWithMetadataPolicy(['meta.example'], (new FakeHostResolver)->with('app.example', ['10.1.2.3']))->authorize('https://app.example/token')->pinnedAddress)->toBe('10.1.2.3');
 });
+
+it('blocks cloud metadata when private destinations are allowed', function (string $address): void {
+    $guard = guardWithMetadataPolicy([], new FakeHostResolver(answers: ['receiver.example.test' => [$address]]));
+    $host = str_contains($address, ':') ? "[{$address}]" : $address;
+
+    expect($guard->tryAuthorize("https://{$host}/")['ok'])->toBeFalse()
+        ->and($guard->tryAuthorize('https://receiver.example.test/')['ok'])->toBeFalse();
+})->with(['fd00:c1::a9fe:a9fe', '169.254.42.42', 'fd00:42::42']);
+
+it('rejects non-public special-purpose address allocations', function (string $address): void {
+    $guard = new RemoteUrlGuard(new FakeHostResolver(answers: ['receiver.example.test' => [$address]]));
+
+    expect($guard->tryAuthorize('https://receiver.example.test/')['ok'])->toBeFalse();
+})->with(['5f00::1', '3fff:fff::1', '100::1', '2001:2::1', '2001:10::1', '192.88.99.1']);
