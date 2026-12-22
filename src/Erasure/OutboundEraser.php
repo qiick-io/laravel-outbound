@@ -100,19 +100,22 @@ final readonly class OutboundEraser
         try {
             /** @var ErasureReport $report Laravel 12 types transaction() as mixed. */
             $report = $connection->transaction(function () use ($connection, $mode, $dryRun, $userKey, $subjectPublicIds, $organisationId): ErasureReport {
-                // Lock the deliveries about the person first: a worker records
-                // an attempt under that lock, so none slips in between the
-                // scrub of their attempts and the cancel.
+                // Match the worker's lock order. Lock endpoints before
+                // deliveries and acquire every delivery write lock before
+                // erasing attempts, including the deliveries the person
+                // asked to redeliver.
+                $endpointCount = $this->unlinkEndpoints($connection, $userKey, $organisationId, $dryRun);
                 $deliveryIdsAboutThePerson = $connection->table('webhook_deliveries')
                     ->whereIn('subject_public_id', $subjectPublicIds)
                     ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
                     ->lockForUpdate()
                     ->pluck('id')
                     ->all();
+                $deliveryCount = $this->eraseDeliveries($connection, $userKey, $deliveryIdsAboutThePerson, $organisationId, $dryRun);
                 $attemptCount = $this->eraseAttempts($connection, $userKey, $deliveryIdsAboutThePerson, $organisationId, $dryRun);
                 $report = new ErasureReport('qiick/laravel-outbound', $mode, $dryRun, [
-                    'webhook_endpoints' => $this->anonymised($this->unlinkEndpoints($connection, $userKey, $organisationId, $dryRun)),
-                    'webhook_deliveries' => $this->anonymised($this->eraseDeliveries($connection, $userKey, $deliveryIdsAboutThePerson, $organisationId, $dryRun)),
+                    'webhook_endpoints' => $this->anonymised($endpointCount),
+                    'webhook_deliveries' => $this->anonymised($deliveryCount),
                     'webhook_delivery_attempts' => $this->anonymised($attemptCount),
                 ]);
 

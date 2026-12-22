@@ -49,7 +49,11 @@ function commitMySqlSnapshotFixtures(): void
     }
 }
 
-it('honours the last endpoint slot across mysql snapshots', function (): void {
+it('honours the last endpoint slot after waiting for its lock on mysql', function (): void {
+    if (! function_exists('pcntl_fork')) {
+        $this->markTestSkipped('Needs pcntl for a concurrent database session.');
+    }
+
     $this->endpoint->subscriptions()->create(['event_type' => 'invoice.paid']);
     $coordinator = app(WebhookDeliveryCoordinator::class);
     $first = $coordinator->dispatch(new WebhookMessage('msg_first', 'invoice.paid', CarbonImmutable::now(), []))->sole();
@@ -57,11 +61,64 @@ it('honours the last endpoint slot across mysql snapshots', function (): void {
     $store = app(DatabaseDeliveryStore::class);
     commitMySqlSnapshotFixtures();
 
-    $this->snapshotConnection->beginTransaction();
-    $this->snapshotConnection->table('webhook_deliveries')->where('id', $first->id)->first();
-    expect($store->claim($first->id, 60, 1))->not->toBeNull();
+    $connection = DB::connection();
+    $connection->disconnect();
+    $this->snapshotConnection->disconnect();
+    $sockets = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+    expect($sockets)->not->toBeFalse();
+    [$owner, $waiter] = $sockets;
+    stream_set_timeout($owner, 12);
+    stream_set_timeout($waiter, 12);
+    $workerId = pcntl_fork();
 
-    expect(DB::usingConnection('outbound_snapshot', fn () => $store->claim($second->id, 60, 1)))->toBeNull();
+    if ($workerId === 0) {
+        fclose($owner);
+        $workerConnection = DB::connection();
+        $workerConnection->statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        $workerConnection->statement('SET SESSION innodb_lock_wait_timeout = 10');
+        fwrite($waiter, $workerConnection->scalar('SELECT CONNECTION_ID()')."\n");
+
+        if (fgets($waiter) !== "claim\n") {
+            exit(1);
+        }
+
+        fwrite($waiter, $store->claim($second->id, 60, 1) === null ? "full\n" : "claimed\n");
+        exit(0);
+    }
+
+    fclose($waiter);
+    expect($workerId)->toBeGreaterThan(0);
+
+    try {
+        $threadId = (int) fgets($owner);
+        expect($threadId)->toBeGreaterThan(0);
+        $connection->beginTransaction();
+        expect($store->claim($first->id, 60, 1))->not->toBeNull();
+        fwrite($owner, "claim\n");
+
+        // Wait for the server to confirm the SELECT has reached the endpoint
+        // lock. Only then commit the lease that fills the last slot.
+        $timeout = microtime(true) + 5;
+
+        do {
+            $isWaiting = $connection->table('performance_schema.data_lock_waits as waits')
+                ->join('performance_schema.threads as threads', 'threads.THREAD_ID', '=', 'waits.REQUESTING_THREAD_ID')
+                ->where('threads.PROCESSLIST_ID', $threadId)
+                ->exists();
+            usleep(1_000);
+        } while (! $isWaiting && microtime(true) < $timeout);
+
+        expect($isWaiting)->toBeTrue();
+        $connection->commit();
+        expect(fgets($owner))->toBe("full\n")
+            ->and($second->refresh()->claimed_until)->toBeNull();
+    } finally {
+        $connection->rollBack(0);
+        fclose($owner);
+        pcntl_waitpid($workerId, $workerStatus);
+    }
+
+    expect(pcntl_wifexited($workerStatus) && pcntl_wexitstatus($workerStatus) === 0)->toBeTrue();
 });
 
 it('rotates the current primary inside a mysql caller transaction', function (): void {

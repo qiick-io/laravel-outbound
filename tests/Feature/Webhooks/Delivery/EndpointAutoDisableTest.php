@@ -6,7 +6,6 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Events\Dispatcher;
 use Illuminate\Http\Client\Factory as HttpFactory;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Qiick\Outbound\Contracts\WebhookEndpointDisableSettingsContract;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
@@ -285,20 +284,18 @@ it('never lets input choose the owner or opt an endpoint out of auto-disable', f
         ->and($endpoint->auto_disable)->toBeNull();
 });
 
-it('does not disable when a success lands between the decision and the switch', function (WebhookEndpointDisabledReasonEnum $expectedReason, int $failuresBefore, int $status, array $meanwhile): void {
+it('does not disable when a success lands after the worker reads its failure streak', function (int $failuresBefore, int $status, array $meanwhile): void {
     $endpoint = failingEndpoint(['consecutive_failures' => $failuresBefore, 'failing_since' => '2026-11-16 10:00:00']);
     $this->transfer->respond($status);
-    $isAttemptStored = false;
     $hasSucceededMeanwhile = false;
-    DB::listen(function ($query) use (&$isAttemptStored, &$hasSucceededMeanwhile, $endpoint, $meanwhile): void {
-        if (str_starts_with($query->sql, 'insert into') && str_contains($query->sql, 'webhook_delivery_attempts')) {
-            $isAttemptStored = true;
-        } elseif ($isAttemptStored && ! $hasSucceededMeanwhile && str_starts_with($query->sql, 'select') && str_contains($query->sql, 'webhook_endpoints')) {
-            // Another worker records a success right after this one read the streak.
-            $hasSucceededMeanwhile = true;
-            WebhookEndpoint::query()->whereKey($endpoint->id)->update($meanwhile);
-        }
-    });
+    app()->instance(EndpointDisablePolicy::class, new EndpointDisablePolicy(function (WebhookEndpoint $storedEndpoint) use (&$hasSucceededMeanwhile, $meanwhile): ?WebhookEndpointDisableSettingsData {
+        // The policy has the original streak in memory. Change the stored
+        // streak before its conditional update can disable the endpoint.
+        WebhookEndpoint::query()->whereKey($storedEndpoint->id)->update($meanwhile);
+        $hasSucceededMeanwhile = true;
+
+        return null;
+    }));
 
     sendOneAttempt();
 
@@ -306,9 +303,9 @@ it('does not disable when a success lands between the decision and the switch', 
         ->and($endpoint->refresh()->is_active)->toBeTrue();
     Event::assertNotDispatched(WebhookEndpointDisabledEvent::class);
 })->with([
-    'failure streak, then a success' => [WebhookEndpointDisabledReasonEnum::AutoFailure, 9, 500, ['consecutive_failures' => 0, 'failing_since' => null]],
-    'failure streak, then a success and new failures' => [WebhookEndpointDisabledReasonEnum::AutoFailure, 9, 500, ['consecutive_failures' => 12, 'failing_since' => '2026-11-23 09:00:00']],
-    '410 Gone, then a success' => [WebhookEndpointDisabledReasonEnum::GoneHttp410, 0, 410, ['consecutive_failures' => 0, 'failing_since' => null]],
+    'failure streak, then a success' => [9, 500, ['consecutive_failures' => 0, 'failing_since' => null]],
+    'failure streak, then a success and new failures' => [9, 500, ['consecutive_failures' => 12, 'failing_since' => '2026-11-23 09:00:00']],
+    '410 Gone, then a success' => [0, 410, ['consecutive_failures' => 0, 'failing_since' => null]],
 ]);
 
 it('refuses a product threshold below one', function (int $days, int $failures, string $message): void {
