@@ -19,17 +19,15 @@ use Qiick\Outbound\Webhooks\SecretRotator;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 
 /*
- * Two `outbound:work-deliveries` runs at the same moment, in two processes with
- * two database connections, on a server database (the CI `databases` job):
- * every delivery is sent exactly once and no endpoint goes over its
- * concurrency (review of #25, B2). SQLite in memory cannot be shared between
- * processes, so the test needs PostgreSQL, MySQL or MariaDB.
+ * Use real server connections to check that workers stay within the
+ * endpoint cap and persist every result even when claims and results overlap.
  */
 
-it('sends every delivery exactly once when two workers run in parallel', function (): void {
+it('sends and records every delivery exactly once with parallel workers', function (int $workerCount, int $endpointCount, int $deliveriesPerEndpoint, int $concurrency): void {
     CarbonImmutable::setTestNow('2026-11-23 10:00:00');
     $sendLog = tempnam(sys_get_temp_dir(), 'outbound-sends-');
-    $endpointNames = ['a', 'b', 'c', 'd', 'e', 'f'];
+    $endpointNames = range(1, $endpointCount);
+    $deliveryCount = $endpointCount * $deliveriesPerEndpoint;
     $resolverAnswers = [];
 
     foreach ($endpointNames as $endpointName) {
@@ -43,24 +41,24 @@ it('sends every delivery exactly once when two workers run in parallel', functio
         app(OutboundHttpLimits::class),
         null,
         function ($request, array $options) use ($transfer, $sendLog) {
-            $startedAt = microtime(true);
-            // Long enough for the two workers to overlap.
-            usleep(150_000);
-            file_put_contents($sendLog, sprintf("%s %.6F %.6F\n", $request->getUri()->getHost(), $startedAt, microtime(true)), FILE_APPEND | LOCK_EX);
+            $startedAt = hrtime(true);
+            usleep(5_000);
+            file_put_contents($sendLog, sprintf("%s %s %d %d\n", $request->getUri()->getHost(), $request->getHeaderLine('webhook-id'), $startedAt, hrtime(true)), FILE_APPEND | LOCK_EX);
+            $transfer->respond(200, ['X-Request-Id' => 'parallel-test']);
 
             return $transfer($request, $options);
         },
     ));
 
     foreach ($endpointNames as $endpointName) {
-        $endpoint = (new WebhookEndpoint)->forceFill(['url' => "https://{$endpointName}.example.com/receive", 'max_concurrency' => 1]);
+        $endpoint = (new WebhookEndpoint)->forceFill(['url' => "https://{$endpointName}.example.com/receive", 'max_concurrency' => $concurrency]);
         $endpoint->save();
         $endpoint->subscriptions()->create(['event_type' => 'invoice.paid']);
         app(SecretRotator::class)->issue($endpoint);
     }
 
-    foreach (['msg_1', 'msg_2'] as $messageId) {
-        app(WebhookDeliveryCoordinator::class)->dispatch(new WebhookMessage($messageId, 'invoice.paid', new DateTimeImmutable('2026-11-23 09:59:00'), []));
+    foreach (range(1, $deliveriesPerEndpoint) as $messageNumber) {
+        app(WebhookDeliveryCoordinator::class)->dispatch(new WebhookMessage("msg_{$messageNumber}", 'invoice.paid', new DateTimeImmutable('2026-11-23 09:59:00'), []));
     }
 
     // The workers are other processes: they only see committed rows.
@@ -70,42 +68,60 @@ it('sends every delivery exactly once when two workers run in parallel', functio
         $connection->commit();
     }
 
+    // Drop the socket before forking so each worker can exit normally.
+    DB::disconnect();
+
     try {
         $workerIds = [];
 
-        foreach ([1, 2] as $ignored) {
+        for ($workerNumber = 0; $workerNumber < $workerCount; $workerNumber++) {
             $workerId = pcntl_fork();
 
             if ($workerId === 0) {
-                runForkedWorker($connection->getName());
+                runForkedWorker($deliveryCount);
             }
 
+            expect($workerId)->toBeGreaterThan(0);
             $workerIds[] = $workerId;
         }
 
+        $workerExitCodes = [];
+
         foreach ($workerIds as $workerId) {
             pcntl_waitpid($workerId, $workerStatus);
+            $workerExitCodes[] = pcntl_wifexited($workerStatus) ? pcntl_wexitstatus($workerStatus) : -1;
         }
 
+        expect(array_unique($workerExitCodes))->toBe([0]);
         $sendsByHost = [];
+        $sendKeys = [];
 
         foreach (array_filter(explode("\n", (string) file_get_contents($sendLog))) as $sendLine) {
-            [$host, $startedAt, $endedAt] = explode(' ', $sendLine);
-            $sendsByHost[$host][] = [(float) $startedAt, (float) $endedAt];
+            [$host, $messageId, $startedAt, $endedAt] = explode(' ', $sendLine);
+            $sendKeys[] = "$host/$messageId";
+            $sendsByHost[$host][] = [(int) $startedAt, 1];
+            $sendsByHost[$host][] = [(int) $endedAt, -1];
         }
 
-        $overlappingHosts = array_keys(array_filter($sendsByHost, static function (array $sends): bool {
-            sort($sends);
+        foreach ($sendsByHost as $boundaries) {
+            sort($boundaries);
+            $inFlight = 0;
+            $peak = 0;
 
-            // max_concurrency 1: the second send to a host starts after the first ended.
-            return count($sends) === 2 && $sends[1][0] < $sends[0][1];
-        }));
+            foreach ($boundaries as [, $change]) {
+                $inFlight += $change;
+                $peak = max($peak, $inFlight);
+            }
 
-        expect(array_sum(array_map('count', $sendsByHost)))->toBe(12)
-            ->and(array_unique(array_map('count', array_values($sendsByHost))))->toBe([2])
-            ->and($overlappingHosts)->toBe([])
-            ->and(WebhookDeliveryAttempt::query()->count())->toBe(12)
-            ->and(WebhookDelivery::query()->where('status', WebhookDeliveryStatusEnum::Delivered->value)->count())->toBe(12);
+            expect($peak)->toBeLessThanOrEqual($concurrency);
+        }
+
+        expect($sendKeys)->toHaveCount($deliveryCount)
+            ->and(array_unique($sendKeys))->toHaveCount($deliveryCount)
+            ->and($sendsByHost)->toHaveCount($endpointCount)
+            ->and(WebhookDeliveryAttempt::query()->where('receiver_request_id', 'parallel-test')->count())->toBe($deliveryCount)
+            ->and(WebhookDeliveryAttempt::query()->count())->toBe($deliveryCount)
+            ->and(WebhookDelivery::query()->where('status', WebhookDeliveryStatusEnum::Delivered->value)->count())->toBe($deliveryCount);
     } finally {
         @unlink($sendLog);
         WebhookDeliveryAttempt::query()->delete();
@@ -115,33 +131,31 @@ it('sends every delivery exactly once when two workers run in parallel', functio
         DB::table('webhook_endpoints')->delete();
         CarbonImmutable::setTestNow();
     }
-})->skip(
+})->with([
+    'one slot per endpoint' => [2, 6, 2, 1],
+    'contended claims and results' => [6, 3, 60, 4],
+])->skip(
     fn (): bool => ! function_exists('pcntl_fork') || DB::connection()->getDriverName() === 'sqlite',
     'Needs pcntl and a server database shared by two processes.',
 );
 
 /**
- * Runs one worker in the forked child, on a connection of its own, then
- * ends the child without running shutdown code: closing the connection it
- * inherited would close the parent's session too.
+ * Allow busy endpoints to make progress while bounding a regression run.
  */
-function runForkedWorker(string $connectionName): never
+function runForkedWorker(int $deliveryCount): never
 {
-    $inheritedConnection = DB::connection($connectionName);
-    // Kept referenced, so its destructor never closes the parent's socket.
-    $GLOBALS['inheritedPdo'] = $inheritedConnection->getPdo();
-    $ownConnection = app('db.factory')->make(config("database.connections.{$connectionName}"), $connectionName);
-    $inheritedConnection->setPdo($ownConnection->getPdo());
-    $inheritedConnection->setReadPdo($ownConnection->getPdo());
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $deadline = microtime(true) + 10;
 
-    // A few rounds: with one slot per endpoint, the other worker's lease
-    // holds back the second delivery of an endpoint until its send ends.
-    for ($round = 0; $round < 15; $round++) {
-        app(WebhookDeliveryCoordinator::class)->work(50);
-        usleep(100_000);
-    }
+    do {
+        $coordinator->work(18);
 
-    posix_kill(posix_getpid(), SIGKILL);
+        if (WebhookDeliveryAttempt::query()->count() === $deliveryCount) {
+            exit(0);
+        }
 
-    exit(1);
+        usleep(2_000);
+    } while (microtime(true) < $deadline);
+
+    exit(0);
 }

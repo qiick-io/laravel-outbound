@@ -79,9 +79,7 @@ final class StandardWebhookSigner
             throw new WebhookException('Too many webhook secrets.');
         }
 
-        if (strlen($rawBody) > $this->maxPayloadBytes) {
-            throw new WebhookException('Webhook payload exceeds the configured size limit.');
-        }
+        $this->assertPayloadSize($rawBody);
 
         $timestamp = (string) $timestampUnix;
         $signatures = [];
@@ -105,6 +103,20 @@ final class StandardWebhookSigner
                 'webhook-signature' => implode(' ', $signatures),
             ],
         );
+    }
+
+    /**
+     * Use the same byte limit before persisting a delivery and before signing.
+     *
+     * @internal
+     *
+     * @throws WebhookException when the encoded payload exceeds the configured limit
+     */
+    public function assertPayloadSize(#[\SensitiveParameter] string $rawBody): void
+    {
+        if (strlen($rawBody) > $this->maxPayloadBytes) {
+            throw new WebhookException('Webhook payload exceeds the configured size limit.');
+        }
     }
 
     /**

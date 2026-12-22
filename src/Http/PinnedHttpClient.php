@@ -100,9 +100,9 @@ final class PinnedHttpClient
      */
     public function send(
         string $method,
-        string $url,
+        #[\SensitiveParameter] string $url,
         callable $configure,
-        ?HttpRequestOptions $options = null,
+        #[\SensitiveParameter] ?HttpRequestOptions $options = null,
         ?Closure $beforeTransport = null,
     ): Response {
         $options ??= $this->defaultOptions;
@@ -189,12 +189,12 @@ final class PinnedHttpClient
      * @throws OutboundHttpException
      */
     private function nextHop(
-        AuthorizedDestination $destination,
+        #[\SensitiveParameter] AuthorizedDestination $destination,
         string $currentMethod,
-        array $snapshot,
+        #[\SensitiveParameter] array $snapshot,
         bool $includeBody,
         Response $response,
-        HttpRequestOptions $options,
+        #[\SensitiveParameter] HttpRequestOptions $options,
     ): array {
         $status = $response->status();
         $currentUri = new Uri($destination->normalizedUrl);
@@ -243,12 +243,12 @@ final class PinnedHttpClient
      */
     private function dispatch(
         string $method,
-        AuthorizedDestination $destination,
-        array $snapshot,
+        #[\SensitiveParameter] AuthorizedDestination $destination,
+        #[\SensitiveParameter] array $snapshot,
         bool $includeBody,
         int $timeoutSeconds,
         int $connectTimeoutSeconds,
-        HttpRequestOptions $options,
+        #[\SensitiveParameter] HttpRequestOptions $options,
     ): Response {
         $authorisedUrl = $this->urlWithQuery($destination->normalizedUrl, $snapshot['query']);
 
@@ -342,7 +342,7 @@ final class PinnedHttpClient
      * @param  array{type: 'raw', payload: string, contentType: ?string}|array{type: 'json'|'form', payload: array<string, mixed>, contentType: ?string}|array{type: 'multipart', payload: list<array<string, mixed>>, contentType: null}  $body
      * @return array{0: PendingRequest, 1: array<string, mixed>}
      */
-    private function applyBody(PendingRequest $pending, array $body): array
+    private function applyBody(#[\SensitiveParameter] PendingRequest $pending, #[\SensitiveParameter] array $body): array
     {
         return match ($body['type']) {
             'raw' => [$pending->withBody($body['payload'], $body['contentType'] ?? 'application/octet-stream'), []],
@@ -355,7 +355,7 @@ final class PinnedHttpClient
     /**
      * @param  array<string, scalar|null>  $query
      */
-    private function urlWithQuery(string $url, array $query): string
+    private function urlWithQuery(#[\SensitiveParameter] string $url, #[\SensitiveParameter] array $query): string
     {
         if ($query === []) {
             return $url;
@@ -456,15 +456,15 @@ final class PinnedHttpClient
     }
 
     private function enforcingHandler(
-        string $authorisedUrl,
-        AuthorizedDestination $destination,
-        HttpRequestOptions $options,
+        #[\SensitiveParameter] string $authorisedUrl,
+        #[\SensitiveParameter] AuthorizedDestination $destination,
+        #[\SensitiveParameter] HttpRequestOptions $options,
         int $timeoutSeconds,
         int $connectTimeoutSeconds,
     ): callable {
         $inner = $this->transferHandler ?? new CurlHandler;
 
-        return function (RequestInterface $request, array $requestOptions) use (
+        return function (#[\SensitiveParameter] RequestInterface $request, #[\SensitiveParameter] array $requestOptions) use (
             $inner,
             $authorisedUrl,
             $destination,
@@ -521,7 +521,7 @@ final class PinnedHttpClient
     /**
      * @throws OutboundHttpException
      */
-    private function nextRedirectUri(UriInterface $currentUri, Response $response): UriInterface
+    private function nextRedirectUri(#[\SensitiveParameter] UriInterface $currentUri, Response $response): UriInterface
     {
         $location = trim($response->header('Location'));
 
@@ -555,7 +555,7 @@ final class PinnedHttpClient
      * @param  list<string>  $names
      * @return array<string, string>
      */
-    private function withoutHeaders(array $headers, array $names): array
+    private function withoutHeaders(#[\SensitiveParameter] array $headers, array $names): array
     {
         $filtered = [];
 
@@ -577,7 +577,7 @@ final class PinnedHttpClient
      * @param  list<string>  $names
      * @return array<string, string>
      */
-    private function onlyHeaders(array $headers, array $names): array
+    private function onlyHeaders(#[\SensitiveParameter] array $headers, array $names): array
     {
         $filtered = [];
 
@@ -615,7 +615,7 @@ final class PinnedHttpClient
     /**
      * @throws OutboundHttpException
      */
-    private function assertWithinSizeLimit(Response $response, HttpRequestOptions $options): void
+    private function assertWithinSizeLimit(Response $response, #[\SensitiveParameter] HttpRequestOptions $options): void
     {
         if ($options->maxResponseBytes === null) {
             return;
@@ -629,7 +629,7 @@ final class PinnedHttpClient
     /**
      * @throws InvalidArgumentException
      */
-    private function assertTimeoutBounds(HttpRequestOptions $options): void
+    private function assertTimeoutBounds(#[\SensitiveParameter] HttpRequestOptions $options): void
     {
         if ($options->timeoutSeconds < 1 || $options->connectTimeoutSeconds < 1) {
             throw new InvalidArgumentException('Outbound timeouts must be at least 1 second.');

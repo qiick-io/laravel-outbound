@@ -481,12 +481,12 @@ it('matches an attempt subject id in upper case when classifying its owner', fun
     $delivery = exportSeedDelivery($endpoint, $person, '{}');
     $attempt = exportSeedAttempt($delivery, ['attempt' => 2, 'triggered_by' => null]);
     $record = DB::table('webhook_delivery_attempts')->where('id', $attempt->id)->first();
+    $record->subject_public_id = strtoupper($person->userPublicId);
     $store = exportInvokePrivate('storeDefinitions', [])['webhook_delivery_attempts'];
 
     $rows = exportInvokePrivate('attemptRows', [
         [$record],
         null,
-        [$delivery->id => strtoupper($person->userPublicId)],
         [strtolower($person->userPublicId)],
         $store,
     ]);
@@ -528,15 +528,13 @@ it('falls back to creation time and keeps scanning reference rows', function ():
     $referenceRecord = DB::table('webhook_delivery_attempts')->where('id', $referenceAttempt->id)->first();
     $referenceRecord->attempted_at = null;
     $referenceRecord->created_at = '2026-11-30 12:00:00';
+    $referenceRecord->subject_public_id = strtolower($otherPerson->userPublicId);
     $fullRecord = DB::table('webhook_delivery_attempts')->where('id', $ownAttempt->id)->first();
+    $fullRecord->subject_public_id = strtolower($person->userPublicId);
 
     $rows = exportInvokePrivate('attemptRows', [
         [$referenceRecord, $fullRecord],
         (int) $person->userId,
-        [
-            $otherDelivery->id => strtolower($otherPerson->userPublicId),
-            $ownDelivery->id => strtolower($person->userPublicId),
-        ],
         [strtolower($person->userPublicId)],
         $definitions['webhook_delivery_attempts'],
     ]);

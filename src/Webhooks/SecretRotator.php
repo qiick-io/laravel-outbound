@@ -167,7 +167,9 @@ final class SecretRotator
             throw new WebhookException('Webhook endpoint is deleted.');
         }
 
-        return $endpoint->secrets()->signingAt(CarbonImmutable::now())->get();
+        // The caller may already have established a repeatable-read
+        // snapshot. Use a current read under the endpoint lock.
+        return $endpoint->secrets()->signingAt(CarbonImmutable::now())->lockForUpdate()->get();
     }
 
     /**

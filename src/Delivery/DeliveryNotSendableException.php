@@ -8,9 +8,12 @@ use RuntimeException;
 
 /**
  * Thrown from the before-transport check when a claimed delivery was
- * cancelled, or its body expired, since the claim: the coordinator sends and
- * records nothing.
+ * cancelled, expired, changed organisation or lost its lease before sending.
+ * Only a lease that expired while still owned can count as a refusal.
  *
  * @internal
  */
-final class DeliveryNotSendableException extends RuntimeException {}
+final class DeliveryNotSendableException extends RuntimeException
+{
+    public function __construct(public readonly bool $hasOwnedLeaseExpired) {}
+}

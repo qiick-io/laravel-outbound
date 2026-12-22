@@ -14,6 +14,7 @@ use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Erasure\ErasureReport;
 use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Events\SubjectErasedEvent;
+use Qiick\Outbound\Export\OutboundExporter;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Webhooks\WebhookMessage;
@@ -66,6 +67,60 @@ function eraseSubject(string $userId, string $userPublicId, array $publicIds = [
 {
     return app(OutboundEraser::class)->erase($userId, $userPublicId, $mode, $publicIds, ['person@example.com'], dryRun: $isDryRun);
 }
+
+it('keeps subject operations within the database bind budget', function (string $operation): void {
+    $subjectPublicId = (string) Str::uuid();
+    erasureEndpoint();
+    $template = erasureDelivery('msg_template', $subjectPublicId)->getRawOriginal();
+    unset($template['id']);
+    $bindLimit = 1_000;
+    $deliveryCount = $bindLimit + 1;
+
+    foreach (array_chunk(range(1, $deliveryCount - 1), 25) as $numbers) {
+        DB::table('webhook_deliveries')->insert(array_map(static fn (int $number): array => [
+            ...$template, 'public_id' => (string) Str::uuid(), 'event_id' => "msg_{$number}",
+        ], $numbers));
+    }
+
+    $attempt = [
+        'attempt' => 1,
+        'status' => 'failed',
+        'webhook_timestamp' => 1,
+        'signature_schemes' => 'v1',
+        'attempted_at' => CarbonImmutable::now(),
+        'created_at' => CarbonImmutable::now(),
+        'metadata' => '{"customer":"test-subject"}',
+    ];
+
+    foreach (DB::table('webhook_deliveries')->select('id')->lazyById(25)->chunk(25) as $deliveries) {
+        DB::table('webhook_delivery_attempts')->insert($deliveries->map(static fn (object $delivery): array => [
+            ...$attempt, 'public_id' => (string) Str::uuid(), 'delivery_id' => $delivery->id,
+        ])->all());
+    }
+
+    $isBudgetEnforced = true;
+    DB::connection()->beforeExecuting(static function (string $statement, array $bindings) use ($bindLimit, &$isBudgetEnforced): void {
+        if ($isBudgetEnforced && count($bindings) > $bindLimit) {
+            throw new PDOException('Test database bind budget exceeded.');
+        }
+    });
+
+    try {
+        if ($operation === 'export') {
+            $export = app(OutboundExporter::class)->export('100001', $subjectPublicId);
+            expect($export['webhook_deliveries']['rows'])->toHaveCount($deliveryCount)
+                ->and($export['webhook_delivery_attempts']['rows'])->toHaveCount($deliveryCount);
+        } else {
+            $report = eraseSubject('100001', $subjectPublicId);
+            expect($report->stores['webhook_deliveries']['anonymised'])->toBe($deliveryCount)
+                ->and($report->stores['webhook_delivery_attempts']['anonymised'])->toBe($deliveryCount)
+                ->and(WebhookDelivery::query()->whereNotNull('subject_public_id')->count())->toBe(0)
+                ->and(DB::table('webhook_delivery_attempts')->whereNotNull('metadata')->count())->toBe(0);
+        }
+    } finally {
+        $isBudgetEnforced = false;
+    }
+})->with(['export', 'erase']);
 
 it('stamps erasure writes in UTC when the app timezone is Asia/Tokyo', function (): void {
     $previousTimezone = date_default_timezone_get();
@@ -308,12 +363,13 @@ it('rethrows a database failure without its bindings', function (): void {
         });
 });
 
-it('scrubs the receiver diagnostics of every attempt of a delivery about the person, whoever triggered it', function (): void {
+it('scrubs the metadata and receiver diagnostics of deliveries about the person', function (): void {
     $userPublicId = (string) Str::uuid();
     erasureEndpoint();
-    $aboutThePerson = erasureDelivery('msg_1', $userPublicId);
-    $someoneElses = erasureDelivery('msg_2', (string) Str::uuid());
-    $diagnostics = ['response_headers' => ['x-request-id' => 'customer-4711'], 'receiver_request_id' => 'customer-4711'];
+    $metadata = ['customer' => 'customer-4711'];
+    $aboutThePerson = erasureDelivery('msg_1', $userPublicId, ['metadata' => $metadata]);
+    $someoneElses = erasureDelivery('msg_2', (string) Str::uuid(), ['metadata' => $metadata]);
+    $diagnostics = ['response_headers' => ['x-request-id' => 'customer-4711'], 'receiver_request_id' => 'customer-4711', 'metadata' => $metadata];
 
     foreach ([$aboutThePerson, $someoneElses] as $delivery) {
         $delivery->attempts()->make()->forceFill([
@@ -324,9 +380,11 @@ it('scrubs the receiver diagnostics of every attempt of a delivery about the per
 
     $report = eraseSubject('100001', $userPublicId);
 
-    expect($aboutThePerson->attempts()->sole()->only(['response_headers', 'receiver_request_id']))
-        ->toBe(['response_headers' => null, 'receiver_request_id' => null])
-        ->and($someoneElses->attempts()->sole()->only(['response_headers', 'receiver_request_id']))->toBe($diagnostics)
+    expect($aboutThePerson->refresh()->metadata)->toBeNull()
+        ->and($someoneElses->refresh()->metadata)->toBe($metadata)
+        ->and($aboutThePerson->attempts()->sole()->only(array_keys($diagnostics)))
+        ->toBe(['response_headers' => null, 'receiver_request_id' => null, 'metadata' => null])
+        ->and($someoneElses->attempts()->sole()->only(array_keys($diagnostics)))->toBe($diagnostics)
         ->and($report->stores['webhook_delivery_attempts']['anonymised'])->toBe(1);
 });
 

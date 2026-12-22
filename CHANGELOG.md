@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Extend cloud metadata and special-purpose IP restrictions and redact
+  outbound request data from exception stack arguments.
+- Honor product resolver and metadata bindings installed during provider boot.
+
+### Fixed
+
+- Enforce endpoint concurrency and keep one active primary during webhook
+  secret rotation under MySQL repeatable-read isolation.
+- Process large erasure and export requests in batches and clear metadata on
+  deliveries about the person and their attempts.
+- Count a slow DNS lookup that outlasts an owned lease as a refused attempt
+  and apply retry backoff from the end of the lookup.
+- Reject invalid numeric configuration at boot and oversized webhook payloads
+  before creating deliveries. See [Upgrading](UPGRADING.md#after-100-rc3).
+
 ## [1.0.0-rc.3] - 2026-12-21
 
 ### Upgrade notes

@@ -39,7 +39,7 @@ final class RemoteUrlGuard
     /**
      * @throws UnsafeUrlException
      */
-    public function authorize(string $url, UrlGuardOptions $options = new UrlGuardOptions): AuthorizedDestination
+    public function authorize(#[\SensitiveParameter] string $url, UrlGuardOptions $options = new UrlGuardOptions): AuthorizedDestination
     {
         // The guard's setting (ssrf.allow_private_hosts) is the ceiling: a call can only narrow it.
         $allowPrivate = $this->allowPrivateHosts && ($options->allowPrivateHosts ?? true);
@@ -156,7 +156,7 @@ final class RemoteUrlGuard
      *
      * @return array{scheme?: string, host?: string, port?: int, user?: string, pass?: string, path?: string, query?: string, fragment?: string}|false
      */
-    public static function parseUrlBytes(string $url): array|false
+    public static function parseUrlBytes(#[\SensitiveParameter] string $url): array|false
     {
         $encoded = preg_replace_callback('/[%\x80-\xff]+/', static fn (array $bytes): string => rawurlencode($bytes[0]), $url);
         $parts = parse_url($encoded ?? '');
@@ -201,7 +201,7 @@ final class RemoteUrlGuard
     /**
      * @return array{ok: true, destination: AuthorizedDestination}|array{ok: false, reason: string}
      */
-    public function tryAuthorize(string $url, UrlGuardOptions $options = new UrlGuardOptions): array
+    public function tryAuthorize(#[\SensitiveParameter] string $url, UrlGuardOptions $options = new UrlGuardOptions): array
     {
         try {
             return ['ok' => true, 'destination' => $this->authorize($url, $options)];
@@ -217,7 +217,7 @@ final class RemoteUrlGuard
      *
      * @throws UnsafeUrlException
      */
-    public function assertBrowserUrlIsSafe(string $url, UrlGuardOptions $options = new UrlGuardOptions): void
+    public function assertBrowserUrlIsSafe(#[\SensitiveParameter] string $url, UrlGuardOptions $options = new UrlGuardOptions): void
     {
         // A browser never connects through this guard; only the shape and the
         // scheme matter, so a hostile document cannot redirect to javascript:
@@ -551,12 +551,18 @@ final class RemoteUrlGuard
             '172.16.0.0/12',
             '192.0.0.0/24',
             '192.0.2.0/24',
+            '192.88.99.0/24', // deprecated 6to4 relay anycast
             '192.168.0.0/16',
             '198.18.0.0/15',
             '198.51.100.0/24',
             '203.0.113.0/24',
             '224.0.0.0/4',
             '240.0.0.0/4',
+            '100::/64', // discard-only
+            '2001:2::/48', // benchmarking
+            '2001:10::/28', // deprecated ORCHID
+            '3fff::/20', // documentation
+            '5f00::/16', // SRv6 SIDs
             'fc00::/7',
             'fe80::/10',
             'fec0::/10', // site-local (deprecated RFC 3879); blocked when private off
@@ -581,6 +587,9 @@ final class RemoteUrlGuard
             'fd00:ec2::254', // EC2 IPv6 metadata
             '100.100.100.200', // Alibaba Cloud metadata
             '192.0.0.192', // Oracle Cloud metadata
+            'fd00:c1::a9fe:a9fe', // Oracle Cloud IPv6 metadata
+            '169.254.42.42', // Scaleway metadata
+            'fd00:42::42', // Scaleway IPv6 metadata
             '169.254.170.2', // AWS ECS task metadata
             '169.254.170.23', // AWS EKS pod IPv4 metadata
             'fd00:ec2::23', // AWS EKS pod IPv6 metadata
