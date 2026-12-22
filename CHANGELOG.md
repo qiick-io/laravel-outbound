@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.4] - 2026-12-22
+
+### Upgrade notes
+
+- Validate HTTP and webhook numeric limits at boot, drain in-flight attempts
+  and restart the delivery workers together. Review destinations against the
+  expanded cloud metadata and special-purpose blocks. No schema migration is
+  required. See [UPGRADING](UPGRADING.md#to-100-rc4).
+
 ### Security
 
 - Extend cloud metadata and special-purpose IP restrictions and redact
@@ -22,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Count a slow DNS lookup that outlasts an owned lease as a refused attempt
   and apply retry backoff from the end of the lookup.
 - Reject invalid numeric configuration at boot and oversized webhook payloads
-  before creating deliveries. See [Upgrading](UPGRADING.md#after-100-rc3).
+  before creating deliveries. See [Upgrading](UPGRADING.md#to-100-rc4).
 
 ## [1.0.0-rc.3] - 2026-12-21
 
@@ -714,7 +723,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.3...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...develop
+[1.0.0-rc.4]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/qiick-io/laravel-outbound/compare/v0.2.0-beta.5...v1.0.0-rc.1
