@@ -1103,7 +1103,7 @@ it('fails closed when PendingRequest options property is not an array', function
 });
 
 /*
- * Standards review R3: through an egress proxy, the guard still authorises
+ * Through an egress proxy, the guard still authorises
  * and pins every destination. curl is forced into tunnel mode, so the proxy
  * only receives CONNECT to the guard-approved address.
  */
@@ -1190,7 +1190,7 @@ it('keeps the proxy credentials out of a transport error', function (): void {
 });
 
 /*
- * Standards review M13: a request the guard refuses is announced, with the
+ * A request the guard refuses is announced, with the
  * destination's host and the reason only (no path, no query, no body).
  */
 it('announces a request the guard refuses, without the path or query', function (): void {

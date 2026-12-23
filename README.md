@@ -571,10 +571,9 @@ which is harmless (each block is its own transaction) but doubles the work.
 A delivery's body is the exact payload every attempt signs, encrypted at rest
 (versioned encrypted cast). It is kept until `payload_expires_at`: 30 days after
 dispatch by default (`outbound.webhooks.payload_retention_days`, from 1 to
-30, the boot fails outside; the maintainer's decision of 2026-11-22 and the
-fleet erasure decision). A delivery about a person named at dispatch
-(`subjectPublicId`) keeps it until its longest possible retry plan ends, plus
-an hour, if that is later, capped at 30 days after dispatch. A delivery
+30, the boot fails outside; the fleet erasure standard caps it). A delivery
+about a person named at dispatch (`subjectPublicId`) keeps it until its
+longest possible retry plan ends, plus an hour, if that is later, capped at 30 days after dispatch. A delivery
 without a named subject uses the configured retention. The plan counts each
 retry at its delay plus the most jitter, or at the `Retry-After` cap when
 honoured. Prune exhausts a pending delivery at body expiry (`payload_expired`).

@@ -12,11 +12,10 @@ use Qiick\Outbound\Models\WebhookEndpoint;
 /**
  * Decides, after a failed attempt, whether an endpoint is disabled.
  *
- * The maintainer's decision of 2026-11-22, on by default in every
- * product: 410 Gone disables at once (Standard Webhooks "Delivery success
- * and failure": the sender should disable the endpoint); otherwise an
- * endpoint is disabled once it has had no successful attempt for
- * the configured number of days and has reached the failure threshold.
+ * On by default in every product: 410 Gone disables at once (Standard
+ * Webhooks "Delivery success and failure": the sender should disable the
+ * endpoint); otherwise an endpoint is disabled once it has had no successful
+ * attempt for the configured number of days and has reached the failure threshold.
  * The default five days is longer
  * than one full 75 h schedule, so at least one delivery has used every retry
  * first. The endpoint's `auto_disable` overrides the product default.

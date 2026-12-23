@@ -21,7 +21,7 @@ use Qiick\Outbound\Notifications\WebhookEndpointDisabledNotification;
 use Qiick\Outbound\Tests\Support\NotifiableUser;
 
 /*
- * the maintainer's decision Q2 of 2026-11-22: an automatically disabled endpoint's owner hears
+ * An automatically disabled endpoint's owner hears
  * of it by email. A product can provide recipients and listen to
  * WebhookEndpointDisabledEvent for its own channels.
  */

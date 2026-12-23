@@ -19,8 +19,8 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
 
 /*
- * Standards review of 2026-11-22: M4, M14, S3 and the WebhookSigned half of
- * M13.
+ * Webhook id and event type grammar, releasing a claimed id, and the
+ * WebhookSigned event.
  */
 
 it('refuses a webhook id with a dot, which separates the signed fields (M4)', function (): void {

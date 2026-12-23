@@ -7,7 +7,7 @@ use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Testing\FakeHostResolver;
 
 /*
- * Standards review S4: a product adds metadata hosts the guard always
+ * A product adds metadata hosts the guard always
  * refuses, also with private hosts allowed; it can never remove one.
  */
 

@@ -18,7 +18,7 @@ use Qiick\Outbound\Laravel\OutboundServiceProvider;
  *
  * The database is in-memory SQLite unless the process environment names
  * another connection: CI runs the suite on PostgreSQL, MySQL and MariaDB as
- * well, because the package ships migrations (1.0 checklist item 6). The
+ * well, because the package ships migrations. The
  * Laravel default migrations run too, so `users` exists for `created_by`.
  */
 #[WithMigration]

@@ -9,7 +9,7 @@ use Qiick\Outbound\Ssrf\UrlGuardOptions;
 use Qiick\Outbound\Testing\FakeHostResolver;
 
 /**
- * Design §5 edge cases (O15–O23 and related) not already covered by the
+ * Edge cases of docs/security-checklist.md (O15–O23 and related) not already covered by the
  * oidc/signaculum pin + IPv6 tables.
  */
 it('blocks NAT64, 6to4 and Teredo even when private hosts are allowed', function (string $url): void {

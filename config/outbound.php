@@ -152,10 +152,9 @@ return [
 
         /*
          * Days the encrypted body of a delivery is kept after dispatch, for
-         * retries and manual redelivery (the maintainer's decision Q3 of
-         * 2026-11-22: 30). At most 30: the boot fails above (fleet erasure
-         * decision). A delivery about a person the product named at dispatch
-         * keeps it until its longest possible retry plan ends, if later and
+         * retries and manual redelivery. At most 30: the boot fails above
+         * (fleet erasure standard). A delivery about a person the product named at
+         * dispatch keeps it until its longest possible retry plan ends, if later and
          * within 30 days. One about nobody named never outlives this setting.
          * `outbound:prune-deliveries` then
          * clears it and keeps its hash and length.
