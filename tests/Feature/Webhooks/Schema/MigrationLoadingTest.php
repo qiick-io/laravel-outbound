@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 /*
  * Mandatory tables are loaded by the package itself, as qiick/laravel-oidc
- * does; a product may turn that off and publish them (standards review R1).
+ * does; a product may turn that off and publish them.
  */
 
 $packageMigrationsPath = realpath(__DIR__.'/../../../../database/migrations');

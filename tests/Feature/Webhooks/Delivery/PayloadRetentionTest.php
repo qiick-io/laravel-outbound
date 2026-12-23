@@ -18,7 +18,7 @@ use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 
 /*
- * Standards review R5 and M12 (the maintainer's decision Q3 of 2026-11-22): the encrypted body
+ * The encrypted body
  * is kept for 30 days, which covers the 75 h schedule plus a window for
  * manual redelivery; then only its SHA-256 hash and its length remain.
  */

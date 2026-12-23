@@ -17,7 +17,7 @@ use Qiick\Outbound\Webhooks\SecretRotator;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 
 /*
- * Standards review S7 (in 1.0 by the maintainer's decision D1): an endpoint's
+ * An endpoint's
  * rate_limit_per_minute caps the attempts sent to it per minute, and a 429 or
  * an overloaded 5xx halves its concurrency until its next success.
  */

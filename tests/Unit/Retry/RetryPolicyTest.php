@@ -11,9 +11,9 @@ use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Tests\Support\FixedRandomizer;
 
 /*
- * Standards review R4 (jitter first, the Retry-After floor never undercut, a
- * floor above the cap stops automatic retries) and R9 (every non-2xx is a
- * failure; 410 stops; 429/502/503/504 honour Retry-After).
+ * Jitter first, the Retry-After floor never undercut, a floor above the cap
+ * stops automatic retries. Every non-2xx is a failure; 410 stops;
+ * 429/502/503/504 honour Retry-After.
  */
 
 /**

@@ -43,8 +43,8 @@ it('redacts request data from exception stack arguments', function (): void {
 });
 
 /*
- * A webhook attempt records why the transport failed (standards review,
- * attempt `error_code`), so the client says which kind of transport error it
+ * A webhook attempt records why the transport failed (attempt
+ * `error_code`), so the client says which kind of transport error it
  * was. The curl errno decides; the message never carries the host, the
  * pinned address or the URL.
  */

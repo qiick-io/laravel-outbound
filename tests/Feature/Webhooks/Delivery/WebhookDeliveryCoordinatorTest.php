@@ -49,8 +49,8 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
 
 /*
- * Standards review M9 (the coordinator over the package tables), R4/R9 (retry
- * order and classification) and S2 (15 s webhook timeout). Every request goes
+ * The coordinator over the package tables: retry order and classification,
+ * and the 15 s webhook timeout. Every request goes
  * through the package's PinnedHttpClient; the recording transfer handler sits
  * innermost, under the pin, so it sees what really leaves.
  */
@@ -1597,7 +1597,7 @@ it('keeps "transport" for a client refusal that has no transport kind', function
 });
 
 /*
- * Standards review S5: an exhausted delivery is announced, public ids and the
+ * An exhausted delivery is announced, public ids and the
  * reason only.
  */
 

@@ -7,7 +7,7 @@ use Symfony\Component\VarDumper\Cloner\VarCloner;
 use Symfony\Component\VarDumper\Dumper\CliDumper;
 
 /*
- * Standards review R3: the egress proxy is deployment config. Its URL is
+ * The egress proxy is deployment config. Its URL is
  * checked once, at boot, and its credentials never leave the object as text.
  */
 

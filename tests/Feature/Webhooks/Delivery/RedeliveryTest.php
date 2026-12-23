@@ -28,7 +28,7 @@ use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 
 /*
- * Standards review R7 and M11: a manual or bulk redelivery reuses the
+ * A manual or bulk redelivery reuses the
  * delivery's event_id as webhook-id ("Webhook metadata": the id stays the
  * same however many times a webhook is retried), with a fresh
  * webhook-timestamp and fresh signatures, as new attempts on the same row.
