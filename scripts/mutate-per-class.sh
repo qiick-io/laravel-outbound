@@ -37,7 +37,7 @@ if [[ "$scope" == all && -z "$paths" ]]; then
 fi
 
 # Round-robin over plain alphabetical order put the slowest files on one
-# shard, which then outgrew its 45 minutes (nightly #113). Deal the files that
+# shard, which then outgrew its job timeout (nightly #113). Deal the files that
 # take minutes first, slowest first, so each lands on a different shard; the
 # rest follow alphabetically. Timings are from the nightly run of 2026-11-28.
 heavy_paths='src/Laravel/OutboundServiceProvider.php
