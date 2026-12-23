@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- README and install docs no longer pin the current release candidate. Install with `qiick/laravel-outbound:^1.0@rc` until `1.0.0`. The Packagist badge includes prereleases.
 - `conventions.adopted` drops F38 until `SECURITY.md` records the 2028-03-17 support date at the 1.0.0 tag. The F38 divergence stays for the historical 0.1.x line.
 
 ## [1.0.0-rc.4] - 2026-12-22
