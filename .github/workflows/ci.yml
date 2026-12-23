@@ -306,7 +306,7 @@ jobs:
   # The qiick standards pack (agent files, architecture test) must match app-ui.
   standards:
     # qiick-io/app-ui@v0.15.0
-    uses: qiick-io/app-ui/.github/workflows/drift-check.yml@7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
+    uses: qiick-io/app-ui/.github/workflows/drift-check.yml@94a9bb9d3948f8f07d472854e0a58002745d18cd # app-ui develop after #503
     with:
       standards: true
       registry: false

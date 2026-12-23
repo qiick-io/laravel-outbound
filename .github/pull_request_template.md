@@ -13,7 +13,7 @@
 - [ ] Red-first security tests where the design names a property; mutation
       targets run with `pest --mutate` when the touched classes are listed
 - [ ] Deterministic tests only (no live network)
-- [ ] Docs and CHANGELOG updated if behaviour changed
+- [ ] Docs updated and a `changelog.d/` fragment added if behaviour changed
 - [ ] Body lines ≤ 100 characters
 
 ## Test notes
