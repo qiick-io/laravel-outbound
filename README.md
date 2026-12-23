@@ -9,6 +9,7 @@
 # qiick/laravel-outbound
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/qiick-io/laravel-outbound/badge)](https://scorecard.dev/viewer/?uri=github.com/qiick-io/laravel-outbound)
+[![Packagist](https://img.shields.io/packagist/v/qiick/laravel-outbound?include_prereleases)](https://packagist.org/packages/qiick/laravel-outbound)
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
@@ -24,9 +25,9 @@ SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products
 
 ## Status
 
-**`1.0.0-rc.4`** is the latest release candidate for 1.0. The documented public API
-and published migrations freeze at the candidate. Check the
-[upgrade guide](UPGRADING.md#to-100-rc2) before updating an existing install.
+This package is a 1.0 release candidate. The documented public API
+and published migrations freeze at the first candidate. Check the
+[CHANGELOG.md](./CHANGELOG.md) and [upgrade guide](UPGRADING.md) before updating an existing install.
 
 ## Purpose
 
@@ -95,7 +96,7 @@ describes the algorithms and key management in use.
 ## Install
 
 ```bash
-composer require 'qiick/laravel-outbound:^1.0.0-rc.1@RC'
+composer require qiick/laravel-outbound:^1.0@rc
 php artisan vendor:publish --tag=outbound-config
 ```
 
