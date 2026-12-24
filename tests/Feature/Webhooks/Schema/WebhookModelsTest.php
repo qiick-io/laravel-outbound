@@ -138,6 +138,19 @@ it('reads a fresh endpoint like a stored row and casts every endpoint attribute'
         ->and(WebhookEndpoint::query()->find($endpoint->id))->toBeNull();
 });
 
+it('refuses an endpoint timeout that is not a whole number of at least 1 second', function (mixed $timeoutSeconds): void {
+    expect(fn () => createEndpointModel(['timeout_seconds' => $timeoutSeconds]))
+        ->toThrow(InvalidArgumentException::class, 'at least 1 second')
+        ->and(WebhookEndpoint::query()->count())->toBe(0);
+})->with(['zero' => [0], 'negative' => [-5], 'zero as text' => ['0'], 'fraction' => ['1.5'], 'text' => ['ten']]);
+
+it('stores an endpoint timeout of 1 second or more, and null', function (int|string|null $timeoutSeconds, ?int $storedTimeout): void {
+    $endpoint = createEndpointModel(['timeout_seconds' => $timeoutSeconds]);
+
+    expect($endpoint->timeout_seconds)->toBe($storedTimeout)
+        ->and($endpoint->refresh()->timeout_seconds)->toBe($storedTimeout);
+})->with(['minimum' => [1, 1], 'text' => ['20', 20], 'above the default maximum' => [120, 120], 'null' => [null, null]]);
+
 it('stores named timezones and reads UTC wall time across an app daylight-saving change', function (): void {
     $previousTimezone = date_default_timezone_get();
     config()->set('app.timezone', 'Europe/Rome');

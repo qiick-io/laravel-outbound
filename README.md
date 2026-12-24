@@ -384,6 +384,8 @@ schedule above, and a retry 24 h away survives a queue loss.
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts"); an endpoint's `timeout_seconds` overrides it, never
   above `http.max_timeout_seconds`, and the 30 s chain deadline still applies.
+  The model refuses an endpoint timeout below 1 with an
+  `InvalidArgumentException`; a stored one falls back to the webhook timeout.
   Other outbound calls keep `http.timeout_seconds` (5 s).
 - **Failures:** every non-2xx answer (3xx included: redirects are never
   followed), timeout and connection error is retried on the schedule: the
