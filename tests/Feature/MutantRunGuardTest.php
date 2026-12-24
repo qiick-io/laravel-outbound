@@ -76,3 +76,26 @@ it('refuses a run that left files in the Laravel app every mutant shares', funct
         (new Process(['rm', '-r', $directory]))->mustRun();
     }
 });
+
+it('runs the baseline in a package with more source paths than a pipe holds', function (): void {
+    $directory = sys_get_temp_dir().'/mutant-guard-'.bin2hex(random_bytes(4));
+    mkdir("{$directory}/src", recursive: true);
+    file_put_contents("{$directory}/pest", "#!/usr/bin/env bash\necho \"\$PEST_MUTATION_TESTING\"\n");
+    chmod("{$directory}/pest", 0700);
+
+    // About 200 KB of paths: a reader that stops after the first one breaks the pipe.
+    foreach (range(1000, 1999) as $number) {
+        touch("{$directory}/src/{$number}".str_repeat('a', 180).'.php');
+    }
+
+    try {
+        $process = new Process(['bash', dirname(__DIR__, 2).'/scripts/pest-mutate.sh', '--baseline'], $directory, ['PEST_BINARY' => "{$directory}/pest"]);
+        $process->run();
+
+        expect($process->getExitCode())->toBe(0)
+            ->and($process->getErrorOutput())->toBe('')
+            ->and($process->getOutput())->toContain('/src/1000a');
+    } finally {
+        (new Process(['rm', '-r', $directory]))->mustRun();
+    }
+});

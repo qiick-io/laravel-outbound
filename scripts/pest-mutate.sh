@@ -15,7 +15,7 @@ pest="${PEST_BINARY:-scripts/pest-with-bounded-filter.php}"
 
 if [[ "${1:-}" == --baseline ]]; then
   shift
-  unchanged="$(find "$PWD/src" -type f -name '*.php' | LC_ALL=C sort | head -n 1)"
+  unchanged="$(find "$PWD/src" -type f -name '*.php' | LC_ALL=C sort | sed -n 1p)"
   echo '==> mutation baseline: the tests must pass in a mutant process without a mutation'
   if ! IS_MUTATION_BASELINE=1 PEST_MUTATION_TESTING="$unchanged" PEST_MUTATION_FILE="$unchanged" "$pest" --compact --order-by=reverse "$@"; then
     echo '::error::A test fails in every mutant process, so it kills every mutant. Fix the test, or exclude it from mutation.' >&2
