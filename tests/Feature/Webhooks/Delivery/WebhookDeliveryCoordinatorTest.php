@@ -671,10 +671,11 @@ it('posts with a 15 s timeout, an endpoint override, and never above the configu
     coordinator()->work(50);
 
     expect($this->transfer->transportOptions[0]['timeout'])->toBe($expectedTimeout)
-        ->and($this->transfer->transportOptions[0]['connect_timeout'])->toBe(3);
+        ->and($this->transfer->transportOptions[0]['connect_timeout'])->toBe(min(3, $expectedTimeout));
 })->with([
     'webhook default' => [null, 15],
     'endpoint override' => [20, 20],
+    'the shortest endpoint override' => [1, 1],
     'endpoint above the 60 s maximum, then bounded by the 30 s chain deadline' => [120, 30],
     'endpoint at 45 s, bounded by the 30 s chain deadline' => [45, 30],
 ]);

@@ -288,8 +288,8 @@ it('still redelivers when the configured users table has no public id column', f
     }
 });
 
-it('uses the product public id resolver for the redelivery event', function (): void {
-    $publicId = (string) Str::uuid7();
+it('uses the product public id resolver for the redelivery event, in lowercase', function (): void {
+    $publicId = '019AB3F0-7C1D-7E2A-9B4C-5D6E7F8A9B0C';
     $this->app->instance(UserPublicIdResolverContract::class, new class($publicId) implements UserPublicIdResolverContract
     {
         public function __construct(private readonly string $publicId) {}
@@ -307,7 +307,7 @@ it('uses the product public id resolver for the redelivery event', function (): 
 
     app(WebhookDeliveryCoordinator::class)->redeliver($delivery, $operatorId);
 
-    Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === $publicId);
+    Event::assertDispatched(WebhookRedeliveryRequestedEvent::class, fn (WebhookRedeliveryRequestedEvent $event): bool => $event->triggeredBy === '019ab3f0-7c1d-7e2a-9b4c-5d6e7f8a9b0c');
 });
 
 it('never publishes an internal id a resolver returns', function (): void {
