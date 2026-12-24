@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Qiick\Outbound\Laravel\OutboundServiceProvider;
+
 /*
  * Mandatory tables are loaded by the package itself, as qiick/laravel-oidc
  * does; a product may turn that off and publish them.
@@ -24,12 +26,16 @@ it('does not load the package migrations when outbound.migrations.load is off', 
 });
 
 it('publishes the migrations under the outbound-migrations tag', function (): void {
-    $this->artisan('vendor:publish', ['--tag' => 'outbound-migrations'])->assertSuccessful();
+    // A directory of its own: a file left in the shared Testbench app would break every later test process.
+    $databasePath = sys_get_temp_dir().'/outbound-publish-'.bin2hex(random_bytes(4));
+    $this->app->useDatabasePath($databasePath);
+    $this->app->register(OutboundServiceProvider::class, force: true);
 
-    $publishedMigrations = glob(database_path('migrations/*_webhook_*.php')) ?: [];
-
-    foreach ($publishedMigrations as $publishedMigration) {
-        unlink($publishedMigration);
+    try {
+        $this->artisan('vendor:publish', ['--tag' => 'outbound-migrations'])->assertSuccessful()->run();
+        $publishedMigrations = glob("{$databasePath}/migrations/*_webhook_*.php") ?: [];
+    } finally {
+        $this->app->make('files')->deleteDirectory($databasePath);
     }
 
     expect(array_map(
