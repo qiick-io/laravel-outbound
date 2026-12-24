@@ -13,6 +13,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 
 /*
  * Fleet convention F2: `outbound:check` validates what the boot cannot (the
@@ -211,8 +212,42 @@ it('fails on a users table that does not exist, naming the key', function (): vo
 
     $this->artisan('outbound:check')
         ->expectsOutput('outbound.webhooks.users_table: table accounts is missing.')
+        ->doesntExpectOutputToContain('has no public_id column')
         ->assertFailed();
 });
+
+it('warns without failing when the default resolver finds no public id on the users table', function (): void {
+    $warning = 'WARNING outbound.webhooks.users_table: table users has no public_id column';
+
+    $this->artisan('outbound:check')->expectsOutputToContain($warning)->assertSuccessful();
+
+    Schema::table('users', function (Blueprint $table): void {
+        $table->uuid('public_id')->nullable();
+    });
+
+    try {
+        $this->artisan('outbound:check')->doesntExpectOutputToContain($warning)->assertSuccessful();
+    } finally {
+        // MySQL commits a schema change, so the test transaction cannot undo it.
+        Schema::dropColumns('users', 'public_id');
+    }
+});
+
+it('does not warn about the users public id when the product resolves it or has no users table', function (?string $usersTable, bool $hasOwnResolver): void {
+    config()->set('outbound.webhooks.users_table', $usersTable);
+
+    if ($hasOwnResolver) {
+        $this->app->instance(UserPublicIdResolverContract::class, new class implements UserPublicIdResolverContract
+        {
+            public function publicId(int $userId): ?string
+            {
+                return null;
+            }
+        });
+    }
+
+    $this->artisan('outbound:check')->doesntExpectOutputToContain('has no public_id column')->assertSuccessful();
+})->with(['own resolver' => ['users', true], 'empty table' => ['', false], 'null table' => [null, false]]);
 
 it('fails on a database cache missing a required table', function (string $configKey): void {
     config()->set('cache.default', 'database');

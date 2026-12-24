@@ -236,7 +236,7 @@ honours `Retry-After` on 429, 502, 503 and 504 within its retry budget.
 - `outbound:work-deliveries {--limit=50} {--max-seconds=}`: sends the due attempts.
 - `outbound:prune-deliveries {--dry-run}`: clears expired bodies and deletes settled rows past their retention; scheduled by the package daily on one server unless `outbound.webhooks.schedule` is off.
 - `outbound:reencrypt {--dry-run}`: rewrites encrypted secrets, headers and bodies that are not under the current envelope, `APP_KEY` and `app.cipher`; exit `1` when a row cannot be decrypted (README, "Encryption at rest and key rotation").
-- `outbound:check` exits `1` on deploy problems, including old command names still scheduled. It reports active private-network and plain-HTTP exceptions as warnings. It also names the replacements for `outbound:webhooks:work` and `outbound:webhooks:prune`.
+- `outbound:check` exits `1` on deploy problems, including old command names still scheduled. It reports active private-network and plain-HTTP exceptions as warnings, and a users table without the `public_id` the default `UserPublicIdResolverContract` reads. It also names the replacements for `outbound:webhooks:work` and `outbound:webhooks:prune`.
 
 ## Events
 
