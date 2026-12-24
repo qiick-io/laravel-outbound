@@ -71,17 +71,13 @@ final class RealTransportServer
 
         for ($attempt = 0; $attempt < 20; $attempt++) {
             $port = $this->allocateFreePort();
-            $cmd = sprintf(
-                'REAL_TRANSPORT_CAPTURE_DIR=%s %s -S %s:%d %s',
-                escapeshellarg($this->captureDir),
-                escapeshellarg(PHP_BINARY),
-                $this->pinAddress,
-                $port,
-                escapeshellarg($router),
+            // An array starts PHP without a shell: proc_terminate() on a shell would leave the server running.
+            $process = proc_open(
+                [PHP_BINARY, '-S', $this->pinAddress.':'.$port, $router],
+                $descriptors,
+                $pipes,
+                env_vars: ['REAL_TRANSPORT_CAPTURE_DIR' => $this->captureDir, ...getenv()],
             );
-
-            $pipes = [];
-            $process = proc_open($cmd, $descriptors, $pipes);
 
             if (! is_resource($process)) {
                 throw new RuntimeException('Failed to start php -S for real-transport tests.');
