@@ -679,6 +679,24 @@ it('posts with a 15 s timeout, an endpoint override, and never above the configu
     'endpoint at 45 s, bounded by the 30 s chain deadline' => [45, 30],
 ]);
 
+it('falls back to the webhook timeout when a stored endpoint timeout is below 1 second', function (int $storedTimeout): void {
+    $endpoint = deliveryEndpoint();
+    // Around the model, which refuses the value.
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['timeout_seconds' => $storedTimeout]);
+    coordinator()->dispatch(invoicePaidMessage());
+
+    coordinator()->work(50);
+
+    expect($this->transfer->transportOptions[0]['timeout'])->toBe(15)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+})->with([
+    'zero' => [0],
+    'negative' => [
+        // Only SQLite stores a negative value in every mode.
+        fn (): int => DB::connection()->getDriverName() === 'sqlite' ? -5 : 0,
+    ],
+]);
+
 it('applies the endpoint https override to the guard', function (): void {
     deliveryEndpoint(['url' => 'http://hooks.example.com/plain', 'https_only' => true]);
     coordinator()->dispatch(invoicePaidMessage());

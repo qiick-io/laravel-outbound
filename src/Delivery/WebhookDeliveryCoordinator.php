@@ -685,9 +685,14 @@ final class WebhookDeliveryCoordinator
 
     private function requestOptionsFor(WebhookEndpoint $endpoint): HttpRequestOptions
     {
+        // A row written before the model refused it, or around the model, can
+        // hold a timeout below 1 second: it falls back like null.
+        $endpointTimeoutSeconds = $endpoint->timeout_seconds ?? 0;
+        $timeoutSeconds = $endpointTimeoutSeconds < 1 ? $this->timeoutSeconds : $endpointTimeoutSeconds;
+
         return new HttpRequestOptions(
             // An endpoint may raise its timeout, never past the configured maximum.
-            timeoutSeconds: min($endpoint->timeout_seconds ?? $this->timeoutSeconds, $this->limits->maxTimeoutSeconds),
+            timeoutSeconds: min($timeoutSeconds, $this->limits->maxTimeoutSeconds),
             connectTimeoutSeconds: $this->connectTimeoutSeconds,
             maxResponseBytes: $this->maxResponseBytes,
             urlOptions: new UrlGuardOptions(
