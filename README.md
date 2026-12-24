@@ -98,9 +98,12 @@ describes the algorithms and key management in use.
 ```bash
 composer require qiick/laravel-outbound:^1.0@rc
 php artisan vendor:publish --tag=outbound-config
+php artisan migrate
 ```
 
-The service provider is auto-discovered.
+The service provider is auto-discovered and loads the package migrations. To
+keep the migration files in your application instead, read
+[Webhook tables](#webhook-tables) before you migrate.
 
 Run `php artisan outbound:check` in the deploy pipeline (fleet convention F2):
 it exits `1`, one line per problem, when the webhook tables or the
@@ -109,8 +112,9 @@ columns of an older beta, or when the cache cannot atomically
 release a webhook id claim by its owner. It also flags schedules
 that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. Active private-network
-and plain-HTTP exceptions appear as warnings. Boot refuses invalid
-config and names the key.
+and plain-HTTP exceptions appear as warnings, and so does a users table
+without the `public_id` that [redelivery events](#redelivery) name the user by.
+Boot refuses invalid config and names the key.
 
 In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-outbound-dispatch-webhook/SKILL.md).
 
@@ -524,8 +528,9 @@ $coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnu
 The methods still take the user's internal id for the delivery and attempt
 columns; the event publishes their public id instead. The package reads
 `public_id` from `outbound.webhooks.users_table`, checking for the column once
-per process; bind `UserPublicIdResolverContract` when a product keeps public
-ids somewhere else.
+per process. Laravel's default users table has no such column: the event's
+`triggeredBy` is then null and `outbound:check` warns. Add the column, or bind
+`UserPublicIdResolverContract` when a product keeps public ids somewhere else.
 
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
 `webhook-id`** (the delivery's event id), a fresh `webhook-timestamp` and fresh
