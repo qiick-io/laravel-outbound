@@ -43,13 +43,6 @@ use RuntimeException;
  */
 final class PinnedHttpClient
 {
-    /** Used when neither the call nor the client's default options name a value. */
-    private const int FALLBACK_TIMEOUT_SECONDS = 5;
-
-    private const int FALLBACK_CONNECT_TIMEOUT_SECONDS = 3;
-
-    private const int FALLBACK_MAX_RESPONSE_BYTES = 1_048_576;
-
     /** @var (Closure(): float)|null */
     private ?Closure $clock = null;
 
@@ -117,8 +110,8 @@ final class PinnedHttpClient
         ?Closure $beforeTransport = null,
     ): Response {
         $options ??= $this->defaultOptions;
-        $timeoutSeconds = $options->timeoutSeconds ?? $this->defaultOptions->timeoutSeconds ?? self::FALLBACK_TIMEOUT_SECONDS;
-        $connectTimeoutSeconds = $options->connectTimeoutSeconds ?? $this->defaultOptions->connectTimeoutSeconds ?? self::FALLBACK_CONNECT_TIMEOUT_SECONDS;
+        $timeoutSeconds = $options->timeoutSeconds ?? $this->defaultOptions->timeoutSeconds ?? self::fallbackLimits()['timeoutSeconds'];
+        $connectTimeoutSeconds = $options->connectTimeoutSeconds ?? $this->defaultOptions->connectTimeoutSeconds ?? self::fallbackLimits()['connectTimeoutSeconds'];
         $this->assertTimeoutBounds($timeoutSeconds, $connectTimeoutSeconds);
         $maxResponseBytes = $this->maxResponseBytesFor($options);
 
@@ -657,7 +650,7 @@ final class PinnedHttpClient
             throw new InvalidArgumentException('Outbound response limit exceeds configured max_response_bytes.');
         }
 
-        return $options->maxResponseBytes ?? min($this->defaultOptions->maxResponseBytes ?? self::FALLBACK_MAX_RESPONSE_BYTES, $ceiling);
+        return $options->maxResponseBytes ?? min($this->defaultOptions->maxResponseBytes ?? self::fallbackLimits()['maxResponseBytes'], $ceiling);
     }
 
     /**
@@ -685,6 +678,16 @@ final class PinnedHttpClient
     private function now(): float
     {
         return $this->clock === null ? microtime(true) : ($this->clock)();
+    }
+
+    /**
+     * Used when neither the call nor the client's default options name a value.
+     *
+     * @return array{timeoutSeconds: int, connectTimeoutSeconds: int, maxResponseBytes: int}
+     */
+    private static function fallbackLimits(): array
+    {
+        return ['timeoutSeconds' => 5, 'connectTimeoutSeconds' => 3, 'maxResponseBytes' => 1_048_576];
     }
 
     /**
