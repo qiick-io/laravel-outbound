@@ -17,8 +17,8 @@ The current major version gets every fix. When the next one ships, the
 previous major version gets security fixes only, for 6 months and never past
 the end of
 [security support](https://laravel.com/docs/releases#support-policy) of the
-Laravel version it requires. The table then gives that end as a calendar date,
-which is never moved to an earlier day.
+newest Laravel version it supports. The table then gives that end as a
+calendar date, which is never moved to an earlier day.
 
 ## Reporting a vulnerability
 
