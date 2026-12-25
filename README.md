@@ -368,7 +368,10 @@ app(WebhookDeliveryCoordinator::class)->dispatch(
 );
 
 // routes/console.php
-Schedule::command('outbound:work-deliveries')->everyFiveSeconds();
+Schedule::command('outbound:work-deliveries --limit=200 --max-seconds=60')
+    ->everyFiveSeconds()
+    ->withoutOverlapping(5)
+    ->runInBackground();
 ```
 
 `dispatch()` stores one pending delivery per active endpoint subscribed to the
@@ -383,6 +386,15 @@ and a fresh `webhook-timestamp`, and POSTs it through `PinnedHttpClient`
 only: SSRF guard, pinned address, no proxy, never a redirect. Retries are
 driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
+
+**Run one delivery worker.** Until after 1.0, raise `--limit` instead of
+running several workers in parallel. Parallel workers are safe, but each picks
+the oldest due deliveries first, so they compete for the same ones.
+`withoutOverlapping()` above keeps it to one worker, also across servers when
+the scheduler hosts share a cache. One run takes at most `max_concurrency`
+deliveries per endpoint, so a higher `--limit` helps when many endpoints have
+due deliveries. For the backlog of a single endpoint, raise its
+`max_concurrency`.
 
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts"); an endpoint's `timeout_seconds` overrides it, never
@@ -595,6 +607,10 @@ honoured. Prune exhausts a pending delivery at body expiry (`payload_expired`).
 deletes settled deliveries created `outbound.webhooks.delivery_retention_days`
 ago (90, at least the payload retention), with their attempts, once their
 body has expired too; pending ones are kept. It works in blocks of 500, each in its own short transaction.
+
+The prune never removes an endpoint. A soft-deleted one keeps its URL, headers
+and signing secrets however long ago it was deleted, until you call
+`purgeEndpoint()` (see "Deleting an endpoint" under [Webhook tables](#webhook-tables)).
 
 - A body that has expired, pruned or not, cannot be redelivered.
 - A pending delivery whose body expires (an endpoint disabled for weeks) is
