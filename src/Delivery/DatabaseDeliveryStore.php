@@ -14,6 +14,7 @@ use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
+use Qiick\Outbound\Models\WebhookEndpointSecret;
 use Qiick\Outbound\Models\WebhookSubscription;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Webhooks\WebhookMessage;
@@ -523,6 +524,42 @@ final class DatabaseDeliveryStore
             'consecutive_failures' => 0,
             'failing_since' => null,
         ]) === 1;
+    }
+
+    /**
+     * Delete the endpoint for good, with its deliveries, attempts, secrets and
+     * subscriptions. The soft delete comes first: it stops new deliveries and
+     * claims while the deliveries go in blocks of 500. An attempt on the wire
+     * finishes at the receiver and is not recorded.
+     *
+     * @return bool false when the endpoint no longer exists
+     */
+    public function purgeEndpoint(int $endpointId): bool
+    {
+        WebhookEndpoint::query()->whereKey($endpointId)->delete();
+
+        do {
+            $deliveryIds = WebhookDelivery::query()->where('endpoint_id', $endpointId)->orderBy('id')->limit(500)->pluck('id')->all();
+            WebhookDelivery::query()->whereKey($deliveryIds)->delete();
+        } while (count($deliveryIds) === 500);
+
+        /** @var bool $isPurged Laravel 12 types transaction() as mixed. */
+        $isPurged = WebhookEndpoint::query()->getConnection()->transaction(function () use ($endpointId): bool {
+            $endpoint = WebhookEndpoint::withTrashed()->whereKey($endpointId)->lockForUpdate()->first();
+
+            if ($endpoint === null) {
+                return false;
+            }
+
+            // A dispatch that read the endpoint before the soft delete can
+            // have stored one more delivery.
+            WebhookDelivery::query()->where('endpoint_id', $endpointId)->delete();
+            WebhookEndpointSecret::query()->where('endpoint_id', $endpointId)->delete();
+
+            return $endpoint->forceDelete() === true;
+        }, attempts: self::DELIVERY_TRANSACTION_ATTEMPTS);
+
+        return $isPurged;
     }
 
     /**

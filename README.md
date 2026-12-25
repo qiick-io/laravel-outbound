@@ -114,6 +114,9 @@ that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. Active private-network
 and plain-HTTP exceptions appear as warnings, and so does a users table
 without the `public_id` that [redelivery events](#redelivery) name the user by.
+A missing `outbound:work-deliveries` schedule is a warning too: without it, or a
+job of your own that calls `work()`, stored deliveries are never sent (see
+[Webhook delivery](#webhook-delivery)).
 Boot refuses invalid config and names the key.
 
 In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-outbound-dispatch-webhook/SKILL.md).
@@ -471,7 +474,9 @@ endpoint's `created_by` user, loaded with `auth.providers.users.model`
 To choose recipients, bind a
 `Contracts\WebhookEndpointNoticeRecipientsContract` whose `recipientsFor()`
 returns the notifiables, users or `Notification::route('mail', ...)`; an
-empty list sends nothing. The mail
+empty list sends nothing. The mail is in English only: to send it in another
+language, return an empty list and send your own notification from the event.
+The mail
 carries no text a tenant wrote: a free-form name could hold a bare URL that
 mail clients turn into a link. It names the endpoint by its host (a valid
 host name or IP literal, else "an unknown host"; `WebhookEndpoint::displayHost()`
@@ -793,6 +798,23 @@ The scope column is never mass-assignable, since it decides the tenant: set
 it in the product's own code (`$endpoint->forceFill(['project_id' => $project->id])`),
 never from request input. Null (the default) means one instance-wide scope. A product may add other
 columns the same way; the package reads only the scope column.
+
+**Deleting an endpoint.** `$endpoint->delete()` is a soft delete: it stops the
+deliveries and keeps the history, the URL, the encrypted headers and the
+signing secrets, with no end date. To remove all of it, call
+`app(WebhookDeliveryCoordinator::class)->purgeEndpoint($endpoint)`. It deletes
+the endpoint with its deliveries, attempts, secrets and subscriptions, and
+cannot be undone. `$endpoint->forceDelete()` fails while a secret or a delivery
+exists.
+
+Before you delete a parent that endpoints reference through a column of your
+own, purge its endpoints, soft-deleted ones included:
+
+```php
+WebhookEndpoint::withTrashed()->where('project_id', $project->id)
+    ->eachById(fn (WebhookEndpoint $endpoint) => $coordinator->purgeEndpoint($endpoint));
+$project->delete();
+```
 
 The tables have no generic `schema_version` column: `payload_version` on
 endpoints and deliveries, and `scheme` on secrets, are the version fields, and

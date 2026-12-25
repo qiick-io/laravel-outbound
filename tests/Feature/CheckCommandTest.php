@@ -357,3 +357,14 @@ it('checks no scope column when none is configured or the table is missing', fun
         }
     }
 })->with(['null' => [null, true], 'empty' => ['', true], 'no table' => ['project_id', false]]);
+
+it('warns when nothing on the schedule sends the deliveries', function (bool $isScheduled): void {
+    if ($isScheduled) {
+        app(Schedule::class)->command('outbound:work-deliveries --limit=100')->everyFiveSeconds();
+    }
+
+    $check = $this->artisan('outbound:check');
+    $warning = 'WARNING schedule: outbound:work-deliveries is not scheduled';
+    $isScheduled ? $check->doesntExpectOutputToContain($warning) : $check->expectsOutputToContain($warning);
+    $check->assertSuccessful();
+})->with(['unscheduled' => false, 'scheduled' => true]);

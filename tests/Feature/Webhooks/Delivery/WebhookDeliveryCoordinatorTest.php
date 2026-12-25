@@ -7,6 +7,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -419,6 +420,23 @@ it('compares a text or UUID scope column with the whole scope', function (string
     'digits in a string column' => ['string', '019', '19'],
     'a UUID column' => ['uuid', '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e5f', '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e60'],
 ]);
+
+it('redelivers a delivery taken from a listing under strict models', function (): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage('msg_a'));
+    coordinator()->dispatch(invoicePaidMessage('msg_b'));
+    coordinator()->work(50);
+    Model::shouldBeStrict();
+
+    try {
+        // Only a listing of several models refuses to load a relation lazily.
+        $listed = WebhookDelivery::query()->orderBy('id')->get();
+
+        expect(coordinator()->redeliver($listed->firstOrFail()))->toBeTrue();
+    } finally {
+        Model::shouldBeStrict(false);
+    }
+});
 
 it('refuses a scope when no scope column is configured, so a product never believes it scoped', function (): void {
     deliveryEndpoint();
