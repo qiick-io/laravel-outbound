@@ -125,6 +125,19 @@ final class DatabaseDeliveryStore
     }
 
     /**
+     * Whether the database compares this `webhook_endpoints` column as a number.
+     *
+     * @throws InvalidArgumentException when the column does not exist
+     */
+    public static function isNumericEndpointColumn(string $column): bool
+    {
+        return preg_match(
+            '/^(?:(?:tiny|small|medium|big)?int(?:eger)?[248]?|numeric|decimal|float[48]?|double|real|bool(?:ean)?|bit|year)$/i',
+            (new WebhookEndpoint)->getConnection()->getSchemaBuilder()->getColumnType('webhook_endpoints', $column),
+        ) === 1;
+    }
+
+    /**
      * The scope as the column compares it. MySQL and MariaDB read a string
      * compared with a number by its leading digits, so the UUID `019b…` would
      * reach the endpoints of project 19. Refused on every engine, so a test
@@ -138,10 +151,7 @@ final class DatabaseDeliveryStore
             return null;
         }
 
-        $this->hasNumericScopeColumn ??= preg_match(
-            '/^(?:(?:tiny|small|medium|big)?int(?:eger)?[248]?|numeric|decimal|float[48]?|double|real|bool(?:ean)?|bit|year)$/i',
-            (new WebhookEndpoint)->getConnection()->getSchemaBuilder()->getColumnType('webhook_endpoints', $scopeColumn),
-        ) === 1;
+        $this->hasNumericScopeColumn ??= self::isNumericEndpointColumn($scopeColumn);
 
         if (! $this->hasNumericScopeColumn) {
             return $scope;

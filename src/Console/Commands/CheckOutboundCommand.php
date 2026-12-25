@@ -11,6 +11,7 @@ use Illuminate\Database\Schema\Builder;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
@@ -55,7 +56,7 @@ final class CheckOutboundCommand extends Command
 
         // A failed database-backed cache query can abort the current
         // transaction on PostgreSQL. Inspect the schema before the probe.
-        $problems = [...$this->tableProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
+        $problems = [...$this->tableProblems(), ...$this->scopeColumnProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
 
         foreach ($problems as $problem) {
             $this->error($problem);
@@ -197,6 +198,34 @@ final class CheckOutboundCommand extends Command
         }
 
         return $problems;
+    }
+
+    /**
+     * A wrong scope column would otherwise show only at the first scoped
+     * dispatch. The check cannot see which scope the product passes, so for a
+     * numeric column it says what dispatch() accepts.
+     *
+     * @return list<string>
+     */
+    private function scopeColumnProblems(): array
+    {
+        $scopeColumn = config('outbound.webhooks.scope_column');
+        $endpoint = new WebhookEndpoint;
+        $schema = Schema::connection($endpoint->getConnectionName());
+
+        if (! is_string($scopeColumn) || $scopeColumn === '' || ! $schema->hasTable($endpoint->getTable())) {
+            return [];
+        }
+
+        if (! $schema->hasColumn($endpoint->getTable(), $scopeColumn)) {
+            return ["outbound.webhooks.scope_column: column {$endpoint->getTable()}.{$scopeColumn} is missing."];
+        }
+
+        if (DatabaseDeliveryStore::isNumericEndpointColumn($scopeColumn)) {
+            $this->info("outbound.webhooks.scope_column: {$endpoint->getTable()}.{$scopeColumn} is numeric, so dispatch() takes an integer scope, never a public id.");
+        }
+
+        return [];
     }
 
     /**

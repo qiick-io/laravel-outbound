@@ -780,7 +780,10 @@ Schema::table('webhook_endpoints', function (Blueprint $table): void {
 the `foreignId` above, the public id for a `foreignUuid`. A numeric column
 with a scope that is not an integer throws `InvalidArgumentException` on every
 database, because MySQL and MariaDB would compare only the leading digits of
-the text and reach another project's endpoints.
+the text and reach another project's endpoints. `outbound:check` says when the
+column is numeric. In a text column, MySQL and MariaDB ignore case with their
+default collations: use a binary collation if two of your scopes can differ by
+case alone.
 
 Keep `restrictOnDelete()`. An endpoint's secrets and deliveries block its
 deletion, so `cascadeOnDelete()` would fail as soon as one exists.
