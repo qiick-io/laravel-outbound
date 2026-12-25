@@ -135,8 +135,10 @@ $destination = $guard->authorize('https://example.test/hook');
 // $destination->guzzleCurlOptions() → CURLOPT_CONNECT_TO pin only
 ```
 
-`assertBrowserUrlIsSafe()` checks URL shape, scheme and credentials for
-browser redirects. Both guard entry points refuse raw ASCII control characters.
+`assertBrowserUrlIsSafe()` checks URL shape, host syntax, scheme and
+credentials for browser redirects. It does not apply the host allowlist or the
+port policy: compare the host yourself when a redirect must stay on known hosts.
+Both guard entry points refuse raw ASCII control characters.
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
