@@ -160,6 +160,7 @@ final readonly class OutboundExporter
      * @return array{webhook_endpoints: ExportRowStream, webhook_deliveries: ExportRowStream, webhook_delivery_attempts: ExportRowStream}
      *
      * @throws InvalidArgumentException when a public id or the organisation is not a UUID
+     * @throws RuntimeException from the generators, when a store or a delivery body cannot be read; the message carries no personal value
      */
     public function stream(
         #[SensitiveParameter] string $userId,
@@ -216,7 +217,11 @@ final readonly class OutboundExporter
     private function guardedRows(Closure $read): Generator
     {
         try {
-            yield from $read();
+            // Values only: a store that reads two sources would repeat their
+            // keys, and iterator_to_array() would then drop rows silently.
+            foreach ($read() as $row) {
+                yield $row;
+            }
         } catch (PDOException) {
             // Laravel errors interpolate every binding, which includes the
             // subject's ids.
@@ -230,7 +235,6 @@ final readonly class OutboundExporter
      */
     private function collect(#[SensitiveParameter] array $store): array
     {
-        // The nested generators repeat their keys.
         return ['basis' => $store['basis'], 'rows' => iterator_to_array($store['rows'], preserve_keys: false)];
     }
 

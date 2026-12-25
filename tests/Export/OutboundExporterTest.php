@@ -628,11 +628,13 @@ it('streams the same rows as the array export, one block of deliveries at a time
         ->and($firstRow['payload'])->toBe('{"index":0}');
 
     $collected = array_map(
-        static fn (array $store): array => ['basis' => $store['basis'], 'rows' => iterator_to_array($store['rows'], preserve_keys: false)],
+        static fn (array $store): array => ['basis' => $store['basis'], 'rows' => iterator_to_array($store['rows'])],
         $stream,
     );
 
+    // The default call of iterator_to_array() keeps the keys: a repeated one would lose a row.
     expect($collected)->toBe($this->exporter->export($person->userId, $person->userPublicId))
+        ->and(array_column($collected['webhook_endpoints']['rows'], 'type'))->toContain('webhook_endpoint', 'webhook_endpoint_secret')
         ->and($collected['webhook_deliveries']['rows'])->toHaveCount(26)
         ->and($collected['webhook_delivery_attempts']['rows'])->toHaveCount(26);
 });
