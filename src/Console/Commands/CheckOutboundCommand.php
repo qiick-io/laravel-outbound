@@ -52,6 +52,7 @@ final class CheckOutboundCommand extends Command
         }
 
         $this->warnAboutMissingUserPublicId();
+        $this->warnAboutUnscheduledWorker($schedule);
 
         // A failed database-backed cache query can abort the current
         // transaction on PostgreSQL. Inspect the schema before the probe.
@@ -89,6 +90,21 @@ final class CheckOutboundCommand extends Command
         if ($schema->hasTable($usersTable) && ! $schema->hasColumn($usersTable, 'public_id')) {
             $this->warn("WARNING outbound.webhooks.users_table: table {$usersTable} has no public_id column, so redelivery events carry no user (triggeredBy is null). Add the column or bind UserPublicIdResolverContract.");
         }
+    }
+
+    /**
+     * A warning, not a problem: a product may call the coordinator's work()
+     * from a job of its own, which the schedule does not show.
+     */
+    private function warnAboutUnscheduledWorker(Schedule $schedule): void
+    {
+        foreach ($schedule->events() as $event) {
+            if (str_contains((string) $event->command, 'outbound:work-deliveries')) {
+                return;
+            }
+        }
+
+        $this->warn('WARNING schedule: outbound:work-deliveries is not scheduled, so stored webhook deliveries are never sent. Schedule it, or ignore this if a job of your own calls WebhookDeliveryCoordinator::work().');
     }
 
     /** @return list<string> */
