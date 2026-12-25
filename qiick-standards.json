@@ -17,7 +17,7 @@
                 "review_by": "2027-03-01"
             },
             "F38": {
-                "reason": "The historical 0.1.x releases trigger the check but have reached end of support. The current candidate receives fixes in subsequent releases. The maintainer sets the 1.0 support end date at stable release.",
+                "reason": "The historical 0.1.x releases trigger the check but have reached end of support. The pinned check wants a calendar date, but the support policy ends 1.x 6 months after the next major version ships. Remove this entry when the standards pin accepts that text.",
                 "decision": "SECURITY.md#supported-versions",
                 "review_by": "2027-03-01"
             }
