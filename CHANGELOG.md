@@ -12,6 +12,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - README and install docs no longer pin the current release candidate. Install with `qiick/laravel-outbound:^1.0@rc` until `1.0.0`. The Packagist badge includes prereleases.
 - `conventions.adopted` drops F38 until `SECURITY.md` records the 2028-03-17 support date at the 1.0.0 tag. The F38 divergence stays for the historical 0.1.x line.
 
+## [1.0.0-rc.5] - 2026-12-25
+
+### Upgrade notes
+
+- If you set `outbound.webhooks.scope_column` to an integer column, pass that
+  integer as the dispatch scope. On MySQL and MariaDB, check the deliveries
+  already stored before you restart the workers. No schema migration is
+  required. See [UPGRADING](UPGRADING.md#to-100-rc5).
+
+### Security
+
+- **Webhook scope.** `dispatch()` refuses a scope that is not an integer when
+  the configured scope column is numeric. MySQL and MariaDB compared only the
+  leading digits, so an event dispatched with a UUID scope, as the README
+  showed, could be delivered to the endpoints of another project. Applications
+  without a scope column are not affected (GHSA-r3pv-xv7j-p946).
+- **Oversized error responses.** A 4xx or 5xx response over
+  `max_response_bytes`, or one that breaks off, now throws
+  `OutboundHttpException` like any other response. It used to surface as
+  Laravel's `RequestException`, which carried the response and put the start of
+  its body, line breaks included, into the application log. Such a webhook
+  attempt now counts towards disabling the endpoint (GHSA-47xv-f877-7fwf).
+
 ## [1.0.0-rc.4] - 2026-12-22
 
 ### Upgrade notes
@@ -729,6 +752,7 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   app-ui `v0.11.0`).
 
 [Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...develop
+[1.0.0-rc.5]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...v1.0.0-rc.2

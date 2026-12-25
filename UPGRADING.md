@@ -97,6 +97,34 @@ upgrading. The existing schema supports these changes.
   attempts. Export still returns the complete document as an array, so it
   needs memory proportional to the exported content.
 
+## To 1.0.0-rc.5
+
+From `1.0.0-rc.4`, run `composer update qiick/laravel-outbound`.
+No database migration is required.
+
+**Webhook scope.** This applies only if `outbound.webhooks.scope_column` names
+a numeric column, such as the `foreignId('project_id')` of the README.
+
+- `dispatch()` now throws `InvalidArgumentException` for a scope that is not
+  an integer. Pass the key the column stores,
+  `scope: (string) $project->id`, not the project's public id.
+- On MySQL and MariaDB, an earlier dispatch with a UUID scope may have stored
+  deliveries for another project's endpoints. The package does not store the
+  dispatched scope, so it cannot find them for you. Stop the workers before
+  you upgrade, compare the pending deliveries of scoped endpoints with your own
+  event records, and set the wrong ones to `cancelled` so they are never sent.
+  Deliveries already sent went to the other project's receiver: check their
+  attempts and handle them as a disclosure.
+- If your scope migration followed the README, its `cascadeOnDelete()` cannot
+  delete a project whose endpoint has a secret or a delivery. Use
+  `restrictOnDelete()` in new migrations.
+
+**HTTP client.** Code that caught `Illuminate\Http\Client\RequestException`
+around `PinnedHttpClient::send()` can drop it: an error response over
+`max_response_bytes`, or one that breaks off, now throws
+`OutboundHttpException`. An endpoint that answers this way can now be disabled
+automatically.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.

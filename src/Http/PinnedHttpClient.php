@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Http;
 
 use Closure;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Handler\CurlHandler;
+use GuzzleHttp\Promise\Create as PromiseCreate;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
 use Illuminate\Contracts\Events\Dispatcher;
@@ -193,7 +197,7 @@ final class PinnedHttpClient
         string $currentMethod,
         #[\SensitiveParameter] array $snapshot,
         bool $includeBody,
-        Response $response,
+        #[\SensitiveParameter] Response $response,
         #[\SensitiveParameter] HttpRequestOptions $options,
     ): array {
         $status = $response->status();
@@ -505,11 +509,25 @@ final class PinnedHttpClient
                 $requestOptions = [...$requestOptions, ...$this->sizeLimitOptions($options->maxResponseBytes)];
             }
 
-            return $inner($request, $requestOptions);
+            return PromiseCreate::promiseFor($inner($request, $requestOptions))->otherwise(
+                static fn (#[\SensitiveParameter] mixed $reason): PromiseInterface => PromiseCreate::rejectionFor(self::withoutResponse($reason, $request)),
+            );
         };
     }
 
-    private function shouldFollowRedirect(Response $response, HttpRequestOptions $options): bool
+    /**
+     * A transfer that fails after a 4xx/5xx status line carries that response,
+     * and Laravel would throw it on as a RequestException that quotes the
+     * body. Keep only the transport message and the cause.
+     */
+    private static function withoutResponse(#[\SensitiveParameter] mixed $reason, #[\SensitiveParameter] RequestInterface $request): mixed
+    {
+        return $reason instanceof TransferException
+            ? new ConnectException($reason->getMessage(), $request, previous: $reason->getPrevious())
+            : $reason;
+    }
+
+    private function shouldFollowRedirect(#[\SensitiveParameter] Response $response, HttpRequestOptions $options): bool
     {
         if (! $options->followRedirects || $options->maxRedirects < 1) {
             return false;
@@ -521,7 +539,7 @@ final class PinnedHttpClient
     /**
      * @throws OutboundHttpException
      */
-    private function nextRedirectUri(#[\SensitiveParameter] UriInterface $currentUri, Response $response): UriInterface
+    private function nextRedirectUri(#[\SensitiveParameter] UriInterface $currentUri, #[\SensitiveParameter] Response $response): UriInterface
     {
         $location = trim($response->header('Location'));
 
@@ -615,7 +633,7 @@ final class PinnedHttpClient
     /**
      * @throws OutboundHttpException
      */
-    private function assertWithinSizeLimit(Response $response, #[\SensitiveParameter] HttpRequestOptions $options): void
+    private function assertWithinSizeLimit(#[\SensitiveParameter] Response $response, #[\SensitiveParameter] HttpRequestOptions $options): void
     {
         if ($options->maxResponseBytes === null) {
             return;
