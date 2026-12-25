@@ -7,12 +7,13 @@ namespace Qiick\Outbound\Http;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 
 /**
- * Per-call options for {@see PinnedHttpClient}. Omit the options to use the
- * client's defaults, which come from `outbound.http` for the Laravel binding.
+ * Per-call options for {@see PinnedHttpClient}. A timeout or size left null
+ * uses the client's default, which comes from `outbound.http` for the Laravel
+ * binding.
  *
- * Timeouts must be ≥ 1 second and ≤ the config-owned
- * {@see OutboundHttpLimits} ceilings. The total redirect-chain deadline is
- * never raisable from per-call options.
+ * Timeouts must be ≥ 1 second, and timeouts and the response size ≤ the
+ * config-owned {@see OutboundHttpLimits} ceilings. The total redirect-chain
+ * deadline is never raisable from per-call options.
  *
  * @api
  */
@@ -22,11 +23,11 @@ final readonly class HttpRequestOptions
      * @param  array<string, string>  $headers
      */
     public function __construct(
-        public int $timeoutSeconds = 5,
-        public int $connectTimeoutSeconds = 3,
+        public ?int $timeoutSeconds = null,
+        public ?int $connectTimeoutSeconds = null,
         public bool $followRedirects = false,
         public int $maxRedirects = 0,
-        public ?int $maxResponseBytes = 1_048_576,
+        public ?int $maxResponseBytes = null,
         public array $headers = [],
         public UrlGuardOptions $urlOptions = new UrlGuardOptions,
         /**

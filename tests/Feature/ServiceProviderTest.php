@@ -17,6 +17,7 @@ use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\HttpRequestOptions;
+use Qiick\Outbound\Http\OutboundHttpException;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
@@ -112,6 +113,23 @@ it('uses the configured timeouts when the container client sends without explici
     expect($transfer->transportOptions[0])->toMatchArray(['timeout' => 8, 'connect_timeout' => 2])
         ->and($transfer->transportOptions[1])->toMatchArray(['timeout' => 4, 'connect_timeout' => 1])
         ->and(config()->has('outbound.http.max_redirects'))->toBeFalse();
+});
+
+it('applies the configured response size to a call with options of its own', function (): void {
+    config()->set('outbound.http.max_response_bytes', 10);
+    $this->app->instance(HostResolverContract::class, new FakeHostResolver(answers: ['example.com' => ['93.184.216.34']]));
+    $this->app->forgetInstance(RemoteUrlGuard::class);
+    $this->app->forgetInstance(OutboundHttpLimits::class);
+    $this->app->forgetInstance(PinnedHttpClient::class);
+    $client = $this->app->make(PinnedHttpClient::class);
+    $transfer = (new RecordingTransferHandler)->respond(200, [], str_repeat('a', 11));
+    (new ReflectionProperty(PinnedHttpClient::class, 'transferHandler'))->setValue($client, $transfer(...));
+    $configure = static fn (OutboundRequest $request) => $request->accept('application/json');
+
+    expect(fn () => $client->send('GET', 'https://example.com', $configure, new HttpRequestOptions(followRedirects: true, maxRedirects: 3)))
+        ->toThrow(OutboundHttpException::class, 'Response exceeds max_response_bytes.')
+        ->and(fn () => $client->send('GET', 'https://example.com', $configure, new HttpRequestOptions(maxResponseBytes: 11)))
+        ->toThrow(InvalidArgumentException::class, 'Outbound response limit exceeds configured max_response_bytes.');
 });
 
 it('requires HTTPS for webhook deliveries using the container defaults', function (?bool $httpsOnly): void {

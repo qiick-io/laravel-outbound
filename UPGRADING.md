@@ -140,6 +140,26 @@ around `PinnedHttpClient::send()` can drop it: an error response over
 `OutboundHttpException`. An endpoint that answers this way can now be disabled
 automatically.
 
+## HTTP request options
+
+This applies to the release after `1.0.0-rc.5`. No database migration is
+required.
+
+- `timeoutSeconds`, `connectTimeoutSeconds` and `maxResponseBytes` of
+  `HttpRequestOptions` now default to null, which means the client's
+  configured value. A call that passed only other options, such as
+  `new HttpRequestOptions(followRedirects: true, maxRedirects: 3)`, used 5 s,
+  3 s and 1 MiB whatever `outbound.http` said. If you changed those settings,
+  they now apply to these calls as well.
+- `outbound.http.max_response_bytes` is the most a call can ask for. If a call
+  needs a larger response, raise the setting and pass a lower
+  `maxResponseBytes` in the other calls.
+- `maxResponseBytes: null` used to remove the limit and now means the
+  configured one.
+- Code that reads these three properties must accept null.
+- A client you build yourself has no size ceiling unless you pass
+  `maxResponseBytes` to `OutboundHttpLimits`.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.

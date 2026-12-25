@@ -101,6 +101,7 @@ final class OutboundServiceProvider extends ServiceProvider
                 maxTimeoutSeconds: $this->configInt($config, 'outbound.http.max_timeout_seconds'),
                 maxConnectTimeoutSeconds: $this->configInt($config, 'outbound.http.max_connect_timeout_seconds'),
                 totalDeadlineSeconds: $this->configInt($config, 'outbound.http.total_deadline_seconds'),
+                maxResponseBytes: $this->configInt($config, 'outbound.http.max_response_bytes'),
             );
         });
 
