@@ -376,6 +376,9 @@ final class WebhookDeliveryCoordinator
      */
     public function redeliver(WebhookDelivery $delivery, ?int $triggeredBy = null): bool
     {
+        // A delivery taken from a listing may come without its endpoint, and
+        // strict Eloquent models refuse to load it lazily.
+        $delivery->loadMissing('endpoint');
         $this->assertCanRedeliverTo($delivery->endpoint);
 
         if ($delivery->status === WebhookDeliveryStatusEnum::Cancelled) {

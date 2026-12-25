@@ -114,6 +114,9 @@ that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. Active private-network
 and plain-HTTP exceptions appear as warnings, and so does a users table
 without the `public_id` that [redelivery events](#redelivery) name the user by.
+A missing `outbound:work-deliveries` schedule is a warning too: without it, or a
+job of your own that calls `work()`, stored deliveries are never sent (see
+[Webhook delivery](#webhook-delivery)).
 Boot refuses invalid config and names the key.
 
 In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-outbound-dispatch-webhook/SKILL.md).
@@ -471,7 +474,9 @@ endpoint's `created_by` user, loaded with `auth.providers.users.model`
 To choose recipients, bind a
 `Contracts\WebhookEndpointNoticeRecipientsContract` whose `recipientsFor()`
 returns the notifiables, users or `Notification::route('mail', ...)`; an
-empty list sends nothing. The mail
+empty list sends nothing. The mail is in English only: to send it in another
+language, return an empty list and send your own notification from the event.
+The mail
 carries no text a tenant wrote: a free-form name could hold a bare URL that
 mail clients turn into a link. It names the endpoint by its host (a valid
 host name or IP literal, else "an unknown host"; `WebhookEndpoint::displayHost()`

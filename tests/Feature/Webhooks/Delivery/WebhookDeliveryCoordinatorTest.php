@@ -7,6 +7,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -357,6 +358,23 @@ it('fans out only to the given scope when the product names a scope column', fun
 
     expect(coordinator()->dispatch(invoicePaidMessage('msg_a'), 'p1')->pluck('endpoint_id')->all())->toBe([$inScope->id])
         ->and(coordinator()->dispatch(invoicePaidMessage('msg_b'))->pluck('endpoint_id')->all())->toBe([$instanceLevel->id]);
+});
+
+it('redelivers a delivery taken from a listing under strict models', function (): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage('msg_a'));
+    coordinator()->dispatch(invoicePaidMessage('msg_b'));
+    coordinator()->work(50);
+    Model::shouldBeStrict();
+
+    try {
+        // Only a listing of several models refuses to load a relation lazily.
+        $listed = WebhookDelivery::query()->orderBy('id')->get();
+
+        expect(coordinator()->redeliver($listed->firstOrFail()))->toBeTrue();
+    } finally {
+        Model::shouldBeStrict(false);
+    }
 });
 
 it('refuses a scope when no scope column is configured, so a product never believes it scoped', function (): void {
