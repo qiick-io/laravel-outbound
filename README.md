@@ -180,9 +180,12 @@ Content-Type). It never sees Laravel's `PendingRequest`, so it cannot change
 the URI, timeouts, proxy, pin, redirects, verify, or stream. Transport settings
 are re-applied by wrapping the curl handler.
 
-Omitting request options uses the container's `outbound.http.timeout_seconds`,
-`connect_timeout_seconds` and `max_response_bytes` settings. Pass options to
-choose per-call values within the transport ceilings. Redirects require both
+A timeout or size you do not name in the options, or a call without options,
+uses the container's `outbound.http.timeout_seconds`,
+`connect_timeout_seconds` and `max_response_bytes`. A call may choose other
+values up to `max_timeout_seconds`, `max_connect_timeout_seconds` and
+`max_response_bytes`; a higher one throws `InvalidArgumentException` before
+anything is sent. Redirects require both
 `followRedirects: true` and an explicit, positive `maxRedirects`.
 
 Transport never auto-follows. When redirect following is on, each `Location` is
@@ -193,8 +196,8 @@ Content-Type (when a body is kept) are forwarded. Caller query values apply to
 the first hop only. `OutboundRequest` refuses Host / X-Host / X-Original-Host and routing headers (`X-Forwarded-*`, `Forwarded`, `X-Original-URL`, `X-Rewrite-URL`). The
 client uses a private HTTP factory so shared `Http::globalOptions(['handler'])`
 cannot bypass the pin. Environment proxies are disabled so they cannot bypass
-CONNECT_TO. Timeout caps and the total redirect deadline come from
-`outbound.http.*` config and cannot be raised per call.
+CONNECT_TO. The timeout caps, the response size and the total redirect deadline
+come from `outbound.http.*` config and cannot be raised per call.
 
 A transport failure throws `OutboundHttpException` with a fixed message and
 `transportErrorKind()`: `timeout` (curl or the chain deadline), `tls`, `dns`

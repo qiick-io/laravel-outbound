@@ -84,6 +84,10 @@ return [
          */
         'total_deadline_seconds' => $integer(env('OUTBOUND_TOTAL_DEADLINE_SECONDS', 30)),
 
+        /*
+         * The default and the cap for the response size: a call may ask for
+         * less, never for more.
+         */
         'max_response_bytes' => $integer(env('OUTBOUND_MAX_RESPONSE_BYTES', 1_048_576)),
 
         /*
