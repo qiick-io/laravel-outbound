@@ -9,6 +9,7 @@
 # qiick/laravel-outbound
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/qiick-io/laravel-outbound/badge)](https://scorecard.dev/viewer/?uri=github.com/qiick-io/laravel-outbound)
+[![Packagist](https://img.shields.io/packagist/v/qiick/laravel-outbound?include_prereleases)](https://packagist.org/packages/qiick/laravel-outbound)
 
 PHPStan at `max` and the existing CI checks cover PHP. CodeQL covers GitHub Actions and JavaScript/TypeScript.
 
@@ -24,9 +25,9 @@ SSRF-safe outbound HTTP and Standard Webhooks signing for qiick Laravel products
 
 ## Status
 
-**`1.0.0-rc.4`** is the latest release candidate for 1.0. The documented public API
-and published migrations freeze at the candidate. Check the
-[upgrade guide](UPGRADING.md#to-100-rc2) before updating an existing install.
+This package is a 1.0 release candidate. The documented public API
+and published migrations freeze at the first candidate. Check the
+[CHANGELOG.md](./CHANGELOG.md) and [upgrade guide](UPGRADING.md) before updating an existing install.
 
 ## Purpose
 
@@ -95,11 +96,14 @@ describes the algorithms and key management in use.
 ## Install
 
 ```bash
-composer require 'qiick/laravel-outbound:^1.0.0-rc.1@RC'
+composer require qiick/laravel-outbound:^1.0@rc
 php artisan vendor:publish --tag=outbound-config
+php artisan migrate
 ```
 
-The service provider is auto-discovered.
+The service provider is auto-discovered and loads the package migrations. To
+keep the migration files in your application instead, read
+[Webhook tables](#webhook-tables) before you migrate.
 
 Run `php artisan outbound:check` in the deploy pipeline (fleet convention F2):
 it exits `1`, one line per problem, when the webhook tables or the
@@ -108,8 +112,12 @@ columns of an older beta, or when the cache cannot atomically
 release a webhook id claim by its owner. It also flags schedules
 that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. Active private-network
-and plain-HTTP exceptions appear as warnings. Boot refuses invalid
-config and names the key.
+and plain-HTTP exceptions appear as warnings, and so does a users table
+without the `public_id` that [redelivery events](#redelivery) name the user by.
+A missing `outbound:work-deliveries` schedule is a warning too: without it, or a
+job of your own that calls `work()`, stored deliveries are never sent (see
+[Webhook delivery](#webhook-delivery)).
+Boot refuses invalid config and names the key.
 
 In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-outbound-dispatch-webhook/SKILL.md).
 
@@ -355,12 +363,15 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 
 app(WebhookDeliveryCoordinator::class)->dispatch(
     new WebhookMessage('msg_'.Str::ulid(), 'invoice.paid', now()->toDateTimeImmutable(), ['invoice' => $invoice->public_id]),
-    scope: $project->public_id, // the product's scope column value; omit for instance scope
+    scope: (string) $project->id, // exactly what the product's scope column stores; omit for instance scope
     subjectPublicId: $customer->public_id, // the person the event is about, if any (see Erasure)
 );
 
 // routes/console.php
-Schedule::command('outbound:work-deliveries')->everyFiveSeconds();
+Schedule::command('outbound:work-deliveries --limit=200 --max-seconds=60')
+    ->everyFiveSeconds()
+    ->withoutOverlapping(5)
+    ->runInBackground();
 ```
 
 `dispatch()` stores one pending delivery per active endpoint subscribed to the
@@ -376,9 +387,20 @@ only: SSRF guard, pinned address, no proxy, never a redirect. Retries are
 driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
 
+**Run one delivery worker.** Until after 1.0, raise `--limit` instead of
+running several workers in parallel. Parallel workers are safe, but each picks
+the oldest due deliveries first, so they compete for the same ones.
+`withoutOverlapping()` above keeps it to one worker, also across servers when
+the scheduler hosts share a cache. One run takes at most `max_concurrency`
+deliveries per endpoint, so a higher `--limit` helps when many endpoints have
+due deliveries. For the backlog of a single endpoint, raise its
+`max_concurrency`.
+
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts"); an endpoint's `timeout_seconds` overrides it, never
   above `http.max_timeout_seconds`, and the 30 s chain deadline still applies.
+  The model refuses an endpoint timeout below 1 with an
+  `InvalidArgumentException`; a stored one falls back to the webhook timeout.
   Other outbound calls keep `http.timeout_seconds` (5 s).
 - **Failures:** every non-2xx answer (3xx included: redirects are never
   followed), timeout and connection error is retried on the schedule: the
@@ -464,7 +486,9 @@ endpoint's `created_by` user, loaded with `auth.providers.users.model`
 To choose recipients, bind a
 `Contracts\WebhookEndpointNoticeRecipientsContract` whose `recipientsFor()`
 returns the notifiables, users or `Notification::route('mail', ...)`; an
-empty list sends nothing. The mail
+empty list sends nothing. The mail is in English only: to send it in another
+language, return an empty list and send your own notification from the event.
+The mail
 carries no text a tenant wrote: a free-form name could hold a bare URL that
 mail clients turn into a link. It names the endpoint by its host (a valid
 host name or IP literal, else "an unknown host"; `WebhookEndpoint::displayHost()`
@@ -523,8 +547,9 @@ $coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnu
 The methods still take the user's internal id for the delivery and attempt
 columns; the event publishes their public id instead. The package reads
 `public_id` from `outbound.webhooks.users_table`, checking for the column once
-per process; bind `UserPublicIdResolverContract` when a product keeps public
-ids somewhere else.
+per process. Laravel's default users table has no such column: the event's
+`triggeredBy` is then null and `outbound:check` warns. Add the column, or bind
+`UserPublicIdResolverContract` when a product keeps public ids somewhere else.
 
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
 `webhook-id`** (the delivery's event id), a fresh `webhook-timestamp` and fresh
@@ -570,10 +595,9 @@ which is harmless (each block is its own transaction) but doubles the work.
 A delivery's body is the exact payload every attempt signs, encrypted at rest
 (versioned encrypted cast). It is kept until `payload_expires_at`: 30 days after
 dispatch by default (`outbound.webhooks.payload_retention_days`, from 1 to
-30, the boot fails outside; the maintainer's decision of 2026-11-22 and the
-fleet erasure decision). A delivery about a person named at dispatch
-(`subjectPublicId`) keeps it until its longest possible retry plan ends, plus
-an hour, if that is later, capped at 30 days after dispatch. A delivery
+30, the boot fails outside; the fleet erasure standard caps it). A delivery
+about a person named at dispatch (`subjectPublicId`) keeps it until its
+longest possible retry plan ends, plus an hour, if that is later, capped at 30 days after dispatch. A delivery
 without a named subject uses the configured retention. The plan counts each
 retry at its delay plus the most jitter, or at the `Retry-After` cap when
 honoured. Prune exhausts a pending delivery at body expiry (`payload_expired`).
@@ -583,6 +607,10 @@ honoured. Prune exhausts a pending delivery at body expiry (`payload_expired`).
 deletes settled deliveries created `outbound.webhooks.delivery_retention_days`
 ago (90, at least the payload retention), with their attempts, once their
 body has expired too; pending ones are kept. It works in blocks of 500, each in its own short transaction.
+
+The prune never removes an endpoint. A soft-deleted one keeps its URL, headers
+and signing secrets however long ago it was deleted, until you call
+`purgeEndpoint()` (see "Deleting an endpoint" under [Webhook tables](#webhook-tables)).
 
 - A body that has expired, pruned or not, cannot be redelivered.
 - A pending delivery whose body expires (an endpoint disabled for weeks) is
@@ -669,6 +697,21 @@ rows with `value: null` and `secret: true`; internal signing material and
 receiver response headers are omitted, and no secret value is exported. The
 export reads no cache and has no cleanup side effects. A product calls it from
 its export orchestrator next to the eraser.
+
+`export()` holds every row in memory, about 3 KB per delivery with a small
+body. For a person with tens of thousands of deliveries, use `stream()`: it
+takes the same arguments and returns the same stores, but each `rows` is a
+generator that reads the database in blocks. Write each row out as it comes. A
+failed read throws after earlier rows were handed out, so discard the partial
+file.
+
+```php
+foreach (app(OutboundExporter::class)->stream((string) $user->id, $user->public_id) as $storeName => $store) {
+    foreach ($store['rows'] as $row) {
+        fwrite($file, json_encode(['store' => $storeName, 'basis' => $store['basis'], ...$row], JSON_THROW_ON_ERROR)."\n");
+    }
+}
+```
 
 ### Retry schedule and delivery records
 
@@ -763,16 +806,46 @@ migration, indexed with `is_active`, and names it in
 
 ```php
 Schema::table('webhook_endpoints', function (Blueprint $table): void {
-    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->cascadeOnDelete();
+    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->restrictOnDelete();
     $table->index(['project_id', 'is_active']);
 });
 // .env: OUTBOUND_WEBHOOK_SCOPE_COLUMN=project_id
 ```
 
+`dispatch(scope: ...)` takes the value this column stores: the integer key for
+the `foreignId` above, the public id for a `foreignUuid`. A numeric column
+with a scope that is not an integer throws `InvalidArgumentException` on every
+database, because MySQL and MariaDB would compare only the leading digits of
+the text and reach another project's endpoints. `outbound:check` says when the
+column is numeric. In a text column, MySQL and MariaDB ignore case with their
+default collations: use a binary collation if two of your scopes can differ by
+case alone.
+
+Keep `restrictOnDelete()`. An endpoint's secrets and deliveries block its
+deletion, so `cascadeOnDelete()` would fail as soon as one exists.
+`nullOnDelete()` would turn a project's endpoints into instance-level ones.
+
 The scope column is never mass-assignable, since it decides the tenant: set
 it in the product's own code (`$endpoint->forceFill(['project_id' => $project->id])`),
 never from request input. Null (the default) means one instance-wide scope. A product may add other
 columns the same way; the package reads only the scope column.
+
+**Deleting an endpoint.** `$endpoint->delete()` is a soft delete: it stops the
+deliveries and keeps the history, the URL, the encrypted headers and the
+signing secrets, with no end date. To remove all of it, call
+`app(WebhookDeliveryCoordinator::class)->purgeEndpoint($endpoint)`. It deletes
+the endpoint with its deliveries, attempts, secrets and subscriptions, and
+cannot be undone. `$endpoint->forceDelete()` fails while a secret or a delivery
+exists.
+
+Before you delete a parent that endpoints reference through a column of your
+own, purge its endpoints, soft-deleted ones included:
+
+```php
+WebhookEndpoint::withTrashed()->where('project_id', $project->id)
+    ->eachById(fn (WebhookEndpoint $endpoint) => $coordinator->purgeEndpoint($endpoint));
+$project->delete();
+```
 
 The tables have no generic `schema_version` column: `payload_version` on
 endpoints and deliveries, and `scheme` on secrets, are the version fields, and

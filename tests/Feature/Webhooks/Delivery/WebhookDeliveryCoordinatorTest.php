@@ -7,6 +7,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -31,6 +32,7 @@ use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Events\WebhookDeliveredEvent;
 use Qiick\Outbound\Events\WebhookDeliveryFailedEvent;
 use Qiick\Outbound\Events\WebhookSignedEvent;
+use Qiick\Outbound\Http\OutboundHttpException;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -49,8 +51,8 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSecret;
 
 /*
- * Standards review M9 (the coordinator over the package tables), R4/R9 (retry
- * order and classification) and S2 (15 s webhook timeout). Every request goes
+ * The coordinator over the package tables: retry order and classification,
+ * and the 15 s webhook timeout. Every request goes
  * through the package's PinnedHttpClient; the recording transfer handler sits
  * innermost, under the pin, so it sees what really leaves.
  */
@@ -117,6 +119,18 @@ function coordinator(): WebhookDeliveryCoordinator
 function onlyDelivery(): WebhookDelivery
 {
     return WebhookDelivery::query()->sole();
+}
+
+/** The product's own scope column, of the given Blueprint type. */
+function useScopeColumn(string $columnType): void
+{
+    Schema::table('webhook_endpoints', function (Blueprint $table) use ($columnType): void {
+        $table->{$columnType}('project_id')->nullable();
+    });
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+    // Boot built the store already (to check the payload retention).
+    app()->forgetInstance(DatabaseDeliveryStore::class);
+    app()->forgetInstance(WebhookDeliveryCoordinator::class);
 }
 
 it('checks the encoded webhook byte limit before persisting a delivery', function (bool $isOversized): void {
@@ -357,6 +371,71 @@ it('fans out only to the given scope when the product names a scope column', fun
 
     expect(coordinator()->dispatch(invoicePaidMessage('msg_a'), 'p1')->pluck('endpoint_id')->all())->toBe([$inScope->id])
         ->and(coordinator()->dispatch(invoicePaidMessage('msg_b'))->pluck('endpoint_id')->all())->toBe([$instanceLevel->id]);
+});
+
+/*
+ * MySQL and MariaDB read a string compared with a number by its leading
+ * digits: the UUID 019b… would reach the endpoints of project 19.
+ */
+it('refuses a scope that is not an integer when the scope column is numeric', function (string $columnType, string $scope): void {
+    useScopeColumn($columnType);
+    deliveryEndpoint(['project_id' => 19]);
+    deliveryEndpoint(['project_id' => 1]);
+    $refusal = null;
+
+    try {
+        coordinator()->dispatch(invoicePaidMessage(), scope: $scope);
+    } catch (InvalidArgumentException $exception) {
+        $refusal = $exception->getMessage();
+    }
+
+    expect($refusal)->toBe('The webhook scope must be an integer: webhook_endpoints.project_id is a numeric column. Pass the value that column stores.')
+        ->and(WebhookDelivery::query()->count())->toBe(0);
+})->with(['unsignedBigInteger', 'integer', 'decimal'])->with([
+    'a UUID' => '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e5f',
+    'digits then text' => '19abc',
+    'a leading zero' => '019',
+    'a leading space' => ' 19',
+    'an exponent' => '1.9e1',
+    'nothing' => '',
+]);
+
+it('reaches only the endpoints of an integer scope', function (): void {
+    useScopeColumn('unsignedBigInteger');
+    $inScope = deliveryEndpoint(['project_id' => 19]);
+    deliveryEndpoint(['project_id' => 1]);
+    $instanceLevel = deliveryEndpoint();
+
+    expect(coordinator()->dispatch(invoicePaidMessage('msg_a'), scope: '19')->pluck('endpoint_id')->all())->toBe([$inScope->id])
+        ->and(coordinator()->dispatch(invoicePaidMessage('msg_b'))->pluck('endpoint_id')->all())->toBe([$instanceLevel->id]);
+});
+
+it('compares a text or UUID scope column with the whole scope', function (string $columnType, string $scope, string $otherScope): void {
+    useScopeColumn($columnType);
+    $inScope = deliveryEndpoint(['project_id' => $scope]);
+    deliveryEndpoint(['project_id' => $otherScope]);
+
+    expect(coordinator()->dispatch(invoicePaidMessage(), scope: $scope)->pluck('endpoint_id')->all())->toBe([$inScope->id]);
+})->with([
+    'digits in a string column' => ['string', '019', '19'],
+    'a UUID column' => ['uuid', '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e5f', '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e60'],
+]);
+
+it('redelivers a delivery taken from a listing under strict models', function (): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage('msg_a'));
+    coordinator()->dispatch(invoicePaidMessage('msg_b'));
+    coordinator()->work(50);
+    Model::shouldBeStrict();
+
+    try {
+        // Only a listing of several models refuses to load a relation lazily.
+        $listed = WebhookDelivery::query()->orderBy('id')->get();
+
+        expect(coordinator()->redeliver($listed->firstOrFail()))->toBeTrue();
+    } finally {
+        Model::shouldBeStrict(false);
+    }
 });
 
 it('refuses a scope when no scope column is configured, so a product never believes it scoped', function (): void {
@@ -671,12 +750,31 @@ it('posts with a 15 s timeout, an endpoint override, and never above the configu
     coordinator()->work(50);
 
     expect($this->transfer->transportOptions[0]['timeout'])->toBe($expectedTimeout)
-        ->and($this->transfer->transportOptions[0]['connect_timeout'])->toBe(3);
+        ->and($this->transfer->transportOptions[0]['connect_timeout'])->toBe(min(3, $expectedTimeout));
 })->with([
     'webhook default' => [null, 15],
     'endpoint override' => [20, 20],
+    'the shortest endpoint override' => [1, 1],
     'endpoint above the 60 s maximum, then bounded by the 30 s chain deadline' => [120, 30],
     'endpoint at 45 s, bounded by the 30 s chain deadline' => [45, 30],
+]);
+
+it('falls back to the webhook timeout when a stored endpoint timeout is below 1 second', function (int $storedTimeout): void {
+    $endpoint = deliveryEndpoint();
+    // Around the model, which refuses the value.
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['timeout_seconds' => $storedTimeout]);
+    coordinator()->dispatch(invoicePaidMessage());
+
+    coordinator()->work(50);
+
+    expect($this->transfer->transportOptions[0]['timeout'])->toBe(15)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+})->with([
+    'zero' => [0],
+    'negative' => [
+        // Only SQLite stores a negative value in every mode.
+        fn (): int => DB::connection()->getDriverName() === 'sqlite' ? -5 : 0,
+    ],
 ]);
 
 it('applies the endpoint https override to the guard', function (): void {
@@ -1596,8 +1694,25 @@ it('keeps "transport" for a client refusal that has no transport kind', function
         ->and(WebhookDeliveryAttempt::query()->sole()->error_message)->toBe('Response exceeds max_response_bytes.');
 });
 
+it('counts an error response over the size limit as a failure of the receiver', function (): void {
+    $spy = reportingSpy();
+    $this->app->instance(ExceptionHandler::class, $spy);
+    $endpoint = deliveryEndpoint();
+    $this->transfer->failAfterResponse(500, 'receiver-secret', 'Transfer aborted.', new OutboundHttpException('Response exceeds max_response_bytes.'));
+    coordinator()->dispatch(invoicePaidMessage());
+
+    coordinator()->work(50);
+
+    $attempt = WebhookDeliveryAttempt::query()->sole();
+    expect($attempt->status)->toBe(WebhookAttemptStatusEnum::Failed)
+        ->and($attempt->error_code)->toBe('transport')
+        ->and($attempt->error_message)->toBe('Response exceeds max_response_bytes.')
+        ->and($endpoint->refresh()->consecutive_failures)->toBe(1)
+        ->and($spy->reported)->toBe([]);
+});
+
 /*
- * Standards review S5: an exhausted delivery is announced, public ids and the
+ * An exhausted delivery is announced, public ids and the
  * reason only.
  */
 

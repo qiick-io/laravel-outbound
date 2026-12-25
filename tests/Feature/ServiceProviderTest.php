@@ -17,8 +17,10 @@ use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\HttpRequestOptions;
+use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
+use Qiick\Outbound\Laravel\OutboundServiceProvider;
 use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
@@ -155,12 +157,19 @@ it('applies deployment trust exceptions without lifting per-call restrictions or
 });
 
 it('lets an app publish the config file', function (): void {
-    $this->artisan('vendor:publish', ['--tag' => 'outbound-config', '--force' => true])
-        ->assertSuccessful();
+    // A directory of its own: a file left in the shared Testbench app would break every later test process.
+    $configPath = sys_get_temp_dir().'/outbound-config-'.bin2hex(random_bytes(4));
+    $this->app->useConfigPath($configPath);
+    $this->app->register(OutboundServiceProvider::class, force: true);
 
-    expect(config_path('outbound.php'))->toBeFile();
+    try {
+        $this->artisan('vendor:publish', ['--tag' => 'outbound-config', '--force' => true])->assertSuccessful()->run();
 
-    unlink(config_path('outbound.php'));
+        expect("{$configPath}/outbound.php")->toBeFile()
+            ->and(file_get_contents("{$configPath}/outbound.php"))->toBe(file_get_contents(dirname(__DIR__, 2).'/config/outbound.php'));
+    } finally {
+        $this->app->make('files')->deleteDirectory($configPath);
+    }
 });
 
 it('binds HostResolverContract, RemoteUrlGuard, PinnedHttpClient and webhook signer/verifier as singletons', function (): void {
@@ -547,3 +556,28 @@ it('validates the webhook replay tolerance at boot', function (int $seconds, boo
     'maximum' => [3600, true],
     'above the maximum' => [3601, false],
 ]);
+
+it('accepts the smallest limits and a timeout equal to its ceiling', function (): void {
+    $this->configBeforeBoot = [
+        'outbound.http' => [
+            'max_timeout_seconds' => 1, 'max_connect_timeout_seconds' => 1, 'total_deadline_seconds' => 1,
+            'timeout_seconds' => 1, 'connect_timeout_seconds' => 1,
+        ],
+        'outbound.webhooks' => ['timeout_seconds' => 1, 'max_payload_bytes' => 1, 'max_signatures' => 1],
+    ];
+    $this->refreshApplication();
+    $limits = $this->app->make(OutboundHttpLimits::class);
+
+    expect($limits->maxTimeoutSeconds)->toBe(1)
+        ->and($limits->maxConnectTimeoutSeconds)->toBe(1)
+        ->and($limits->totalDeadlineSeconds)->toBe(1)
+        ->and($this->app->make(OutboundHttpLimits::class))->toBe($limits);
+});
+
+it('offers its config to other providers before any provider boots', function (): void {
+    config()->set('outbound', []);
+
+    (new OutboundServiceProvider($this->app))->register();
+
+    expect(config('outbound'))->toBe(require dirname(__DIR__, 2).'/config/outbound.php');
+});

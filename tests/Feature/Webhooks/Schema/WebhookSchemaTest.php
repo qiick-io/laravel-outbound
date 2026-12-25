@@ -8,7 +8,7 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 /*
- * The five package tables (standards review M1 and "Package schema"). The
+ * The five package tables. The
  * suite runs on SQLite, PostgreSQL, MySQL and MariaDB in CI, so these tests
  * also prove the migrations, defaults, keys and collations on each engine.
  */

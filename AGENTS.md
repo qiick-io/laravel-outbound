@@ -60,5 +60,6 @@ Follow these rules from the first task. Read the linked topics when indicated an
 This package provides outbound HTTP and webhook primitives for Laravel 12–13 on PHP 8.4 and later. Its development stack uses Testbench, Pest, Pint and PHPStan at level `max`.
 
 - Use the maintainer's Git author identity. Keep `composer.lock` out of git. Agents never create tags or publish to Packagist.
+- For a user-visible change, add a fragment `changelog.d/<pr-or-branch-slug>.md` (see [`changelog.d/README.md`](changelog.d/README.md)). Never add entries to `CHANGELOG.md`.
 - Run a focused test with `composer test -- --filter=<name>`. Before pushing, run `composer test`, `composer lint` and `composer analyse`. Run the mutation gate for the design's targets.
 - Read [docs/agents/laravel-outbound.md](docs/agents/laravel-outbound.md) before changing the package integration, public API, HTTP security, webhook signing, retry policy or mutation tests.

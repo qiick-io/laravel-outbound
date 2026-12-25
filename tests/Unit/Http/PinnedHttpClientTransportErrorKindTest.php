@@ -43,8 +43,8 @@ it('redacts request data from exception stack arguments', function (): void {
 });
 
 /*
- * A webhook attempt records why the transport failed (standards review,
- * attempt `error_code`), so the client says which kind of transport error it
+ * A webhook attempt records why the transport failed (attempt
+ * `error_code`), so the client says which kind of transport error it
  * was. The curl errno decides; the message never carries the host, the
  * pinned address or the URL.
  */
@@ -183,3 +183,15 @@ it('has no transport kind for refusals that are not transport errors', function 
         ->and($exception?->transportErrorKind())->toBeNull()
         ->and((new OutboundHttpException('Redirect hop limit exceeded.'))->transportErrorKind())->toBeNull();
 });
+
+it('keeps the refusal of its own when the transport rejects with it unwrapped', function (): void {
+    $client = PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']])),
+        new OutboundHttpLimits,
+        null,
+        static fn () => PromiseCreate::rejectionFor(new OutboundHttpException('Response exceeds max_response_bytes.')),
+    );
+
+    $client->send('GET', 'https://example.test/', static function (): void {});
+})->throws(OutboundHttpException::class, 'Response exceeds max_response_bytes.');

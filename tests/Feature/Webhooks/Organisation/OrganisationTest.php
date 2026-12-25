@@ -12,8 +12,8 @@ use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 
 /*
- * The fleet's standard tenant column (decision 2026-12-01, superseding review
- * R2): endpoints carry organisation_id, dispatch never crosses organisations,
+ * The fleet's standard tenant column
+ * (docs/decisions/2026-12-01-organisation-id.md): endpoints carry organisation_id, dispatch never crosses organisations,
  * a delivery keeps its organisation as a snapshot, and erasure and export
  * narrow to one organisation.
  */

@@ -13,6 +13,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 
 /*
  * Fleet convention F2: `outbound:check` validates what the boot cannot (the
@@ -211,8 +212,42 @@ it('fails on a users table that does not exist, naming the key', function (): vo
 
     $this->artisan('outbound:check')
         ->expectsOutput('outbound.webhooks.users_table: table accounts is missing.')
+        ->doesntExpectOutputToContain('has no public_id column')
         ->assertFailed();
 });
+
+it('warns without failing when the default resolver finds no public id on the users table', function (): void {
+    $warning = 'WARNING outbound.webhooks.users_table: table users has no public_id column';
+
+    $this->artisan('outbound:check')->expectsOutputToContain($warning)->assertSuccessful();
+
+    Schema::table('users', function (Blueprint $table): void {
+        $table->uuid('public_id')->nullable();
+    });
+
+    try {
+        $this->artisan('outbound:check')->doesntExpectOutputToContain($warning)->assertSuccessful();
+    } finally {
+        // MySQL commits a schema change, so the test transaction cannot undo it.
+        Schema::dropColumns('users', 'public_id');
+    }
+});
+
+it('does not warn about the users public id when the product resolves it or has no users table', function (?string $usersTable, bool $hasOwnResolver): void {
+    config()->set('outbound.webhooks.users_table', $usersTable);
+
+    if ($hasOwnResolver) {
+        $this->app->instance(UserPublicIdResolverContract::class, new class implements UserPublicIdResolverContract
+        {
+            public function publicId(int $userId): ?string
+            {
+                return null;
+            }
+        });
+    }
+
+    $this->artisan('outbound:check')->doesntExpectOutputToContain('has no public_id column')->assertSuccessful();
+})->with(['own resolver' => ['users', true], 'empty table' => ['', false], 'null table' => [null, false]]);
 
 it('fails on a database cache missing a required table', function (string $configKey): void {
     config()->set('cache.default', 'database');
@@ -284,3 +319,52 @@ it('reports a cache resolution exception without printing its message', function
         ->doesntExpectOutputToContain('fixture cache error')
         ->assertFailed();
 });
+
+it('fails when the configured scope column is missing', function (): void {
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('outbound.webhooks.scope_column: column webhook_endpoints.project_id is missing.')
+        ->assertFailed();
+});
+
+it('says that a numeric scope column takes an integer', function (string $columnType, bool $isNumeric): void {
+    Schema::table('webhook_endpoints', function (Blueprint $table) use ($columnType): void {
+        $table->{$columnType}('project_id')->nullable();
+    });
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+
+    $check = $this->artisan('outbound:check');
+    $message = 'outbound.webhooks.scope_column: webhook_endpoints.project_id is numeric, so dispatch() takes an integer scope, never a public id.';
+    $isNumeric ? $check->expectsOutput($message) : $check->doesntExpectOutput($message);
+    $check->assertSuccessful();
+})->with(['integer' => ['unsignedBigInteger', true], 'UUID' => ['uuid', false]]);
+
+it('checks no scope column when none is configured or the table is missing', function (?string $scopeColumn, bool $hasTable): void {
+    config()->set('outbound.webhooks.scope_column', $scopeColumn);
+
+    if (! $hasTable) {
+        Schema::rename('webhook_endpoints', 'webhook_endpoints_moved');
+    }
+
+    try {
+        $this->artisan('outbound:check')
+            ->doesntExpectOutputToContain('outbound.webhooks.scope_column')
+            ->assertExitCode($hasTable ? 0 : 1);
+    } finally {
+        if (! $hasTable) {
+            Schema::rename('webhook_endpoints_moved', 'webhook_endpoints');
+        }
+    }
+})->with(['null' => [null, true], 'empty' => ['', true], 'no table' => ['project_id', false]]);
+
+it('warns when nothing on the schedule sends the deliveries', function (bool $isScheduled): void {
+    if ($isScheduled) {
+        app(Schedule::class)->command('outbound:work-deliveries --limit=100')->everyFiveSeconds();
+    }
+
+    $check = $this->artisan('outbound:check');
+    $warning = 'WARNING schedule: outbound:work-deliveries is not scheduled';
+    $isScheduled ? $check->doesntExpectOutputToContain($warning) : $check->expectsOutputToContain($warning);
+    $check->assertSuccessful();
+})->with(['unscheduled' => false, 'scheduled' => true]);

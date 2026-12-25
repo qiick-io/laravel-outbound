@@ -71,17 +71,13 @@ final class RealTransportServer
 
         for ($attempt = 0; $attempt < 20; $attempt++) {
             $port = $this->allocateFreePort();
-            $cmd = sprintf(
-                'REAL_TRANSPORT_CAPTURE_DIR=%s %s -S %s:%d %s',
-                escapeshellarg($this->captureDir),
-                escapeshellarg(PHP_BINARY),
-                $this->pinAddress,
-                $port,
-                escapeshellarg($router),
+            // An array starts PHP without a shell: proc_terminate() on a shell would leave the server running.
+            $process = proc_open(
+                [PHP_BINARY, '-S', $this->pinAddress.':'.$port, $router],
+                $descriptors,
+                $pipes,
+                env_vars: ['REAL_TRANSPORT_CAPTURE_DIR' => $this->captureDir, ...getenv()],
             );
-
-            $pipes = [];
-            $process = proc_open($cmd, $descriptors, $pipes);
 
             if (! is_resource($process)) {
                 throw new RuntimeException('Failed to start php -S for real-transport tests.');
@@ -512,6 +508,29 @@ it('aborts an oversized stream without Content-Length via progress and bounds me
         $server->stop();
     }
 })->group('real-transport');
+
+it('refuses an error response over the size limit without a byte of its body', function (string $path, string $expectedMessage, ?OutboundTransportErrorKindEnum $expectedKind): void {
+    $server = new RealTransportServer;
+    $thrown = null;
+
+    try {
+        $server->client->send('GET', $server->url('app.test', $path), static function (OutboundRequest $request): void {}, realTransportOptions(['maxResponseBytes' => 1024]));
+    } catch (Throwable $exception) {
+        $thrown = $exception;
+    } finally {
+        $server->stop();
+    }
+
+    expect($thrown)->toBeInstanceOf(OutboundHttpException::class)
+        ->and($thrown->getMessage())->toBe($expectedMessage)
+        ->and($thrown->transportErrorKind())->toBe($expectedKind)
+        ->and((string) $thrown)->not->toContain('xxxxxxxx')->not->toContain('receiver-secret');
+})->with([
+    '404 with a length' => ['/big?status=404', 'Response exceeds max_response_bytes.', null],
+    '500 with a length' => ['/big?status=500', 'Response exceeds max_response_bytes.', null],
+    '503 without a length' => ['/stream-nolength?status=503', 'Response exceeds max_response_bytes.', null],
+    '500 that breaks off' => ['/truncated?status=500', 'Outbound request failed: connection error.', OutboundTransportErrorKindEnum::Connection],
+])->group('real-transport');
 
 it('names a real timeout, TLS failure and refused connection without the address', function (): void {
     $server = new RealTransportServer;

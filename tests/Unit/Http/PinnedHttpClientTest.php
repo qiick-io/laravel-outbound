@@ -1103,7 +1103,7 @@ it('fails closed when PendingRequest options property is not an array', function
 });
 
 /*
- * Standards review R3: through an egress proxy, the guard still authorises
+ * Through an egress proxy, the guard still authorises
  * and pins every destination. curl is forced into tunnel mode, so the proxy
  * only receives CONNECT to the guard-approved address.
  */
@@ -1190,7 +1190,7 @@ it('keeps the proxy credentials out of a transport error', function (): void {
 });
 
 /*
- * Standards review M13: a request the guard refuses is announced, with the
+ * A request the guard refuses is announced, with the
  * destination's host and the reason only (no path, no query, no body).
  */
 it('announces a request the guard refuses, without the path or query', function (): void {
@@ -1283,4 +1283,95 @@ it('runs the before-transport check after the guard resolved the host, and sends
 
     expect($steps->getArrayCopy())->toBe(['resolve', 'check', 'resolve', 'check']);
     Http::assertSentCount(1);
+});
+
+it('hands Guzzle safe transport options before the enforcing handler sets them again', function (): void {
+    $guard = new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]));
+    $destination = $guard->authorize('https://example.test/hook');
+    $options = (fn (): array => $this->transportOptions($destination))->call(pinnedClient());
+
+    // Guzzle's own middleware reads these outside the handler, so both places must agree.
+    expect($options)->toBe([
+        'allow_redirects' => false,
+        'proxy' => '',
+        'stream' => false,
+        'verify' => true,
+        'decode_content' => false,
+        'curl' => $destination->guzzleCurlOptions()['curl'],
+        'headers' => ['Accept-Encoding' => 'identity'],
+    ]);
+});
+
+it('forwards the values of the safe headers, and only those, to another origin', function (): void {
+    $transfer = (new RecordingTransferHandler)->respond(302, ['Location' => 'https://other.test/next']);
+    $resolver = new FakeHostResolver(answers: ['app.test' => ['93.184.216.34'], 'other.test' => ['93.184.216.35']]);
+
+    pinnedClient($resolver, transferHandler: $transfer)->send(
+        'POST',
+        'https://app.test/start',
+        fn (OutboundRequest $request) => $request->withBody('secret-body', 'text/plain')->withHeaders([
+            'Accept' => 'application/json',
+            'Accept-Language' => 'it',
+            'User-Agent' => 'outbound-test',
+            'Content-Length' => '11',
+            'Authorization' => 'Bearer leak-me',
+        ]),
+        new HttpRequestOptions(followRedirects: true, maxRedirects: 1, allowCrossOriginRedirects: true),
+    );
+
+    $forwarded = $transfer->requests[1];
+
+    expect($forwarded->getHeaderLine('Accept'))->toBe('application/json')
+        ->and($forwarded->getHeaderLine('Accept-Language'))->toBe('it')
+        ->and($forwarded->getHeaderLine('User-Agent'))->toBe('outbound-test')
+        ->and($forwarded->hasHeader('Authorization'))->toBeFalse()
+        ->and($forwarded->hasHeader('Content-Length'))->toBeFalse();
+});
+
+it('drops the length with the body on a redirect to the same origin', function (): void {
+    $transfer = (new RecordingTransferHandler)->respond(303, ['Location' => '/next']);
+
+    pinnedClient(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]), transferHandler: $transfer)->send(
+        'POST',
+        'https://example.test/start',
+        fn (OutboundRequest $request) => $request->withBody('payload', 'text/plain')->withHeader('Content-Length', '7'),
+        new HttpRequestOptions(followRedirects: true, maxRedirects: 1),
+    );
+
+    expect($transfer->requests[1]->hasHeader('Content-Length'))->toBeFalse()
+        ->and($transfer->requests[1]->hasHeader('Content-Type'))->toBeFalse();
+});
+
+it('sends an upper-case method, the given content type and scalar query values', function (): void {
+    $transfer = new RecordingTransferHandler;
+
+    pinnedClient(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]), transferHandler: $transfer)->send(
+        'post',
+        'https://example.test/hook',
+        fn (OutboundRequest $request) => $request->withBody('a,b', 'text/csv')->withQuery(['page' => 2, 7 => 'x']),
+    );
+
+    expect($transfer->requests[0]->getMethod())->toBe('POST')
+        ->and($transfer->requests[0]->getHeaderLine('Content-Type'))->toBe('text/csv')
+        ->and($transfer->requests[0]->getUri()->getQuery())->toBe('page=2&7=x');
+});
+
+it('refuses a zero connect timeout and a zero total deadline', function (HttpRequestOptions $options, OutboundHttpLimits $limits, string $message): void {
+    expect(fn () => pinnedClient(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]), limits: $limits)->send('GET', 'https://example.test/', noopConfigure(), $options))
+        ->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'connect timeout' => [new HttpRequestOptions(connectTimeoutSeconds: 0), new OutboundHttpLimits, 'timeouts must be at least 1 second'],
+    'total deadline' => [new HttpRequestOptions, new OutboundHttpLimits(totalDeadlineSeconds: 0), 'total deadline must be at least 1 second'],
+]);
+
+it('announces a refused URL without a host as an empty host', function (): void {
+    $events = new Dispatcher;
+    $hosts = [];
+    $events->listen(OutboundRequestBlockedEvent::class, function (OutboundRequestBlockedEvent $event) use (&$hosts): void {
+        $hosts[] = $event->host;
+    });
+    $client = new PinnedHttpClient(app(HttpFactory::class), new RemoteUrlGuard(new FakeHostResolver), new OutboundHttpLimits, events: $events);
+
+    expect(fn () => $client->send('GET', 'not-a-url', noopConfigure()))->toThrow(UnsafeUrlException::class)
+        ->and($hosts)->toBe(['']);
 });
