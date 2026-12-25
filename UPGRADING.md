@@ -134,6 +134,32 @@ a numeric column, such as the `foreignId('project_id')` of the README.
   delete a project whose endpoint has a secret or a delivery. Use
   `restrictOnDelete()` in new migrations.
 
+**Endpoints.**
+
+- Setting an endpoint's `timeout_seconds` below 1 now throws
+  `InvalidArgumentException`. Validate the value in your endpoint form. An
+  endpoint that already stores such a value now uses
+  `outbound.webhooks.timeout_seconds`, so its deliveries start going out.
+- The daily prune does not remove endpoints. One you soft-deleted long ago
+  still has its URL, headers, signing secrets and subscriptions. To remove an
+  endpoint for good, call `WebhookDeliveryCoordinator::purgeEndpoint()`. It
+  also deletes the endpoint's deliveries and attempts and cannot be undone.
+  Call it for every endpoint of a project or organisation, soft-deleted ones
+  included, before you delete that project or organisation.
+
+**Delivery worker.** Until after 1.0, run one delivery worker with a higher
+`--limit` instead of several in parallel. Parallel workers stay safe, but they
+compete for the same oldest deliveries. The README shows the
+[schedule](README.md#webhook-delivery), with `withoutOverlapping()`.
+
+**Deploy check.** `outbound:check` has two new warnings, which do not fail the
+deploy: `outbound:work-deliveries` is not on the schedule, and the users table
+has no `public_id` while the product binds no `UserPublicIdResolverContract`.
+
+**Large exports.** `OutboundExporter::stream()` returns the rows as generators.
+Use it instead of `export()` for a person with tens of thousands of deliveries.
+If a generator throws, discard the partial file.
+
 **HTTP client.** Code that caught `Illuminate\Http\Client\RequestException`
 around `PinnedHttpClient::send()` can drop it: an error response over
 `max_response_bytes`, or one that breaks off, now throws
