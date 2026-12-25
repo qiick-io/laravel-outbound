@@ -47,6 +47,8 @@ final class DatabaseDeliveryStore
     /** Concurrency is stored in an unsigned small integer. */
     private const MAX_STORED_CONCURRENCY = 65_535;
 
+    private ?bool $hasNumericScopeColumn = null;
+
     /**
      * @param  string|null  $scopeColumn  `outbound.webhooks.scope_column`
      * @param  int  $payloadRetentionDays  `outbound.webhooks.payload_retention_days`
@@ -98,8 +100,10 @@ final class DatabaseDeliveryStore
      * @return Collection<int, WebhookEndpoint>
      *
      * @throws InvalidArgumentException when a scope is given but no scope
-     *                                  column is configured: the product
-     *                                  would believe it scoped the fan-out
+     *                                  column is configured (the product
+     *                                  would believe it scoped the fan-out),
+     *                                  or when a numeric scope column gets a
+     *                                  scope that is not an integer
      */
     public function subscribedEndpoints(string $eventType, ?string $scope, ?string $organisationId = null): Collection
     {
@@ -113,12 +117,52 @@ final class DatabaseDeliveryStore
             });
 
         if ($this->scopeColumn !== null) {
-            $endpointsQuery->where($endpointsQuery->qualifyColumn($this->scopeColumn), $scope);
+            $endpointsQuery->where($endpointsQuery->qualifyColumn($this->scopeColumn), $this->scopeKey($this->scopeColumn, $scope));
         } elseif ($scope !== null) {
             throw new InvalidArgumentException('A webhook scope needs outbound.webhooks.scope_column.');
         }
 
         return $endpointsQuery->orderBy('webhook_endpoints.id')->get();
+    }
+
+    /**
+     * Whether the database compares this `webhook_endpoints` column as a number.
+     *
+     * @throws InvalidArgumentException when the column does not exist
+     */
+    public static function isNumericEndpointColumn(string $column): bool
+    {
+        return preg_match(
+            '/^(?:(?:tiny|small|medium|big)?int(?:eger)?[248]?|numeric|decimal|float[48]?|double|real|bool(?:ean)?|bit|year)$/i',
+            (new WebhookEndpoint)->getConnection()->getSchemaBuilder()->getColumnType('webhook_endpoints', $column),
+        ) === 1;
+    }
+
+    /**
+     * The scope as the column compares it. MySQL and MariaDB read a string
+     * compared with a number by its leading digits, so the UUID `019b…` would
+     * reach the endpoints of project 19. Refused on every engine, so a test
+     * run on SQLite shows the mistake too. The message carries no scope.
+     *
+     * @throws InvalidArgumentException when the column is numeric and the scope is not an integer
+     */
+    private function scopeKey(string $scopeColumn, ?string $scope): int|string|null
+    {
+        if ($scope === null) {
+            return null;
+        }
+
+        $this->hasNumericScopeColumn ??= self::isNumericEndpointColumn($scopeColumn);
+
+        if (! $this->hasNumericScopeColumn) {
+            return $scope;
+        }
+
+        if ((string) (int) $scope !== $scope) {
+            throw new InvalidArgumentException("The webhook scope must be an integer: webhook_endpoints.{$scopeColumn} is a numeric column. Pass the value that column stores.");
+        }
+
+        return (int) $scope;
     }
 
     /**

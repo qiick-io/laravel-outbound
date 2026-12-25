@@ -97,6 +97,75 @@ upgrading. The existing schema supports these changes.
   attempts. Export still returns the complete document as an array, so it
   needs memory proportional to the exported content.
 
+## To 1.0.0-rc.5
+
+From `1.0.0-rc.4`, run `composer update qiick/laravel-outbound`.
+No database migration is required.
+
+**Webhook scope.** This applies only if `outbound.webhooks.scope_column` names
+a numeric column, such as the `foreignId('project_id')` of the README.
+
+- `dispatch()` now throws `InvalidArgumentException` for a scope that is not
+  an integer. Pass the key the column stores,
+  `scope: (string) $project->id`, not the project's public id.
+- `outbound:check` now fails when the scope column is missing and says when it
+  takes an integer.
+- If you passed a UUID scope until now, repair the stored data:
+  1. Stop the workers before you upgrade.
+  2. On MySQL and MariaDB, find the deliveries stored for the wrong project.
+     The package does not store the dispatched scope, so compare the
+     `event_id` of the scoped endpoints' deliveries with your own event
+     records. Look at every status: a delivery that was already sent went to
+     the other project's receiver, so treat it as a disclosure. Note what you
+     need from its attempts first.
+  3. Delete those rows, pending and sent:
+     `WebhookDelivery::query()->whereKey($misroutedIds)->delete()`. Their
+     attempts go with them. Do not only cancel them: a cancelled delivery
+     keeps the other project's event body until its retention ends, and shows
+     it wherever you list the deliveries. To keep a sent row as evidence,
+     clear its body instead: `->update(['payload' => null])`.
+  4. The right endpoints got nothing. SQLite stored no delivery, PostgreSQL
+     threw, and MySQL and MariaDB reached the right project only when the
+     leading digits happened to match its key. Once the scope is correct,
+     dispatch the events they still need again. The same message id works,
+     because it is unique per endpoint.
+  5. Start the workers.
+- If your scope migration followed the README, its `cascadeOnDelete()` cannot
+  delete a project whose endpoint has a secret or a delivery. Use
+  `restrictOnDelete()` in new migrations.
+
+**Endpoints.**
+
+- Setting an endpoint's `timeout_seconds` below 1 now throws
+  `InvalidArgumentException`. Validate the value in your endpoint form. An
+  endpoint that already stores such a value now uses
+  `outbound.webhooks.timeout_seconds`, so its deliveries start going out.
+- The daily prune does not remove endpoints. One you soft-deleted long ago
+  still has its URL, headers, signing secrets and subscriptions. To remove an
+  endpoint for good, call `WebhookDeliveryCoordinator::purgeEndpoint()`. It
+  also deletes the endpoint's deliveries and attempts and cannot be undone.
+  Call it for every endpoint of a project or organisation, soft-deleted ones
+  included, before you delete that project or organisation.
+
+**Delivery worker.** Until after 1.0, run one delivery worker with a higher
+`--limit` instead of several in parallel. Parallel workers stay safe, but they
+compete for the same oldest deliveries. The README shows the
+[schedule](README.md#webhook-delivery), with `withoutOverlapping()`.
+
+**Deploy check.** `outbound:check` has two new warnings, which do not fail the
+deploy: `outbound:work-deliveries` is not on the schedule, and the users table
+has no `public_id` while the product binds no `UserPublicIdResolverContract`.
+
+**Large exports.** `OutboundExporter::stream()` returns the rows as generators.
+Use it instead of `export()` for a person with tens of thousands of deliveries.
+If a generator throws, discard the partial file.
+
+**HTTP client.** Code that caught `Illuminate\Http\Client\RequestException`
+around `PinnedHttpClient::send()` can drop it: an error response over
+`max_response_bytes`, or one that breaks off, now throws
+`OutboundHttpException`. An endpoint that answers this way can now be disabled
+automatically.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.

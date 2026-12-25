@@ -363,12 +363,15 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 
 app(WebhookDeliveryCoordinator::class)->dispatch(
     new WebhookMessage('msg_'.Str::ulid(), 'invoice.paid', now()->toDateTimeImmutable(), ['invoice' => $invoice->public_id]),
-    scope: $project->public_id, // the product's scope column value; omit for instance scope
+    scope: (string) $project->id, // exactly what the product's scope column stores; omit for instance scope
     subjectPublicId: $customer->public_id, // the person the event is about, if any (see Erasure)
 );
 
 // routes/console.php
-Schedule::command('outbound:work-deliveries')->everyFiveSeconds();
+Schedule::command('outbound:work-deliveries --limit=200 --max-seconds=60')
+    ->everyFiveSeconds()
+    ->withoutOverlapping(5)
+    ->runInBackground();
 ```
 
 `dispatch()` stores one pending delivery per active endpoint subscribed to the
@@ -383,6 +386,15 @@ and a fresh `webhook-timestamp`, and POSTs it through `PinnedHttpClient`
 only: SSRF guard, pinned address, no proxy, never a redirect. Retries are
 driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
+
+**Run one delivery worker.** Until after 1.0, raise `--limit` instead of
+running several workers in parallel. Parallel workers are safe, but each picks
+the oldest due deliveries first, so they compete for the same ones.
+`withoutOverlapping()` above keeps it to one worker, also across servers when
+the scheduler hosts share a cache. One run takes at most `max_concurrency`
+deliveries per endpoint, so a higher `--limit` helps when many endpoints have
+due deliveries. For the backlog of a single endpoint, raise its
+`max_concurrency`.
 
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts"); an endpoint's `timeout_seconds` overrides it, never
@@ -596,6 +608,10 @@ deletes settled deliveries created `outbound.webhooks.delivery_retention_days`
 ago (90, at least the payload retention), with their attempts, once their
 body has expired too; pending ones are kept. It works in blocks of 500, each in its own short transaction.
 
+The prune never removes an endpoint. A soft-deleted one keeps its URL, headers
+and signing secrets however long ago it was deleted, until you call
+`purgeEndpoint()` (see "Deleting an endpoint" under [Webhook tables](#webhook-tables)).
+
 - A body that has expired, pruned or not, cannot be redelivered.
 - A pending delivery whose body expires (an endpoint disabled for weeks) is
   exhausted (`payload_expired`); one a worker is sending keeps its body until
@@ -790,11 +806,24 @@ migration, indexed with `is_active`, and names it in
 
 ```php
 Schema::table('webhook_endpoints', function (Blueprint $table): void {
-    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->cascadeOnDelete();
+    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->restrictOnDelete();
     $table->index(['project_id', 'is_active']);
 });
 // .env: OUTBOUND_WEBHOOK_SCOPE_COLUMN=project_id
 ```
+
+`dispatch(scope: ...)` takes the value this column stores: the integer key for
+the `foreignId` above, the public id for a `foreignUuid`. A numeric column
+with a scope that is not an integer throws `InvalidArgumentException` on every
+database, because MySQL and MariaDB would compare only the leading digits of
+the text and reach another project's endpoints. `outbound:check` says when the
+column is numeric. In a text column, MySQL and MariaDB ignore case with their
+default collations: use a binary collation if two of your scopes can differ by
+case alone.
+
+Keep `restrictOnDelete()`. An endpoint's secrets and deliveries block its
+deletion, so `cascadeOnDelete()` would fail as soon as one exists.
+`nullOnDelete()` would turn a project's endpoints into instance-level ones.
 
 The scope column is never mass-assignable, since it decides the tenant: set
 it in the product's own code (`$endpoint->forceFill(['project_id' => $project->id])`),

@@ -320,6 +320,44 @@ it('reports a cache resolution exception without printing its message', function
         ->assertFailed();
 });
 
+it('fails when the configured scope column is missing', function (): void {
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('outbound.webhooks.scope_column: column webhook_endpoints.project_id is missing.')
+        ->assertFailed();
+});
+
+it('says that a numeric scope column takes an integer', function (string $columnType, bool $isNumeric): void {
+    Schema::table('webhook_endpoints', function (Blueprint $table) use ($columnType): void {
+        $table->{$columnType}('project_id')->nullable();
+    });
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+
+    $check = $this->artisan('outbound:check');
+    $message = 'outbound.webhooks.scope_column: webhook_endpoints.project_id is numeric, so dispatch() takes an integer scope, never a public id.';
+    $isNumeric ? $check->expectsOutput($message) : $check->doesntExpectOutput($message);
+    $check->assertSuccessful();
+})->with(['integer' => ['unsignedBigInteger', true], 'UUID' => ['uuid', false]]);
+
+it('checks no scope column when none is configured or the table is missing', function (?string $scopeColumn, bool $hasTable): void {
+    config()->set('outbound.webhooks.scope_column', $scopeColumn);
+
+    if (! $hasTable) {
+        Schema::rename('webhook_endpoints', 'webhook_endpoints_moved');
+    }
+
+    try {
+        $this->artisan('outbound:check')
+            ->doesntExpectOutputToContain('outbound.webhooks.scope_column')
+            ->assertExitCode($hasTable ? 0 : 1);
+    } finally {
+        if (! $hasTable) {
+            Schema::rename('webhook_endpoints_moved', 'webhook_endpoints');
+        }
+    }
+})->with(['null' => [null, true], 'empty' => ['', true], 'no table' => ['project_id', false]]);
+
 it('warns when nothing on the schedule sends the deliveries', function (bool $isScheduled): void {
     if ($isScheduled) {
         app(Schedule::class)->command('outbound:work-deliveries --limit=100')->everyFiveSeconds();
