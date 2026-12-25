@@ -781,6 +781,23 @@ it in the product's own code (`$endpoint->forceFill(['project_id' => $project->i
 never from request input. Null (the default) means one instance-wide scope. A product may add other
 columns the same way; the package reads only the scope column.
 
+**Deleting an endpoint.** `$endpoint->delete()` is a soft delete: it stops the
+deliveries and keeps the history, the URL, the encrypted headers and the
+signing secrets, with no end date. To remove all of it, call
+`app(WebhookDeliveryCoordinator::class)->purgeEndpoint($endpoint)`. It deletes
+the endpoint with its deliveries, attempts, secrets and subscriptions, and
+cannot be undone. `$endpoint->forceDelete()` fails while a secret or a delivery
+exists.
+
+Before you delete a parent that endpoints reference through a column of your
+own, purge its endpoints, soft-deleted ones included:
+
+```php
+WebhookEndpoint::withTrashed()->where('project_id', $project->id)
+    ->eachById(fn (WebhookEndpoint $endpoint) => $coordinator->purgeEndpoint($endpoint));
+$project->delete();
+```
+
 The tables have no generic `schema_version` column: `payload_version` on
 endpoints and deliveries, and `scheme` on secrets, are the version fields, and
 no consumer reads a generic row-format value. Every date column is `dateTime`

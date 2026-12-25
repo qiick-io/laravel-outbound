@@ -543,6 +543,20 @@ final class WebhookDeliveryCoordinator
     }
 
     /**
+     * Delete an endpoint for good, soft-deleted or not, with its deliveries,
+     * attempts, secrets and subscriptions. Call it before you delete the
+     * organisation or project the endpoint belongs to. It cannot be undone,
+     * and pending deliveries are never sent; `$endpoint->delete()` keeps the
+     * history instead.
+     *
+     * @return bool false when the endpoint no longer exists
+     */
+    public function purgeEndpoint(WebhookEndpoint $endpoint): bool
+    {
+        return $this->store->purgeEndpoint($endpoint->id);
+    }
+
+    /**
      * @param  array{minConsecutiveFailures: int, failingSinceAtLatest: CarbonImmutable|null}|null  $streakStillRequired
      */
     private function disable(WebhookEndpoint $endpoint, WebhookEndpointDisabledReasonEnum $reason, CarbonImmutable $disabledAt, ?array $streakStillRequired = null): bool
