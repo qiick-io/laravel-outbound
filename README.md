@@ -363,7 +363,7 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 
 app(WebhookDeliveryCoordinator::class)->dispatch(
     new WebhookMessage('msg_'.Str::ulid(), 'invoice.paid', now()->toDateTimeImmutable(), ['invoice' => $invoice->public_id]),
-    scope: $project->public_id, // the product's scope column value; omit for instance scope
+    scope: (string) $project->id, // exactly what the product's scope column stores; omit for instance scope
     subjectPublicId: $customer->public_id, // the person the event is about, if any (see Erasure)
 );
 
@@ -790,11 +790,24 @@ migration, indexed with `is_active`, and names it in
 
 ```php
 Schema::table('webhook_endpoints', function (Blueprint $table): void {
-    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->cascadeOnDelete();
+    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->restrictOnDelete();
     $table->index(['project_id', 'is_active']);
 });
 // .env: OUTBOUND_WEBHOOK_SCOPE_COLUMN=project_id
 ```
+
+`dispatch(scope: ...)` takes the value this column stores: the integer key for
+the `foreignId` above, the public id for a `foreignUuid`. A numeric column
+with a scope that is not an integer throws `InvalidArgumentException` on every
+database, because MySQL and MariaDB would compare only the leading digits of
+the text and reach another project's endpoints. `outbound:check` says when the
+column is numeric. In a text column, MySQL and MariaDB ignore case with their
+default collations: use a binary collation if two of your scopes can differ by
+case alone.
+
+Keep `restrictOnDelete()`. An endpoint's secrets and deliveries block its
+deletion, so `cascadeOnDelete()` would fail as soon as one exists.
+`nullOnDelete()` would turn a project's endpoints into instance-level ones.
 
 The scope column is never mass-assignable, since it decides the tenant: set
 it in the product's own code (`$endpoint->forceFill(['project_id' => $project->id])`),

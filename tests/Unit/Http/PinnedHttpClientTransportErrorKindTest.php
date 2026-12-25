@@ -183,3 +183,15 @@ it('has no transport kind for refusals that are not transport errors', function 
         ->and($exception?->transportErrorKind())->toBeNull()
         ->and((new OutboundHttpException('Redirect hop limit exceeded.'))->transportErrorKind())->toBeNull();
 });
+
+it('keeps the refusal of its own when the transport rejects with it unwrapped', function (): void {
+    $client = PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']])),
+        new OutboundHttpLimits,
+        null,
+        static fn () => PromiseCreate::rejectionFor(new OutboundHttpException('Response exceeds max_response_bytes.')),
+    );
+
+    $client->send('GET', 'https://example.test/', static function (): void {});
+})->throws(OutboundHttpException::class, 'Response exceeds max_response_bytes.');

@@ -509,6 +509,29 @@ it('aborts an oversized stream without Content-Length via progress and bounds me
     }
 })->group('real-transport');
 
+it('refuses an error response over the size limit without a byte of its body', function (string $path, string $expectedMessage, ?OutboundTransportErrorKindEnum $expectedKind): void {
+    $server = new RealTransportServer;
+    $thrown = null;
+
+    try {
+        $server->client->send('GET', $server->url('app.test', $path), static function (OutboundRequest $request): void {}, realTransportOptions(['maxResponseBytes' => 1024]));
+    } catch (Throwable $exception) {
+        $thrown = $exception;
+    } finally {
+        $server->stop();
+    }
+
+    expect($thrown)->toBeInstanceOf(OutboundHttpException::class)
+        ->and($thrown->getMessage())->toBe($expectedMessage)
+        ->and($thrown->transportErrorKind())->toBe($expectedKind)
+        ->and((string) $thrown)->not->toContain('xxxxxxxx')->not->toContain('receiver-secret');
+})->with([
+    '404 with a length' => ['/big?status=404', 'Response exceeds max_response_bytes.', null],
+    '500 with a length' => ['/big?status=500', 'Response exceeds max_response_bytes.', null],
+    '503 without a length' => ['/stream-nolength?status=503', 'Response exceeds max_response_bytes.', null],
+    '500 that breaks off' => ['/truncated?status=500', 'Outbound request failed: connection error.', OutboundTransportErrorKindEnum::Connection],
+])->group('real-transport');
+
 it('names a real timeout, TLS failure and refused connection without the address', function (): void {
     $server = new RealTransportServer;
     $failureOf = static function (string $url, int $timeoutSeconds = 3) use ($server): OutboundHttpException {

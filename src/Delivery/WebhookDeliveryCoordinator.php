@@ -109,7 +109,8 @@ final class WebhookDeliveryCoordinator
      * the same message again creates nothing: `webhook-id` is unique per
      * endpoint.
      *
-     * @param  string|null  $scope  the value of the product's scope column;
+     * @param  string|null  $scope  the value the product's scope column stores
+     *                              (the integer key of an integer column);
      *                              null for instance-level endpoints
      * @param  string|null  $subjectPublicId  the public id of the person the
      *                                        event is about, if any: the
@@ -122,7 +123,8 @@ final class WebhookDeliveryCoordinator
      * @return Collection<int, WebhookDelivery> the deliveries created
      *
      * @throws InvalidArgumentException when a scope is given without a scope
-     *                                  column, or the subject or the
+     *                                  column or is not an integer for a
+     *                                  numeric one, or the subject or the
      *                                  organisation is not a UUID
      * @throws WebhookException when the message cannot be encoded or exceeds the payload limit
      * @throws WebhookDeliveryStorageException when a row cannot be written
