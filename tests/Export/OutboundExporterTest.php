@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Tests\Export;
 
 use DateTimeImmutable;
+use Generator;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -610,6 +611,38 @@ it('refuses malformed stored ids and timestamps without echoing them', function 
     ['instant', ['not-a-date']],
 ]);
 
+it('streams the same rows as the array export, one block of deliveries at a time', function (): void {
+    $person = exportMakePerson();
+    $endpoint = exportSeedEndpoint($person);
+    exportSeedSecret($endpoint, (string) Str::uuid(), 'whsec_secret-value');
+
+    for ($index = 0; $index < 26; $index++) {
+        exportSeedAttempt(exportSeedDelivery($endpoint, $person, "{\"index\":{$index}}"));
+    }
+
+    $stream = $this->exporter->stream($person->userId, $person->userPublicId);
+    DB::enableQueryLog();
+    $firstRow = $stream['webhook_deliveries']['rows']->current();
+
+    expect(DB::getQueryLog())->toHaveCount(1)
+        ->and($firstRow['payload'])->toBe('{"index":0}');
+
+    $collected = array_map(
+        static fn (array $store): array => ['basis' => $store['basis'], 'rows' => iterator_to_array($store['rows'])],
+        $stream,
+    );
+
+    // The default call of iterator_to_array() keeps the keys: a repeated one would lose a row.
+    expect($collected)->toBe($this->exporter->export($person->userId, $person->userPublicId))
+        ->and(array_column($collected['webhook_endpoints']['rows'], 'type'))->toContain('webhook_endpoint', 'webhook_endpoint_secret')
+        ->and($collected['webhook_deliveries']['rows'])->toHaveCount(26)
+        ->and($collected['webhook_delivery_attempts']['rows'])->toHaveCount(26);
+});
+
+it('refuses a malformed id before it streams a row', function (): void {
+    $this->exporter->stream('123', 'not-a-uuid');
+})->throws(InvalidArgumentException::class, 'Outbound export public ids must be UUIDs.');
+
 it('writes nothing and dispatches no event', function (): void {
     $person = exportMakePerson();
     $endpoint = exportSeedEndpoint($person);
@@ -671,10 +704,10 @@ it('refuses an organisation that is not a UUID without echoing it', function ():
 });
 
 it('marks every argument sensitive', function (): void {
-    $reflection = new ReflectionMethod(OutboundExporter::class, 'export');
-
-    foreach ($reflection->getParameters() as $parameter) {
-        expect($parameter->getAttributes(SensitiveParameter::class))->toHaveCount(1);
+    foreach (['export', 'stream'] as $method) {
+        foreach ((new ReflectionMethod(OutboundExporter::class, $method))->getParameters() as $parameter) {
+            expect($parameter->getAttributes(SensitiveParameter::class))->toHaveCount(1);
+        }
     }
 });
 
@@ -746,7 +779,10 @@ function exportDecodedJson(mixed $value): mixed
  */
 function exportInvokePrivate(string $method, array $arguments): mixed
 {
-    return (new ReflectionMethod(OutboundExporter::class, $method))->invokeArgs(app(OutboundExporter::class), $arguments);
+    $result = (new ReflectionMethod(OutboundExporter::class, $method))->invokeArgs(app(OutboundExporter::class), $arguments);
+
+    // The row readers are generators.
+    return $result instanceof Generator ? iterator_to_array($result, preserve_keys: false) : $result;
 }
 
 /**

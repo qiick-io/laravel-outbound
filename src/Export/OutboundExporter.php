@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Export;
 
+use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
+use Generator;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\LazyCollection;
@@ -49,6 +51,7 @@ use Throwable;
  *
  * @phpstan-type ExportRow array<string, scalar|null>
  * @phpstan-type ExportStore array{basis: 'provided'|'observed', rows: list<ExportRow>}
+ * @phpstan-type ExportRowStream array{basis: 'provided'|'observed', rows: Generator<int, ExportRow>}
  * @phpstan-type EndpointDefinition array{basis: 'provided'|'observed', columns: list<string>}
  * @phpstan-type StoreDefinition array{basis: 'provided'|'observed', columns: list<string>, integers: list<string>, instants: list<string>}
  */
@@ -124,10 +127,42 @@ final readonly class OutboundExporter
      * With an organisation, only that organisation's endpoints, deliveries
      * (by their organisation snapshot) and those deliveries' attempts.
      *
+     * The result holds every row in memory. For a person with tens of
+     * thousands of deliveries, use {@see stream()}.
+     *
      * @throws InvalidArgumentException when a public id or the organisation is not a UUID
      * @throws RuntimeException when a store or a delivery body cannot be read; the message carries no personal value
      */
     public function export(
+        #[SensitiveParameter] string $userId,
+        #[SensitiveParameter] string $userPublicId,
+        #[SensitiveParameter] array $publicIds = [],
+        #[SensitiveParameter] ?string $organisationId = null,
+    ): array {
+        $stores = $this->stream($userId, $userPublicId, $publicIds, $organisationId);
+
+        return [
+            'webhook_endpoints' => $this->collect($stores['webhook_endpoints']),
+            'webhook_deliveries' => $this->collect($stores['webhook_deliveries']),
+            'webhook_delivery_attempts' => $this->collect($stores['webhook_delivery_attempts']),
+        ];
+    }
+
+    /**
+     * The same export with the rows of each store as a generator that reads
+     * them in blocks, so the caller can write each row out and memory does not
+     * grow with the export. Each generator can be read once.
+     *
+     * A read that fails throws from the generator, after earlier rows were
+     * handed out: discard the partial file.
+     *
+     * @param  list<string>  $publicIds  the person's principal and API key public ids, as for the eraser
+     * @return array{webhook_endpoints: ExportRowStream, webhook_deliveries: ExportRowStream, webhook_delivery_attempts: ExportRowStream}
+     *
+     * @throws InvalidArgumentException when a public id or the organisation is not a UUID
+     * @throws RuntimeException from the generators, when a store or a delivery body cannot be read; the message carries no personal value
+     */
+    public function stream(
         #[SensitiveParameter] string $userId,
         #[SensitiveParameter] string $userPublicId,
         #[SensitiveParameter] array $publicIds = [],
@@ -146,38 +181,61 @@ final readonly class OutboundExporter
         $stores = $this->storeDefinitions();
         $connection = (new WebhookDelivery)->getConnection();
 
-        try {
-            $endpoints = $this->endpoints($connection, $userKey, $organisationId, $stores['webhook_endpoints']);
-            $secretRows = $this->endpointSecretRows($connection, $endpoints, $userKey, $organisationId);
-            $deliveryRows = $this->deliveryRows(
-                $this->deliveries($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_deliveries']),
-                $userKey, $subjectPublicIds, $stores['webhook_deliveries'],
-            );
-            $attemptRows = $this->attemptRows(
-                $this->attempts($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_delivery_attempts']),
-                $userKey, $subjectPublicIds, $stores['webhook_delivery_attempts'],
-            );
-        } catch (PDOException) {
-            // Laravel errors interpolate every binding, which includes the
-            // subject's ids. A failed read leaves no partial export behind.
-            throw new RuntimeException('Outbound export database operation failed.');
-        }
-
         return [
-            'webhook_endpoints' => $this->store($stores['webhook_endpoints'], [...$this->endpointRows($endpoints), ...$secretRows]),
-            'webhook_deliveries' => $this->store($stores['webhook_deliveries'], $deliveryRows),
-            'webhook_delivery_attempts' => $this->store($stores['webhook_delivery_attempts'], $attemptRows),
+            'webhook_endpoints' => [
+                'basis' => $stores['webhook_endpoints']['basis'],
+                'rows' => $this->guardedRows(function () use ($connection, $userKey, $organisationId, $stores): Generator {
+                    $endpoints = $this->endpoints($connection, $userKey, $organisationId, $stores['webhook_endpoints']);
+
+                    yield from $this->endpointRows($endpoints);
+                    yield from $this->endpointSecretRows($connection, $endpoints, $userKey, $organisationId);
+                }),
+            ],
+            'webhook_deliveries' => [
+                'basis' => $stores['webhook_deliveries']['basis'],
+                'rows' => $this->guardedRows(fn (): Generator => $this->deliveryRows(
+                    $this->deliveries($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_deliveries']),
+                    $userKey, $subjectPublicIds, $stores['webhook_deliveries'],
+                )),
+            ],
+            'webhook_delivery_attempts' => [
+                'basis' => $stores['webhook_delivery_attempts']['basis'],
+                'rows' => $this->guardedRows(fn (): Generator => $this->attemptRows(
+                    $this->attempts($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_delivery_attempts']),
+                    $userKey, $subjectPublicIds, $stores['webhook_delivery_attempts'],
+                )),
+            ],
         ];
     }
 
     /**
-     * @param  EndpointDefinition|StoreDefinition  $store
-     * @param  list<ExportRow>  $rows
+     * @param  Closure(): Generator<int, ExportRow>  $read
+     * @return Generator<int, ExportRow>
+     *
+     * @throws RuntimeException when a store cannot be read; the message carries no personal value
+     */
+    private function guardedRows(Closure $read): Generator
+    {
+        try {
+            // Values only: a store that reads two sources would repeat their
+            // keys, and iterator_to_array() would then drop rows silently.
+            foreach ($read() as $row) {
+                yield $row;
+            }
+        } catch (PDOException) {
+            // Laravel errors interpolate every binding, which includes the
+            // subject's ids.
+            throw new RuntimeException('Outbound export database operation failed.');
+        }
+    }
+
+    /**
+     * @param  ExportRowStream  $store
      * @return ExportStore
      */
-    private function store(array $store, array $rows): array
+    private function collect(#[SensitiveParameter] array $store): array
     {
-        return ['basis' => $store['basis'], 'rows' => $rows];
+        return ['basis' => $store['basis'], 'rows' => iterator_to_array($store['rows'], preserve_keys: false)];
     }
 
     /**
@@ -359,22 +417,20 @@ final readonly class OutboundExporter
      * @param  iterable<stdClass>  $deliveries
      * @param  list<string>  $subjectPublicIds
      * @param  StoreDefinition  $store
-     * @return list<ExportRow>
+     * @return Generator<int, ExportRow>
      */
-    private function deliveryRows(iterable $deliveries, ?int $userKey, array $subjectPublicIds, array $store): array
+    private function deliveryRows(iterable $deliveries, ?int $userKey, array $subjectPublicIds, array $store): Generator
     {
-        $rows = [];
-
         foreach ($deliveries as $delivery) {
             if (! $this->isAboutSubject($delivery, $subjectPublicIds)) {
                 // The body belongs to somebody else, so the person's only
                 // connection is the redelivery request or claim they made.
                 if ($this->matchesUserKey($delivery->next_attempt_triggered_by ?? null, $userKey)) {
-                    $rows[] = $this->referenceRow('webhook_delivery', $delivery, 'requested_redelivery', $delivery->updated_at ?? null, $delivery->created_at ?? null);
+                    yield $this->referenceRow('webhook_delivery', $delivery, 'requested_redelivery', $delivery->updated_at ?? null, $delivery->created_at ?? null);
                 }
 
                 if ($this->matchesUserKey($delivery->claimed_triggered_by ?? null, $userKey)) {
-                    $rows[] = $this->referenceRow('webhook_delivery', $delivery, 'claimed_redelivery', $delivery->updated_at ?? null, $delivery->created_at ?? null);
+                    yield $this->referenceRow('webhook_delivery', $delivery, 'claimed_redelivery', $delivery->updated_at ?? null, $delivery->created_at ?? null);
                 }
 
                 continue;
@@ -384,26 +440,22 @@ final readonly class OutboundExporter
             unset($row['next_attempt_triggered_by'], $row['claimed_triggered_by']);
             $row['subject_public_id'] = strtolower($this->identifier($delivery->subject_public_id ?? null));
             $row['payload'] = $this->decryptPayload($delivery->payload ?? null);
-            $rows[] = $row;
+            yield $row;
         }
-
-        return $rows;
     }
 
     /**
      * @param  iterable<stdClass>  $attempts
      * @param  list<string>  $subjectPublicIds
      * @param  StoreDefinition  $store
-     * @return list<ExportRow>
+     * @return Generator<int, ExportRow>
      */
-    private function attemptRows(iterable $attempts, ?int $userKey, array $subjectPublicIds, array $store): array
+    private function attemptRows(iterable $attempts, ?int $userKey, array $subjectPublicIds, array $store): Generator
     {
-        $rows = [];
-
         foreach ($attempts as $attempt) {
             if (! $this->isAboutSubject($attempt, $subjectPublicIds)) {
                 if ($this->matchesUserKey($attempt->triggered_by ?? null, $userKey)) {
-                    $rows[] = $this->referenceRow('webhook_delivery_attempt', $attempt, 'triggered_attempt', $attempt->attempted_at ?? null, $attempt->created_at ?? null);
+                    yield $this->referenceRow('webhook_delivery_attempt', $attempt, 'triggered_attempt', $attempt->attempted_at ?? null, $attempt->created_at ?? null);
                 }
 
                 continue;
@@ -415,10 +467,8 @@ final readonly class OutboundExporter
             // eraser still clears it.
             $row = $this->row($attempt, $store);
             unset($row['triggered_by']);
-            $rows[] = $row;
+            yield $row;
         }
-
-        return $rows;
     }
 
     /**

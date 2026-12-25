@@ -682,6 +682,21 @@ receiver response headers are omitted, and no secret value is exported. The
 export reads no cache and has no cleanup side effects. A product calls it from
 its export orchestrator next to the eraser.
 
+`export()` holds every row in memory, about 3 KB per delivery with a small
+body. For a person with tens of thousands of deliveries, use `stream()`: it
+takes the same arguments and returns the same stores, but each `rows` is a
+generator that reads the database in blocks. Write each row out as it comes. A
+failed read throws after earlier rows were handed out, so discard the partial
+file.
+
+```php
+foreach (app(OutboundExporter::class)->stream((string) $user->id, $user->public_id) as $storeName => $store) {
+    foreach ($store['rows'] as $row) {
+        fwrite($file, json_encode(['store' => $storeName, 'basis' => $store['basis'], ...$row], JSON_THROW_ON_ERROR)."\n");
+    }
+}
+```
+
 ### Retry schedule and delivery records
 
 ```php
