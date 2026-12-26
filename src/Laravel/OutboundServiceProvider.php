@@ -326,6 +326,7 @@ final class OutboundServiceProvider extends ServiceProvider
     {
         yield 'outbound.migrations.load' => 'bool';
         yield 'outbound.encryption.previous_keys' => '?string';
+        yield 'outbound.encryption.should_accept_legacy' => 'bool';
         yield 'outbound.ssrf.allow_private_hosts' => 'bool';
         yield 'outbound.ssrf.https_only' => 'bool';
         yield 'outbound.http.timeout_seconds' => 'int';
