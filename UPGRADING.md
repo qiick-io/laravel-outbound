@@ -166,6 +166,49 @@ around `PinnedHttpClient::send()` can drop it: an error response over
 `OutboundHttpException`. An endpoint that answers this way can now be disabled
 automatically.
 
+## To 1.0.0-rc.7
+
+Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. One
+new table, `webhook_encryption_conversions`, records that the conversion of
+the [encrypted columns](#encrypted-columns) is complete. If you publish the
+package migrations (`OUTBOUND_MIGRATIONS_LOAD=false`), copy
+`2026_12_26_000001_create_webhook_encryption_conversions_table.php` from the
+package first. Until the table exists, `outbound:check` and
+`outbound:reencrypt` fail and legacy values are refused.
+
+- **A new installation, or one already converted on `1.0.0-rc.6`,** has
+  nothing else to do. The migration finds no legacy value and records the
+  conversion as complete.
+- **From `1.0.0-rc.5` or earlier,** follow the steps under
+  [Encrypted columns](#encrypted-columns).
+
+Once the conversion is recorded, values in a legacy format are refused for
+good. `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` and another `outbound:reencrypt` no
+longer change that, and no option opens the conversion again. Key and cipher
+rotation with `outbound:reencrypt` works as before.
+
+If `outbound:check` reports legacy rows after that, they were stored after the
+conversion. Find out how they got there, then replace the values: rotate the
+secret with `SecretRotator::rotate()` and a grace period of 0, enter the
+headers again and dispatch the event again. If they are your own data from
+before the upgrade, restore the whole database from the backup taken before it
+and upgrade again. The restore also brings back the state in which the
+conversion was not recorded. Do not delete the record by hand. It protects
+against values added to these columns, not against someone who can write to
+every table, so limit who can write to the database.
+
+`outbound:reencrypt` changes in one more way: while the conversion is not
+recorded, the whole run is one transaction that also includes
+`outbound:check`. If a row or the check fails, every change is rolled back and
+the command exits `1`.
+
+If your product keeps its own marker for this conversion, it still works. It
+can run `outbound:reencrypt` inside its own transaction, and a rollback there
+also undoes the package's record. You can remove the marker after this upgrade.
+Tests that store a legacy row must first delete the row in
+`webhook_encryption_conversions`, because a new test database is recorded as
+complete.
+
 ## To 1.0.0-rc.6
 
 **Every installation must stop its queue workers, deploy, run
@@ -175,8 +218,9 @@ environment variable: follow the steps below in order.
 
 ### Encrypted columns
 
-No database migration is required, but the rows you already have must be
-re-encrypted once.
+The rows you already have must be re-encrypted once. `1.0.0-rc.6` needs no
+database migration. From `1.0.0-rc.7`, `php artisan migrate` also adds the
+table that records the conversion.
 
 Endpoint secrets, endpoint headers and delivery bodies are now encrypted for
 the row they are stored in. Values written by `1.0.0-rc.5` or earlier are
@@ -187,12 +231,14 @@ refused until `outbound:reencrypt` has rewritten them, in place.
 2. Stop the queue workers and the delivery workers, and put the application in
    maintenance mode (`php artisan down` also stops the scheduled worker). Web
    and worker processes must not run different versions of the package.
-3. Run `composer update qiick/laravel-outbound`, deploy, set
-   `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true` and rebuild the configuration
-   cache.
+3. Run `composer update qiick/laravel-outbound`, deploy, run
+   `php artisan migrate`, set `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true` and
+   rebuild the configuration cache.
 4. Run `php artisan outbound:reencrypt --dry-run`, then
-   `php artisan outbound:reencrypt`. It can be repeated, and it leaves a row
-   it cannot process unchanged, names its table and column and exits `1`.
+   `php artisan outbound:reencrypt`. If it cannot process a row, or
+   `outbound:check` fails, it names the problem, rolls back every change and
+   exits `1`: fix the problem and run it again. `1.0.0-rc.6` instead keeps the
+   rows it could convert. When it succeeds, legacy values are refused for good.
    A body that does not match its `payload_hash`, a secret without a valid
    `whsec_` value and headers that are not a map of strings are never rewritten
    or sent: find out how they got there, then replace or clear the value.
@@ -210,7 +256,8 @@ If you upgraded without these steps, no body is lost. Attempts are refused and
 count towards the retry limit. Follow the steps from 2, then send exhausted
 deliveries again with `redeliverRange()`, within the payload retention.
 
-Restoring a backup from before the upgrade needs steps 2 to 6 again.
+Restoring a backup from before the upgrade needs steps 2 to 6 again. It is
+the only way back once the conversion is recorded.
 
 In your code:
 

@@ -189,7 +189,7 @@ the deployment requires a broader network policy.
 | `OUTBOUND_WEBHOOK_TOLERANCE_SECONDS` | `300` | Override only for a deployment with a different acceptable clock skew. The tolerance applies to past and future timestamps. Boot accepts integers from 1 to 3600 seconds. A wider window accepts older signed messages and retains id claims longer. |
 | `OUTBOUND_EGRESS_PROXY` | unset | Use a deployment-managed filtering forward proxy when outbound traffic must pass through it. The guard still authorises and pins each destination. |
 | `OUTBOUND_PREVIOUS_KEYS` | unset | Provide old keys during an encryption key-size change when they cannot go in Laravel's `APP_PREVIOUS_KEYS`. Keep them available until `outbound:reencrypt` succeeds and retained backups have a recovery path. |
-| `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` | `false` | Set `true` only during the upgrade from `1.0.0-rc.5` or earlier, until `outbound:reencrypt` has rewritten the encrypted columns ([steps](../UPGRADING.md#encrypted-columns)). `outbound:check` warns while legacy rows are left and fails once none are, until you remove it. |
+| `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` | `false` | Set `true` only during the upgrade from `1.0.0-rc.5` or earlier, until `outbound:reencrypt` has rewritten the encrypted columns ([steps](../UPGRADING.md#encrypted-columns)). `outbound:check` warns while legacy rows are left and fails once none are, until you remove it. It has no effect once the conversion is recorded in `webhook_encryption_conversions`. |
 | `OUTBOUND_WEBHOOK_AUTO_DISABLE_ENDPOINT_URL` | unset | A host with an endpoint management page can provide its URL template for email links. With no template, the notification has no link. |
 
 Other environment-backed entries below control deployment wiring, resource
@@ -237,7 +237,7 @@ honours `Retry-After` on 429, 502, 503 and 504 within its retry budget.
 
 - `outbound:work-deliveries {--limit=50} {--max-seconds=}`: sends the due attempts.
 - `outbound:prune-deliveries {--dry-run}`: clears expired bodies and deletes settled rows past their retention; scheduled by the package daily on one server unless `outbound.webhooks.schedule` is off.
-- `outbound:reencrypt {--dry-run}`: rewrites encrypted secrets, headers and bodies that are not under the current envelope, `APP_KEY` and `app.cipher`; exit `1` when a row cannot be decrypted, is in a refused legacy format, holds a body that does not match its digest or a legacy value that is no valid secret or header map (README, "Encryption at rest and key rotation").
+- `outbound:reencrypt {--dry-run}`: rewrites encrypted secrets, headers and bodies that are not under the current envelope, `APP_KEY` and `app.cipher`; exit `1` when a row cannot be decrypted, is in a refused legacy format, holds a body that does not match its digest or a legacy value that is no valid secret or header map (README, "Encryption at rest and key rotation"). The first complete run records the legacy conversion, together with the rewritten rows and only when `outbound:check` passes; until then a failed run changes nothing, and after that a legacy row is always refused. Exit `1` when the migrations have not run.
 - `outbound:check` exits `1` on deploy problems, including old command names still scheduled, encrypted columns in a refused legacy format, and the legacy encryption switch left on after the upgrade. It reports active private-network and plain-HTTP exceptions as warnings, and a users table without the `public_id` the default `UserPublicIdResolverContract` reads. It also names the replacements for `outbound:webhooks:work` and `outbound:webhooks:prune`.
 
 ## Events
@@ -258,7 +258,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 
 ## Tables
 
-`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, with the columns of their `create_` migrations in `database/migrations/`.
+`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, `webhook_encryption_conversions`, with the columns of their `create_` migrations in `database/migrations/`.
 
 | Field | Contract |
 | --- | --- |
@@ -269,6 +269,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 | `webhook_delivery_attempts.signature_schemes` | `TEXT` containing the comma-separated schemes recorded for an attempt. |
 | `webhook_deliveries.payload_hash` | Nullable `VARCHAR(160)` with a tagged digest such as `sha256:<hex>`. |
 | `webhook_endpoints.verified_at`, `webhook_delivery_attempts.pinned_address` | Reserved for endpoint verification and transport diagnostics, respectively. |
+| `webhook_encryption_conversions` | Internal: one row per `format` (`v2`) whose conversion is complete, with `completed_at`. Do not write to it. |
 | Every date column | `dateTime`, including `created_at`, `updated_at`, `deleted_at` and `attempted_at` (millisecond precision); PHP writes UTC. `created_at` and `updated_at` are explicit non-null columns with no database default; `deleted_at` stays nullable for soft deletes. |
 
 `created_by`, `triggered_by`, `next_attempt_triggered_by` and `claimed_triggered_by` are nullable unsigned bigint columns. A configured `outbound.webhooks.users_table` adds foreign keys to that table's bigint `id`. A product with non-bigint user ids sets the key to null or empty and leaves these columns null. `redeliver()` accepts an integer initiator and `UserPublicIdResolverContract::publicId()` accepts an integer user id, so the package cannot record a non-bigint initiator. The publish tags `outbound-config` and `outbound-migrations` are public too.

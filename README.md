@@ -752,7 +752,7 @@ to read its `WebhookDeliveryAttempt` rows.
 
 ## Webhook tables
 
-The package owns five tables with fixed, standard names (the names are not
+The package owns six tables with fixed, standard names (the names are not
 configurable):
 
 | Table | One row per |
@@ -762,6 +762,7 @@ configurable):
 | `webhook_subscriptions` | endpoint and event type (`*` for every type) |
 | `webhook_deliveries` | endpoint and event, with the retry state and the encrypted body |
 | `webhook_delivery_attempts` | HTTP attempt, append-only |
+| `webhook_encryption_conversions` | encryption format this database has finished converting to |
 
 They are mandatory, so the service provider loads the migrations itself:
 `php artisan migrate` creates them. A product that wants the files in its own
@@ -891,9 +892,13 @@ endpoint does not decrypt there.
 The `v1` envelope of `1.0.0-rc.1` to `rc.5` and the bare Laravel payload before
 it are not tied to a row. They are refused (`DecryptException`) unless
 `outbound.encryption.should_accept_legacy` is on, which is meant only for the
-[upgrade](UPGRADING.md#encrypted-columns). `outbound:check` fails while such
-rows are stored and the switch is off, and also when the switch is still on
-with no such row left. In between, while the upgrade runs, it warns.
+[upgrade](UPGRADING.md#encrypted-columns). The first `outbound:reencrypt` that
+leaves no such row and passes `outbound:check` records that in
+`webhook_encryption_conversions`, in the same transaction. From then on they are
+refused whatever the switch says. A new database is recorded as complete by the
+migration. `outbound:check` fails while such rows are stored and refused, and
+also when the switch is still on with no such row left. In between, while the
+upgrade runs, it warns.
 
 A bare 64-hex `payload_hash` is a SHA-256. An unknown
 envelope version, cipher or digest algorithm, or a key id that no configured

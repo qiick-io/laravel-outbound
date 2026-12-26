@@ -309,7 +309,11 @@ it('preserves pending beta.5 deliveries after a product-owned schema upgrade', f
     $tableNames = ['webhook_endpoints', 'webhook_endpoint_secrets', 'webhook_subscriptions', 'webhook_deliveries', 'webhook_delivery_attempts'];
     $betaRows = array_map($readRows, $tableNames);
 
+    // A database that never ran the migration of the conversion record.
+    Schema::drop('webhook_encryption_conversions');
+    DB::table('migrations')->where('migration', 'like', '%webhook_encryption_conversions%')->delete();
     $this->artisan('migrate')->assertSuccessful();
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeFalse();
     $check = $this->artisan('outbound:check')->assertFailed();
     $check->expectsOutputToContain('webhook_endpoints.organisation_id');
 
@@ -1437,6 +1441,7 @@ it('refuses and reports a delivery whose stored body no longer decrypts, and sen
 });
 
 it('never sends a value that was encrypted for another place', function (string $source, bool $isLegacyAccepted): void {
+    reopenLegacyConversion();
     config()->set('outbound.encryption.should_accept_legacy', $isLegacyAccepted);
     $otherEndpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive', 'headers' => ['Authorization' => 'Bearer OTHER']], eventTypes: ['other']);
     deliveryEndpoint();

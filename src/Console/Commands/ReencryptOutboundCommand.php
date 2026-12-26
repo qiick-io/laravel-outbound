@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Console\Commands;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Support\Facades\Schema;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Webhooks\WebhookException;
@@ -21,6 +23,11 @@ use UnexpectedValueException;
  * `outbound.encryption.should_accept_legacy` is on, and only when the value is
  * one its column can hold (a body must match its `payload_hash`): rewriting
  * ties it to the row for good.
+ *
+ * The first complete run records in the database that the conversion is done,
+ * and no later run accepts a legacy row, whatever the switch says. The rows,
+ * the record and `outbound:check` belong to one transaction: if anything fails,
+ * nothing changes. Later runs, such as a key rotation, commit row by row.
  *
  * Reads and writes the raw column, never the decrypted value, through the
  * query builder: no model event or log line carries a secret. Each row is
@@ -42,8 +49,65 @@ final class ReencryptOutboundCommand extends Command
 
     public function handle(ConnectionInterface $connection): int
     {
+        if (! Schema::hasTable(VersionedEncryptedCast::CONVERSIONS_TABLE)) {
+            $this->error('database: table '.VersionedEncryptedCast::CONVERSIONS_TABLE.' is missing (run the migrations).');
+
+            return self::FAILURE;
+        }
+
         $isDryRun = $this->option('dry-run') === true;
-        $isLegacyAccepted = config('outbound.encryption.should_accept_legacy') === true;
+        $isConversionOpen = VersionedEncryptedCast::isConversionOpen();
+
+        return $isDryRun || ! $isConversionOpen
+            ? $this->rewriteRows($connection, $isDryRun, $isConversionOpen)
+            : $this->completeConversion($connection);
+    }
+
+    private function completeConversion(ConnectionInterface $connection): int
+    {
+        $startingTransactionLevel = $connection->transactionLevel();
+        $connection->beginTransaction();
+
+        try {
+            // Recorded first: a parallel run waits on this key, then finds the conversion closed.
+            $isConversionOpen = $connection->table(VersionedEncryptedCast::CONVERSIONS_TABLE)->insertOrIgnore([
+                'format' => VersionedEncryptedCast::FORMAT_VERSION,
+                'completed_at' => CarbonImmutable::now('UTC'),
+            ]) === 1;
+
+            if ($this->rewriteRows($connection, false, $isConversionOpen) === self::SUCCESS && $this->passesStrictCheck()) {
+                $connection->commit();
+                $this->info('The legacy conversion is complete and recorded: legacy rows are refused from now on.');
+
+                return self::SUCCESS;
+            }
+
+            $this->error('The legacy conversion did not complete, so every change of this run was rolled back. Fix the problems above and run outbound:reencrypt again.');
+
+            return self::FAILURE;
+        } finally {
+            if ($connection->transactionLevel() > $startingTransactionLevel) {
+                $connection->rollBack();
+            }
+        }
+    }
+
+    /** The deploy check as it runs after the upgrade, without the switch. */
+    private function passesStrictCheck(): bool
+    {
+        $shouldAcceptLegacy = config('outbound.encryption.should_accept_legacy');
+        config(['outbound.encryption.should_accept_legacy' => false]);
+
+        try {
+            return $this->call('outbound:check') === self::SUCCESS;
+        } finally {
+            config(['outbound.encryption.should_accept_legacy' => $shouldAcceptLegacy]);
+        }
+    }
+
+    private function rewriteRows(ConnectionInterface $connection, bool $isDryRun, bool $isConversionOpen): int
+    {
+        $isLegacyAccepted = $isConversionOpen && config('outbound.encryption.should_accept_legacy') === true;
         $hasUnreadableRows = false;
         $encryptedColumnsByTable = [
             'webhook_endpoint_secrets' => 'secret',
@@ -78,7 +142,7 @@ final class ReencryptOutboundCommand extends Command
                 // Every row is authenticated first: a corrupt row in the current envelope is reported, not skipped.
                 try {
                     $rowContext = VersionedEncryptedCast::rowContext($table, $column, (array) $row);
-                    $plaintext = VersionedEncryptedCast::decrypt($storedValue, $rowContext);
+                    $plaintext = VersionedEncryptedCast::decrypt($storedValue, $rowContext, $isConversionOpen);
                 } catch (Throwable) {
                     $unreadableRowCount++;
 
@@ -125,7 +189,10 @@ final class ReencryptOutboundCommand extends Command
 
             if ($refusedLegacyRowCount > 0) {
                 $hasUnreadableRows = true;
-                $this->error("{$refusedLegacyRowCount} rows of {$table}.{$column} use a legacy encryption format, refused while outbound.encryption.should_accept_legacy is off; they were left unchanged. See UPGRADING.md#encrypted-columns.");
+                $refusal = $isConversionOpen
+                    ? 'refused while outbound.encryption.should_accept_legacy is off'
+                    : 'refused because this database already completed its conversion';
+                $this->error("{$refusedLegacyRowCount} rows of {$table}.{$column} use a legacy encryption format, {$refusal}; they were left unchanged. See UPGRADING.md#encrypted-columns.");
             }
         }
 

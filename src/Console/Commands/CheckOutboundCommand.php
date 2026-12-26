@@ -207,6 +207,10 @@ final class CheckOutboundCommand extends Command
             array_push($problems, ...$this->schemaDriftProblems($model->getTable(), $schema));
         }
 
+        if (! Schema::hasTable(VersionedEncryptedCast::CONVERSIONS_TABLE)) {
+            $problems[] = 'database: table '.VersionedEncryptedCast::CONVERSIONS_TABLE.' is missing (run the migrations).';
+        }
+
         $usersTable = $this->laravel->make('config')->get('outbound.webhooks.users_table');
 
         // Null or empty: the migrations create no users foreign keys.
@@ -249,7 +253,8 @@ final class CheckOutboundCommand extends Command
      * Rows from before the current envelope cannot be read until
      * `outbound:reencrypt` has run, so their deliveries would fail. The upgrade
      * switch that lets it read them is a warning only while there are any: left
-     * on after that, it would accept values moved into these columns.
+     * on after that, it would accept values moved into these columns. Once the
+     * conversion is recorded the switch does nothing and legacy rows are a problem.
      *
      * @return list<string>
      */
@@ -266,12 +271,23 @@ final class CheckOutboundCommand extends Command
             }
         }
 
+        $isConversionOpen = VersionedEncryptedCast::isConversionOpen();
+        $refusedRowProblems = array_map(static fn (string $column): string => "database: {$column} holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.", $legacyColumns);
+
         if (config('outbound.encryption.should_accept_legacy') !== true) {
-            return array_map(static fn (string $column): string => "database: {$column} holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.", $legacyColumns);
+            if ($isConversionOpen && $legacyColumns === []) {
+                $this->warn('WARNING database: no legacy encrypted rows are left, but the conversion is not recorded as complete. Run outbound:reencrypt once.');
+            }
+
+            return $refusedRowProblems;
         }
 
         if ($legacyColumns === []) {
             return ['outbound.encryption.should_accept_legacy: no legacy rows are left; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.'];
+        }
+
+        if (! $isConversionOpen) {
+            return [...$refusedRowProblems, 'outbound.encryption.should_accept_legacy: has no effect once '.VersionedEncryptedCast::CONVERSIONS_TABLE.' records the conversion; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.'];
         }
 
         $this->warn('WARNING OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true accepts encrypted values that are not tied to their row ('.implode(', ', $legacyColumns).'). Run outbound:reencrypt, then remove it.');

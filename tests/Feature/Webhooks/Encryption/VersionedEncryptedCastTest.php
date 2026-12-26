@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
@@ -101,6 +102,7 @@ it('writes every encrypted column in the v2 envelope naming cipher and key', fun
 
 it('reads legacy bare Laravel payloads side by side with the current envelope while the upgrade switch is on', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     $legacyEncrypter = new Encrypter($this->oldKey, 'aes-256-cbc');
     DB::table('webhook_endpoints')->update(['headers' => $legacyEncrypter->encryptString('{"Authorization":"Bearer TOKEN123"}')]);
@@ -144,6 +146,7 @@ it('fails closed on an unknown envelope version, cipher or a tampered payload', 
 
 it('re-encrypts legacy and previous-key rows with outbound:reencrypt, after a dry run that changes nothing', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     DB::table('webhook_deliveries')->update(['payload' => (new Encrypter($this->oldKey, 'aes-256-cbc'))->encryptString('{"type":"invoice.paid"}')]);
     useEncryptionKeys($this->newKey, [$this->oldKey]);
@@ -286,6 +289,7 @@ it('derives the key of a value from its table, column, public id and endpoint', 
 })->with(['aes-256-cbc', 'aes-256-gcm']);
 
 it('does not read a value in another row or column, or relabelled as an older format', function (bool $isLegacyAccepted): void {
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => $isLegacyAccepted]);
     encryptedOutboundRows();
     $stored = storedCiphertexts();
@@ -316,6 +320,7 @@ it('does not read a value in another row or column, or relabelled as an older fo
 
 it('refuses rows in a legacy format until the upgrade switch lets outbound:reencrypt rewrite them in place', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     storeUnboundRows($this->oldKey);
     DB::table('webhook_deliveries')->update(['payload' => (new Encrypter($this->oldKey, 'aes-256-cbc'))->encryptString('{"type":"invoice.paid"}')]);
     $before = storedCiphertexts();
@@ -381,6 +386,7 @@ it('keeps rewriting after a refused legacy row, a mismatched body and an unreada
 
 it('fails the re-encryption on a legacy body that is not the one its row was stored with', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     DB::table('webhook_deliveries')->update(['payload' => $moved = unboundEnvelope($this->oldKey, 'another value')]);
 
@@ -484,6 +490,7 @@ it('keeps a body readable when its endpoint is set or changed after it', functio
 
 it('leaves a legacy secret or header value its column cannot hold unchanged', function (string $table, string $column, string $plaintext, ?string $reason): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     DB::table($table)->update([$column => $stored = unboundEnvelope($this->oldKey, $plaintext)]);
 
@@ -545,4 +552,152 @@ it('verifies a body against tagged and legacy digests, and refuses an unknown al
     $delivery->forceFill(['payload_hash' => 'sha3-256:'.hash('sha3-256', '{"type":"invoice.paid"}')]);
     expect(fn () => $delivery->payloadMatches('{"type":"invoice.paid"}'))
         ->toThrow(UnexpectedValueException::class, 'Unknown payload digest algorithm.');
+});
+
+it('refuses a legacy row stored after the conversion completed, whatever the switch says', function (bool $isSwitchOn): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    config(['outbound.encryption.should_accept_legacy' => true]);
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('The legacy conversion is complete and recorded: legacy rows are refused from now on.')
+        ->doesntExpectOutputToContain('should_accept_legacy: ')
+        ->assertSuccessful();
+    expect(config('outbound.encryption.should_accept_legacy'))->toBeTrue()
+        ->and(DB::table('webhook_encryption_conversions')->sole()->format)->toBe('v2');
+    expectDecryptedRows();
+
+    storeUnboundRows($this->oldKey);
+    $planted = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => $isSwitchOn]);
+
+    foreach ([['--dry-run' => true], []] as $options) {
+        $this->artisan('outbound:reencrypt', $options)
+            ->expectsOutput('1 rows of webhook_endpoint_secrets.secret use a legacy encryption format, refused because this database already completed its conversion; they were left unchanged. See UPGRADING.md#encrypted-columns.')
+            ->expectsOutputToContain('1 rows of webhook_endpoints.headers use a legacy')
+            ->expectsOutputToContain('1 rows of webhook_deliveries.payload use a legacy')
+            ->doesntExpectOutputToContain('could not be decrypted')
+            ->assertFailed();
+    }
+
+    expect(storedCiphertexts())->toBe($planted)
+        ->and(fn () => WebhookEndpointSecret::query()->sole()->secret)->toThrow(DecryptException::class, $isSwitchOn ? 'completed its conversion' : 'should_accept_legacy');
+})->with(['switch on' => true, 'switch off' => false]);
+
+it('rolls back every converted row and the record when a row or the deploy check fails', function (string $failure): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    $stored = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $transactionLevel = DB::transactionLevel();
+
+    if ($failure === 'row') {
+        DB::table('webhook_deliveries')->update(['payload' => $stored['payload'] = 'unreadable']);
+    } else {
+        config(['outbound.webhooks.scope_column' => 'missing_scope']);
+    }
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('Re-encrypted 1 rows of webhook_endpoint_secrets.secret.')
+        ->expectsOutput('The legacy conversion did not complete, so every change of this run was rolled back. Fix the problems above and run outbound:reencrypt again.')
+        ->doesntExpectOutputToContain('complete and recorded')
+        ->assertFailed();
+
+    expect(storedCiphertexts())->toBe($stored)
+        ->and(DB::table('webhook_encryption_conversions')->exists())->toBeFalse()
+        ->and(DB::transactionLevel())->toBe($transactionLevel)
+        ->and(config('outbound.encryption.should_accept_legacy'))->toBeTrue();
+})->with(['row', 'deploy check']);
+
+it('does not record a dry run, and undoes the conversion with the transaction of its caller', function (): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    $stored = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+
+    $this->artisan('outbound:reencrypt', ['--dry-run' => true])
+        ->expectsOutput('Would re-encrypt 1 rows of webhook_endpoint_secrets.secret.')
+        ->assertSuccessful();
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeFalse();
+
+    DB::beginTransaction();
+    $this->artisan('outbound:reencrypt')->assertSuccessful();
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeTrue();
+    DB::rollBack();
+
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeFalse()
+        ->and(storedCiphertexts())->toBe($stored);
+});
+
+it('refuses legacy rows when a parallel run records the conversion first', function (): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    $stored = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $hasRecorded = false;
+    DB::connection()->beforeExecuting(function (string $statement) use (&$hasRecorded): void {
+        if (! $hasRecorded && preg_match('/^insert .*webhook_encryption_conversions/', $statement) === 1) {
+            $hasRecorded = true;
+            DB::table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+        }
+    });
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutputToContain('refused because this database already completed its conversion')
+        ->assertFailed();
+    expect($hasRecorded)->toBeTrue()->and(storedCiphertexts())->toBe($stored);
+});
+
+it('keeps the rows a key rotation could rewrite once the conversion is recorded, even if another row fails', function (): void {
+    encryptedOutboundRows();
+    DB::table('webhook_deliveries')->update(['payload' => 'v2:corrupted']);
+    useEncryptionKeys($this->newKey, [$this->oldKey]);
+
+    $this->artisan('outbound:reencrypt')->doesntExpectOutputToContain('rolled back')->assertFailed();
+    expect(VersionedEncryptedCast::isCurrent(storedCiphertexts()['secret']))->toBeTrue();
+});
+
+it('records the conversion in the migration only when there is nothing to convert, and keeps it on rollback', function (): void {
+    $migration = require __DIR__.'/../../../../database/migrations/2026_12_26_000001_create_webhook_encryption_conversions_table.php';
+    $isRecorded = static fn (): bool => DB::table('webhook_encryption_conversions')->where('format', VersionedEncryptedCast::FORMAT_VERSION)->exists();
+    expect($isRecorded())->toBeTrue();
+
+    encryptedOutboundRows();
+    $current = storedCiphertexts();
+    reopenLegacyConversion();
+    $migration->up();
+    expect($isRecorded())->toBeTrue();
+
+    storeUnboundRows($this->oldKey);
+    $legacy = storedCiphertexts();
+    $migration->down();
+    $migration->up();
+    expect($isRecorded())->toBeTrue();
+
+    foreach (['headers' => 'webhook_endpoints', 'secret' => 'webhook_endpoint_secrets', 'payload' => 'webhook_deliveries'] as $legacyColumn => $legacyTable) {
+        foreach (['headers' => 'webhook_endpoints', 'secret' => 'webhook_endpoint_secrets', 'payload' => 'webhook_deliveries'] as $column => $table) {
+            DB::table($table)->update([$column => ($column === $legacyColumn ? $legacy : $current)[$column]]);
+        }
+
+        reopenLegacyConversion();
+        $migration->up();
+        expect($isRecorded())->toBeFalse();
+    }
+});
+
+it('refuses legacy rows and does not run while the record table is missing', function (): void {
+    encryptedOutboundRows();
+    storeUnboundRows($this->oldKey);
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    Schema::shouldReceive('hasTable')->with('webhook_encryption_conversions')->andReturnFalse();
+
+    expect(fn () => WebhookEndpointSecret::query()->sole()->secret)->toThrow(DecryptException::class, 'has not run the package migrations');
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('database: table webhook_encryption_conversions is missing (run the migrations).')
+        ->doesntExpectOutputToContain('Re-encrypted')
+        ->assertFailed();
 });

@@ -8,6 +8,8 @@ use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Encryption\Encrypter;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use JsonException;
 
@@ -34,7 +36,8 @@ use JsonException;
  * `v1`, the same envelope without the derived key, and a bare Laravel payload
  * (base64 never contains `:`), read with the host encrypter. Both are refused
  * unless `outbound.encryption.should_accept_legacy` is on, for the time an upgrade
- * needs to run `outbound:reencrypt`. Every write uses the current envelope.
+ * needs to run `outbound:reencrypt`, and for good once that conversion is
+ * recorded in the database. Every write uses the current envelope.
  *
  * @implements CastsAttributes<mixed, mixed>
  *
@@ -43,6 +46,9 @@ use JsonException;
 final class VersionedEncryptedCast implements CastsAttributes
 {
     public const string FORMAT_VERSION = 'v2';
+
+    /** Holds a row for {@see FORMAT_VERSION} once no legacy value is accepted any more. */
+    public const string CONVERSIONS_TABLE = 'webhook_encryption_conversions';
 
     private const string UNBOUND_FORMAT_VERSION = 'v1';
 
@@ -170,19 +176,26 @@ final class VersionedEncryptedCast implements CastsAttributes
 
     /**
      * Decrypt the current envelope, or a legacy format while the upgrade
-     * switch allows it.
+     * switch allows it and the conversion of this database is not recorded.
      *
      * @param  string  $rowContext  from {@see rowContext()}
+     * @param  bool|null  $isConversionOpen  the {@see isConversionOpen()} a caller that reads many rows already knows
      *
      * @throws DecryptException on a refused legacy format, an unknown format
      *                          version or cipher, a key id no configured key
      *                          matches, or a payload that does not authenticate
      *                          for this row; the message carries no value
      */
-    public static function decrypt(string $stored, string $rowContext): string
+    public static function decrypt(string $stored, string $rowContext, ?bool $isConversionOpen = null): string
     {
-        if (self::isLegacy($stored) && config('outbound.encryption.should_accept_legacy') !== true) {
-            throw new DecryptException('The stored value uses a legacy encryption format, which outbound.encryption.should_accept_legacy does not allow.');
+        if (self::isLegacy($stored)) {
+            if (config('outbound.encryption.should_accept_legacy') !== true) {
+                throw new DecryptException('The stored value uses a legacy encryption format, which outbound.encryption.should_accept_legacy does not allow.');
+            }
+
+            if (! ($isConversionOpen ?? self::isConversionOpen())) {
+                throw new DecryptException('The stored value uses a legacy encryption format, refused because this database completed its conversion (or has not run the package migrations).');
+            }
         }
 
         if (! str_contains($stored, ':')) {
@@ -215,6 +228,16 @@ final class VersionedEncryptedCast implements CastsAttributes
         }
 
         throw new DecryptException('No configured APP_KEY, APP_PREVIOUS_KEYS or OUTBOUND_PREVIOUS_KEYS entry matches the stored key id.');
+    }
+
+    /**
+     * Whether this database may still convert legacy values. Without the
+     * table nothing can record the conversion, so they are refused as well.
+     */
+    public static function isConversionOpen(): bool
+    {
+        return Schema::hasTable(self::CONVERSIONS_TABLE)
+            && ! DB::table(self::CONVERSIONS_TABLE)->useWritePdo()->where('format', self::FORMAT_VERSION)->exists();
     }
 
     /** Whether a stored value is in a format that is not tied to its row. */
