@@ -73,13 +73,20 @@ it('keeps subject operations within the database bind budget', function (string 
     erasureEndpoint();
     $template = erasureDelivery('msg_template', $subjectPublicId)->getRawOriginal();
     unset($template['id']);
+    $encryptedCopy = static function (int $number) use ($template): array {
+        $publicId = (string) Str::uuid();
+
+        return [
+            ...$template, 'public_id' => $publicId, 'event_id' => "msg_{$number}",
+            'payload' => (new WebhookDelivery)->forceFill(['public_id' => $publicId, 'endpoint_id' => $template['endpoint_id']])->usePayload('{}')->getAttributes()['payload'],
+            'payload_hash' => 'sha256:'.hash('sha256', '{}'),
+        ];
+    };
     $bindLimit = 1_000;
     $deliveryCount = $bindLimit + 1;
 
     foreach (array_chunk(range(1, $deliveryCount - 1), 25) as $numbers) {
-        DB::table('webhook_deliveries')->insert(array_map(static fn (int $number): array => [
-            ...$template, 'public_id' => (string) Str::uuid(), 'event_id' => "msg_{$number}",
-        ], $numbers));
+        DB::table('webhook_deliveries')->insert(array_map($encryptedCopy, $numbers));
     }
 
     $attempt = [

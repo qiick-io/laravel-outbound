@@ -58,6 +58,10 @@ it('merges the package defaults into the outbound config', function (): void {
         'migrations' => [
             'load' => true,
         ],
+        'encryption' => [
+            'previous_keys' => null,
+            'should_accept_legacy' => false,
+        ],
         'ssrf' => [
             'allow_private_hosts' => false,
             'https_only' => true,
@@ -530,6 +534,7 @@ it('refuses a malformed boolean or integer variable instead of casting it', func
 })->with([
     // A cast would read this typo as true and open private hosts.
     'a boolean typo' => ['OUTBOUND_ALLOW_PRIVATE_HOSTS', 'flase', 'outbound.ssrf.allow_private_hosts must be true or false.'],
+    'the legacy encryption switch' => ['OUTBOUND_ACCEPT_LEGACY_ENCRYPTION', 'flase', 'outbound.encryption.should_accept_legacy must be true or false.'],
     'an integer in words' => ['OUTBOUND_TIMEOUT_SECONDS', 'ten', 'outbound.http.timeout_seconds must be an integer.'],
     'a boolean as an integer' => ['OUTBOUND_TIMEOUT_SECONDS', 'true', 'outbound.http.timeout_seconds must be an integer.'],
     'null as a boolean' => ['OUTBOUND_HTTPS_ONLY', 'null', 'outbound.ssrf.https_only must be true or false.'],

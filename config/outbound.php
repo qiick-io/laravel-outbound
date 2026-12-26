@@ -46,6 +46,13 @@ return [
          */
         'previous_keys' => env('OUTBOUND_PREVIOUS_KEYS'),
 
+        /*
+         * Temporary switch for an upgrade: columns written up to 1.0.0-rc.5
+         * are not tied to their row, so they are refused by default. Turn it
+         * on only while `outbound:reencrypt` rewrites them (UPGRADING.md).
+         */
+        'should_accept_legacy' => $boolean(env('OUTBOUND_ACCEPT_LEGACY_ENCRYPTION', false)),
+
     ],
 
     'ssrf' => [

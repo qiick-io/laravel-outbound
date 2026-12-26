@@ -166,10 +166,63 @@ around `PinnedHttpClient::send()` can drop it: an error response over
 `OutboundHttpException`. An endpoint that answers this way can now be disabled
 automatically.
 
-## HTTP request options
+## To 1.0.0-rc.6
 
-This applies to the release after `1.0.0-rc.5`. No database migration is
-required.
+**Every installation must stop its queue workers, deploy, run
+`php artisan outbound:reencrypt`, then restart the workers.** Workers still on
+`1.0.0-rc.5` cannot read the new rows. The command needs a temporary
+environment variable: follow the steps below in order.
+
+### Encrypted columns
+
+No database migration is required, but the rows you already have must be
+re-encrypted once.
+
+Endpoint secrets, endpoint headers and delivery bodies are now encrypted for
+the row they are stored in. Values written by `1.0.0-rc.5` or earlier are
+refused until `outbound:reencrypt` has rewritten them, in place.
+
+1. Back up the database and keep `APP_KEY` with the backup. Earlier versions
+   cannot read the new format, so a rollback after this point needs the backup.
+2. Stop the queue workers and the delivery workers, and put the application in
+   maintenance mode (`php artisan down` also stops the scheduled worker). Web
+   and worker processes must not run different versions of the package.
+3. Run `composer update qiick/laravel-outbound`, deploy, set
+   `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true` and rebuild the configuration
+   cache.
+4. Run `php artisan outbound:reencrypt --dry-run`, then
+   `php artisan outbound:reencrypt`. It can be repeated, and it leaves a row
+   it cannot process unchanged, names its table and column and exits `1`.
+   A body that does not match its `payload_hash`, a secret without a valid
+   `whsec_` value and headers that are not a map of strings are never rewritten
+   or sent: find out how they got there, then replace or clear the value.
+5. Remove the variable, rebuild the configuration cache and run
+   `php artisan outbound:check`. It fails while a legacy row is left, and
+   while the variable is still set after the last one is gone.
+6. Restart the workers and leave maintenance mode.
+
+Beyond these checks, the command cannot tell whether an old value belongs
+to its row. If someone else may have written to the database, do not
+re-encrypt: replace each secret with `SecretRotator::rotate()` and a grace
+period of 0, enter the headers again and dispatch the pending events again.
+
+If you upgraded without these steps, no body is lost. Attempts are refused and
+count towards the retry limit. Follow the steps from 2, then send exhausted
+deliveries again with `redeliverRange()`, within the payload retention.
+
+Restoring a backup from before the upgrade needs steps 2 to 6 again.
+
+In your code:
+
+- Select `public_id` with `headers`, and `public_id` and `endpoint_id` with
+  `secret` or `payload`. Without them, reading the column throws
+  `DecryptException`.
+- Write these columns through the models. A ciphertext copied to another row
+  with a raw query or a seeder does not decrypt there. `replicate()` works.
+- A delivery is refused, and an export throws, when `payload_hash` does not
+  match the body. `usePayload()` sets both.
+
+### HTTP request options
 
 - `timeoutSeconds`, `connectTimeoutSeconds` and `maxResponseBytes` of
   `HttpRequestOptions` now default to null, which means the client's
