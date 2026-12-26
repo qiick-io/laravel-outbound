@@ -95,8 +95,8 @@ final readonly class OutboundExporter
                     'next_attempt_trigger', 'redelivery_requests', 'last_attempt_at', 'delivered_at',
                     'last_http_status', 'last_error', 'payload', 'payload_bytes', 'payload_expires_at', 'trigger',
                     'subject_public_id', 'metadata', 'created_at', 'updated_at',
-                    // Selected to attribute a reference row, never exported.
-                    'next_attempt_triggered_by', 'claimed_triggered_by',
+                    // Selected to attribute a reference row or to verify the body, never exported.
+                    'next_attempt_triggered_by', 'claimed_triggered_by', 'endpoint_id', 'payload_hash',
                 ],
                 'integers' => ['attempts_count', 'max_attempts', 'redelivery_requests', 'last_http_status', 'payload_bytes'],
                 'instants' => [
@@ -437,9 +437,9 @@ final readonly class OutboundExporter
             }
 
             $row = $this->row($delivery, $store);
-            unset($row['next_attempt_triggered_by'], $row['claimed_triggered_by']);
+            unset($row['next_attempt_triggered_by'], $row['claimed_triggered_by'], $row['endpoint_id'], $row['payload_hash']);
             $row['subject_public_id'] = strtolower($this->identifier($delivery->subject_public_id ?? null));
-            $row['payload'] = $this->decryptPayload($delivery->payload ?? null);
+            $row['payload'] = $this->decryptPayload($delivery);
             yield $row;
         }
     }
@@ -608,11 +608,14 @@ final readonly class OutboundExporter
     }
 
     /**
-     * @throws RuntimeException when the stored body is not encrypted text or cannot be decrypted;
-     *                          the message carries no body or ciphertext
+     * @throws RuntimeException when the stored body is not encrypted text, cannot be decrypted
+     *                          for this row or does not match its digest; the message carries
+     *                          no body or ciphertext
      */
-    private function decryptPayload(mixed $ciphertext): ?string
+    private function decryptPayload(stdClass $delivery): ?string
     {
+        $ciphertext = $delivery->payload ?? null;
+
         if ($ciphertext === null) {
             return null;
         }
@@ -622,12 +625,19 @@ final readonly class OutboundExporter
         }
 
         try {
-            // The model's cast, so legacy and versioned envelopes both read.
-            return VersionedEncryptedCast::decrypt($ciphertext);
+            // The model's cast, so the export reads exactly what a send would.
+            $rawBody = VersionedEncryptedCast::decrypt($ciphertext, VersionedEncryptedCast::rowContext('webhook_deliveries', 'payload', (array) $delivery));
+            $isStoredBody = (new WebhookDelivery)->forceFill(['payload_hash' => $delivery->payload_hash ?? null])->payloadMatches($rawBody);
         } catch (Throwable) {
             // The framework's message can quote the stored value.
             throw new RuntimeException('Outbound export could not decrypt a delivery payload.');
         }
+
+        if (! $isStoredBody) {
+            throw new RuntimeException('Outbound export found a delivery payload that does not match its digest.');
+        }
+
+        return $rawBody;
     }
 
     /**

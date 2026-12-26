@@ -608,17 +608,17 @@ it('allows a response body exactly at max_response_bytes', function (): void {
     expect(strlen($response->body()))->toBe(50);
 });
 
-it('skips the size check when maxResponseBytes is null', function (): void {
-    Http::fake(['https://example.test/' => Http::response(str_repeat('a', 200), 200)]);
+it('lets a call raise the size limit when the client has no ceiling', function (): void {
+    Http::fake(['https://example.test/' => Http::response(str_repeat('a', 1_048_577), 200)]);
 
     $response = pinnedClient(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]))->send(
         'GET',
         'https://example.test/',
         noopConfigure(),
-        new HttpRequestOptions(maxResponseBytes: null),
+        new HttpRequestOptions(maxResponseBytes: 1_048_577),
     );
 
-    expect(strlen($response->body()))->toBe(200);
+    expect(strlen($response->body()))->toBe(1_048_577);
 });
 
 it('refuses https to http redirect downgrades', function (): void {

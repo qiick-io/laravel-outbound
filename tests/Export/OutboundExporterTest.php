@@ -261,6 +261,24 @@ it('includes soft-deleted endpoints and deliveries about the person', function (
         ->and($result['webhook_deliveries']['rows'][0]['payload'])->toBe('{}');
 });
 
+it('refuses to export a body moved from another place or without its own digest', function (string $change, string $message): void {
+    $person = exportMakePerson();
+    $endpoint = exportSeedEndpoint($person);
+    $delivery = exportSeedDelivery($endpoint, $person, '{}');
+    $otherDelivery = exportSeedDelivery($endpoint, exportMakePerson(), '{"name":"Somebody else"}');
+    DB::table('webhook_deliveries')->where('id', $delivery->id)->update(match ($change) {
+        'body and digest of another row' => (array) DB::table('webhook_deliveries')->where('id', $otherDelivery->id)->first(['payload', 'payload_hash']),
+        'missing digest' => ['payload_hash' => null],
+        'digest of another body' => ['payload_hash' => hash('sha256', 'x')],
+    });
+
+    expect(fn () => $this->exporter->export($person->userId, $person->userPublicId))->toThrow(RuntimeException::class, $message);
+})->with([
+    ['body and digest of another row', 'Outbound export could not decrypt a delivery payload.'],
+    ['missing digest', 'Outbound export found a delivery payload that does not match its digest.'],
+    ['digest of another body', 'Outbound export found a delivery payload that does not match its digest.'],
+]);
+
 it('keeps a nested payload body as JSON text', function (): void {
     $person = exportMakePerson();
     $endpoint = exportSeedEndpoint($person);

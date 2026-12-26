@@ -16,5 +16,7 @@ final readonly class OutboundHttpLimits
         public int $maxTimeoutSeconds = 60,
         public int $maxConnectTimeoutSeconds = 30,
         public int $totalDeadlineSeconds = 30,
+        /** Null leaves the size to each call; the Laravel binding sets it. */
+        public ?int $maxResponseBytes = null,
     ) {}
 }

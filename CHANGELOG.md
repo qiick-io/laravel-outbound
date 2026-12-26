@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.6] - 2026-12-26
+
+### Changed
+
+- **Browser URL check.** `RemoteUrlGuard::assertBrowserUrlIsSafe()` now refuses a host that is not a host name or an IP literal, as `authorize()` already did: for example a host with a backslash or a space, which PHP and a browser read as two different hosts. The host allowlist and the port policy of `UrlGuardOptions` still apply to `authorize()` only.
+
+- **HTTP request options.** A timeout or response size that `HttpRequestOptions` does not name now uses the configured `outbound.http` value instead of a fixed 5 s, 3 s and 1 MiB. `outbound.http.max_response_bytes` is also a ceiling: a call that asks for more throws `InvalidArgumentException` before anything is sent.
+
+- **Support policy.** `SECURITY.md` says how long a major version is supported. The current major version gets every fix. The previous one gets security fixes for 6 months after the next one ships, and never past the end of security support of the newest Laravel version it supports. New Laravel versions are added in minor releases.
+
+### Security
+
+- **Encryption at rest.** Endpoint secrets, endpoint headers and delivery bodies are now encrypted for the row, column and endpoint they belong to, and a body is sent or exported only when it matches the digest stored at dispatch. Values in the earlier formats are refused until they are re-encrypted. `outbound:check` fails while any are left.
+
+### Upgrade notes
+
+- **Every installation must do this.** Stop the queue workers, deploy, run `php artisan outbound:reencrypt` once with `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true`, remove the variable and restart the workers. Workers still on `1.0.0-rc.5` cannot read the new rows, and without the command pending deliveries are refused. Follow [UPGRADING](UPGRADING.md#encrypted-columns).
+
+- Raise `OUTBOUND_MAX_RESPONSE_BYTES` if one of your calls needs more than its value (1 MiB by default). `maxResponseBytes: null` no longer removes the limit. See [UPGRADING](UPGRADING.md#http-request-options).
+
 ## [1.0.0-rc.5] - 2026-12-25
 
 ### Added
@@ -763,7 +783,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.5...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.6...develop
+[1.0.0-rc.6]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.2...v1.0.0-rc.3

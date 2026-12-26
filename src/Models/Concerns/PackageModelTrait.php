@@ -8,6 +8,7 @@ use Carbon\CarbonInterface;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Support\Facades\Date;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 
 /**
  * Shared rules of the package's webhook models.
@@ -21,6 +22,9 @@ use Illuminate\Support\Facades\Date;
  *   written by the package itself or through a dedicated model method.
  * - A new instance starts with the table's column defaults, so it reads like
  *   a stored row before it is saved or refreshed.
+ * - Encrypted columns are readable only together with the row's `public_id`
+ *   and endpoint ({@see VersionedEncryptedCast}), so the id exists before the
+ *   first of them is set, and they are encrypted again when either changes.
  * - Every date is stored and read as UTC, whatever `app.timezone` says
  *   (every package timestamp is UTC). The columns carry no time zone, so
  *   a local wall clock would move a grace period or a retry by an hour at
@@ -78,6 +82,70 @@ trait PackageModelTrait
     public function getRouteKeyName(): string
     {
         return 'public_id';
+    }
+
+    /**
+     * @param  string  $key
+     * @param  mixed  $value
+     */
+    public function setAttribute($key, $value): mixed
+    {
+        if (! in_array($key, VersionedEncryptedCast::contextColumns($this->getTable()), true)) {
+            if (! $this->exists && in_array($key, $this->encryptedColumns(), true)) {
+                $this->setUniqueIds();
+            }
+
+            return parent::setAttribute($key, $value);
+        }
+
+        $decryptedValues = [];
+
+        // Without a public id there is only the raw ciphertext of a replicated row, which replicate() handles.
+        if (isset($this->attributes['public_id']) && ($this->attributes[$key] ?? null) !== $value) {
+            foreach ($this->encryptedColumns() as $column) {
+                if (isset($this->attributes[$column])) {
+                    $decryptedValues[$column] = $this->getAttribute($column);
+                }
+            }
+        }
+
+        parent::setAttribute($key, $value);
+
+        foreach ($decryptedValues as $column => $decryptedValue) {
+            parent::setAttribute($column, $decryptedValue);
+        }
+
+        return $this;
+    }
+
+    /**
+     * The copy gets its own `public_id`, so the copied ciphertext would not be
+     * readable there. A value a `replicating` listener set is kept.
+     *
+     * @param  array<int, string>|null  $except
+     */
+    public function replicate(?array $except = null): static
+    {
+        $copy = parent::replicate($except);
+
+        foreach ($this->encryptedColumns() as $column) {
+            if (isset($copy->attributes[$column]) && $copy->attributes[$column] === ($this->attributes[$column] ?? null)) {
+                $copy->setAttribute($column, $this->getAttribute($column));
+            }
+        }
+
+        return $copy;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function encryptedColumns(): array
+    {
+        return array_keys(array_filter(
+            $this->getCasts(),
+            static fn (mixed $cast): bool => is_string($cast) && str_starts_with($cast, VersionedEncryptedCast::class),
+        ));
     }
 
     /**

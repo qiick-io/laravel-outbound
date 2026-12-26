@@ -75,8 +75,15 @@ rotating a secret, the product's policy must authorize the action against the
 endpoint's current `organisation_id` and any finer product scope.
 
 Encrypted columns protect confidentiality and integrity under the application
-key. The database is trusted to keep each encrypted value associated with its
-row. Endpoint URLs are stored in plaintext. Put credentials in encrypted
+key. A value is bound to its table, its column, the `public_id` of its row and,
+for a signing secret or a delivery body, the `endpoint_id`: it does not decrypt
+once one of them differs. A delivery body is sent or exported only when it
+matches the digest stored at dispatch. Plaintext columns are not authenticated,
+these identifiers included. Whoever can write to `webhook_endpoints` decides
+where an endpoint's deliveries go, with their headers, bodies and signatures,
+and which events it receives. Restrict write access to the database.
+
+Endpoint URLs are stored in plaintext. Put credentials in encrypted
 endpoint headers. DNS resolution uses the deployment's resolver, whose latency
 can exceed the configured HTTP deadline. If resolution outlasts the delivery's
 lease, the worker refuses the send and backs off when it still owns the claim.
@@ -135,8 +142,10 @@ $destination = $guard->authorize('https://example.test/hook');
 // $destination->guzzleCurlOptions() → CURLOPT_CONNECT_TO pin only
 ```
 
-`assertBrowserUrlIsSafe()` checks URL shape, scheme and credentials for
-browser redirects. Both guard entry points refuse raw ASCII control characters.
+`assertBrowserUrlIsSafe()` checks URL shape, host syntax, scheme and
+credentials for browser redirects. It does not apply the host allowlist or the
+port policy: compare the host yourself when a redirect must stay on known hosts.
+Both guard entry points refuse raw ASCII control characters.
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
@@ -180,9 +189,12 @@ Content-Type). It never sees Laravel's `PendingRequest`, so it cannot change
 the URI, timeouts, proxy, pin, redirects, verify, or stream. Transport settings
 are re-applied by wrapping the curl handler.
 
-Omitting request options uses the container's `outbound.http.timeout_seconds`,
-`connect_timeout_seconds` and `max_response_bytes` settings. Pass options to
-choose per-call values within the transport ceilings. Redirects require both
+A timeout or size you do not name in the options, or a call without options,
+uses the container's `outbound.http.timeout_seconds`,
+`connect_timeout_seconds` and `max_response_bytes`. A call may choose other
+values up to `max_timeout_seconds`, `max_connect_timeout_seconds` and
+`max_response_bytes`; a higher one throws `InvalidArgumentException` before
+anything is sent. Redirects require both
 `followRedirects: true` and an explicit, positive `maxRedirects`.
 
 Transport never auto-follows. When redirect following is on, each `Location` is
@@ -193,8 +205,8 @@ Content-Type (when a body is kept) are forwarded. Caller query values apply to
 the first hop only. `OutboundRequest` refuses Host / X-Host / X-Original-Host and routing headers (`X-Forwarded-*`, `Forwarded`, `X-Original-URL`, `X-Rewrite-URL`). The
 client uses a private HTTP factory so shared `Http::globalOptions(['handler'])`
 cannot bypass the pin. Environment proxies are disabled so they cannot bypass
-CONNECT_TO. Timeout caps and the total redirect deadline come from
-`outbound.http.*` config and cannot be raised per call.
+CONNECT_TO. The timeout caps, the response size and the total redirect deadline
+come from `outbound.http.*` config and cannot be raised per call.
 
 A transport failure throws `OutboundHttpException` with a fixed message and
 `transportErrorKind()`: `timeout` (curl or the chain deadline), `tls`, `dns`
@@ -862,16 +874,28 @@ change needs no table migration and old rows keep reading during the move:
 
 | Column | Stored as |
 | --- | --- |
-| `webhook_endpoint_secrets.secret`, `webhook_endpoints.headers`, `webhook_deliveries.payload` | `v1:<cipher>:<key id>:<Laravel payload>` |
+| `webhook_endpoint_secrets.secret`, `webhook_endpoints.headers`, `webhook_deliveries.payload` | `v2:<cipher>:<key id>:<Laravel payload>` |
 | `webhook_deliveries.payload_hash` | `sha256:<hex>` (`VARCHAR(160)`) |
 
-`v1` is the envelope version, `<cipher>` the `app.cipher` the row was written
+`v2` is the envelope version, `<cipher>` the `app.cipher` the row was written
 with, and `<key id>` a 16-hex one-way fingerprint of the `APP_KEY` that wrote
 it. Reads pick the key from `APP_KEY` and `APP_PREVIOUS_KEYS` by that id and
 the cipher from the row, so both a key rotation and an `app.cipher` change
-leave old rows readable. A value without the envelope is a bare Laravel
-payload from before it, read with `app.cipher`, `APP_KEY` and
-`APP_PREVIOUS_KEYS`; a bare 64-hex `payload_hash` is a SHA-256. An unknown
+leave old rows readable. The payload is encrypted under a key derived from that
+`APP_KEY` with HKDF for the table, the column, the row's `public_id` and, in
+`webhook_endpoint_secrets` and `webhook_deliveries`, its `endpoint_id`. Load
+these columns whenever you select an encrypted one, and write encrypted columns
+through the models: a ciphertext copied to a row with another `public_id` or
+endpoint does not decrypt there.
+
+The `v1` envelope of `1.0.0-rc.1` to `rc.5` and the bare Laravel payload before
+it are not tied to a row. They are refused (`DecryptException`) unless
+`outbound.encryption.should_accept_legacy` is on, which is meant only for the
+[upgrade](UPGRADING.md#encrypted-columns). `outbound:check` fails while such
+rows are stored and the switch is off, and also when the switch is still on
+with no such row left. In between, while the upgrade runs, it warns.
+
+A bare 64-hex `payload_hash` is a SHA-256. An unknown
 envelope version, cipher or digest algorithm, or a key id that no configured
 key matches, fails closed (`DecryptException` / `UnexpectedValueException`).
 
@@ -880,20 +904,20 @@ key matches, fails closed (`DecryptException` / `UnexpectedValueException`).
 1. Move the old key into `APP_PREVIOUS_KEYS` and set the new `APP_KEY`;
    deploy. New writes use the new key, old rows still read.
 2. `php artisan outbound:reencrypt --dry-run` counts the rows still under an
-   old key, cipher or the bare legacy format; `php artisan outbound:reencrypt`
+   old key or cipher; `php artisan outbound:reencrypt`
    rewrites them (only a row still holding the value it read, so a concurrent
    write is never overwritten). It decrypts every row, current ones included,
    and exits `1` and names the table and column, never a value, when a row
-   cannot be decrypted. A delivery whose body no longer decrypts is refused
-   and reported to the exception handler, never sent.
+   cannot be decrypted, is in a refused legacy format, holds a body that does
+   not match its `payload_hash`, or holds a legacy value that is no valid
+   secret or header map. A delivery whose body no longer decrypts
+   is refused and reported to the exception handler, never sent.
 3. Once a second dry run reports `0` everywhere, drop the old key from
    `APP_PREVIOUS_KEYS`. A database backup taken before step 2 still needs the
    old key to be restored: keep it with the backup.
 
-**Changing `app.cipher`:** run `outbound:reencrypt` first so no bare legacy
-payload is left (a bare payload names no cipher and is read with the current
-`app.cipher`), then change the cipher (with a key of the length it needs) and run
-`outbound:reencrypt` again. When the key changes too, keep the old key in
+**Changing `app.cipher`:** change the cipher (with a key of the length it needs)
+and run `outbound:reencrypt`. When the key changes too, keep the old key in
 `APP_PREVIOUS_KEYS` if it has the length the new cipher needs; for a change of
 key size (AES-256 to AES-128 or back), Laravel refuses it there, so put it in
 `OUTBOUND_PREVIOUS_KEYS` (comma-separated, `base64:` as in `APP_KEY`) instead,
@@ -919,6 +943,7 @@ first release candidate.
 | --- | --- | --- |
 | `outbound.migrations.load` | `OUTBOUND_MIGRATIONS_LOAD` | `true` |
 | `outbound.encryption.previous_keys` | `OUTBOUND_PREVIOUS_KEYS` | `null` |
+| `outbound.encryption.should_accept_legacy` | `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` | `false` (upgrade only) |
 | `outbound.ssrf.allow_private_hosts` | `OUTBOUND_ALLOW_PRIVATE_HOSTS` | `false` |
 | `outbound.ssrf.https_only` | `OUTBOUND_HTTPS_ONLY` | `true` |
 | `outbound.http.timeout_seconds` | `OUTBOUND_TIMEOUT_SECONDS` | `5` |

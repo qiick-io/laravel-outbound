@@ -334,12 +334,20 @@ it('preserves pending beta.5 deliveries after a product-owned schema upgrade', f
         });
     }
 
+    $this->artisan('outbound:check')
+        ->expectsOutputToContain('webhook_deliveries.payload holds rows in a legacy encryption format')
+        ->assertFailed();
+    config()->set('outbound.encryption.should_accept_legacy', true);
     $this->artisan('outbound:check')->assertSuccessful();
 
     expect(array_map($readRows, $tableNames))->toEqual($betaRows)
         ->and($delivery->refresh()->organisation_id)->toBeNull()
         ->and($endpoint->refresh()->organisation_id)->toBeNull()
         ->and($legacyEndpoint->refresh()->getRawOriginal('legacy_profile'))->toBe('product-legacy');
+
+    $this->artisan('outbound:reencrypt')->assertSuccessful();
+    config()->set('outbound.encryption.should_accept_legacy', false);
+    $this->artisan('outbound:check')->assertSuccessful();
 
     expect(coordinator()->work(1))->toBe(1)
         ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
@@ -1427,6 +1435,78 @@ it('refuses and reports a delivery whose stored body no longer decrypts, and sen
         ->and($reported)->toHaveCount(1)
         ->and($reported[0])->toBeInstanceOf(DecryptException::class);
 });
+
+it('never sends a value that was encrypted for another place', function (string $source, bool $isLegacyAccepted): void {
+    config()->set('outbound.encryption.should_accept_legacy', $isLegacyAccepted);
+    $otherEndpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive', 'headers' => ['Authorization' => 'Bearer OTHER']], eventTypes: ['other']);
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    $movedValue = match ($source) {
+        'signing secret of another endpoint' => DB::table('webhook_endpoint_secrets')->where('endpoint_id', $otherEndpoint->id)->value('secret'),
+        'headers of another endpoint' => DB::table('webhook_endpoints')->where('id', $otherEndpoint->id)->value('headers'),
+        'value of the application' => Crypt::encryptString('application secret'),
+    };
+    expect($movedValue)->toBeString();
+    DB::table('webhook_deliveries')->update(['payload' => $movedValue]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and(onlyDelivery()->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused);
+})->with(['signing secret of another endpoint', 'headers of another endpoint', 'value of the application'])->with(['legacy refused' => false, 'legacy accepted' => true]);
+
+it('never sends the headers or the body of another row', function (): void {
+    $otherEndpoint = deliveryEndpoint(['headers' => ['Authorization' => 'Bearer OTHER']], eventTypes: ['other']);
+    $endpoint = deliveryEndpoint();
+    [$delivery] = coordinator()->dispatch(invoicePaidMessage('msg_1'))->all();
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['headers' => DB::table('webhook_endpoints')->where('id', $otherEndpoint->id)->value('headers')]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and($delivery->attempts()->sole()->error_code)->toBe('internal_error');
+
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['headers' => null]);
+    [$otherDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_2'))->all();
+    // The digest is moved along with the body, so only the row binding can refuse it.
+    DB::table('webhook_deliveries')->where('id', $otherDelivery->id)
+        ->update((array) DB::table('webhook_deliveries')->where('id', $delivery->id)->first(['payload', 'payload_hash']));
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and($otherDelivery->attempts()->sole()->error_code)->toBe('internal_error');
+});
+
+it('neither signs with a secret nor sends a delivery that was handed to another endpoint', function (string $table): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    // Subscribed to nothing and without a secret, so the moved secret is its only one.
+    $otherEndpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive'], eventTypes: ['other'], hasSecret: $table === 'webhook_deliveries');
+
+    if ($table === 'webhook_endpoint_secrets') {
+        WebhookDelivery::query()->delete();
+        coordinator()->dispatch(new WebhookMessage('msg_other', 'other', new DateTimeImmutable, ['a' => 1]));
+    }
+
+    DB::table($table)->update(['endpoint_id' => $otherEndpoint->id]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([]);
+    $attempt = onlyDelivery()->attempts()->sole();
+    expect($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
+        ->and($attempt->error_code)->toBe('internal_error');
+})->with(['webhook_endpoint_secrets', 'webhook_deliveries']);
+
+it('refuses a body without its own digest', function (?string $storedDigest): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    DB::table('webhook_deliveries')->update(['payload_hash' => $storedDigest]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([]);
+    $attempt = onlyDelivery()->attempts()->sole();
+    expect($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
+        ->and($attempt->error_code)->toBe('signing')
+        ->and($attempt->error_message)->toBe('Webhook delivery body does not match its stored digest.');
+})->with(['missing' => null, 'another body' => 'sha256:'.hash('sha256', 'another body')]);
 
 it('never sends a delivery twice when a second worker starts while the first is still sending', function (): void {
     $endpointNames = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];

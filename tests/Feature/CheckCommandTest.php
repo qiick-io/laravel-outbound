@@ -14,6 +14,8 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Models\WebhookDelivery;
+use Qiick\Outbound\Models\WebhookEndpoint;
 
 /*
  * Fleet convention F2: `outbound:check` validates what the boot cannot (the
@@ -52,6 +54,44 @@ it('warns about active outbound trust exceptions without blocking deployment', f
         'WARNING OUTBOUND_ALLOW_PRIVATE_HOSTS=true', 'WARNING OUTBOUND_HTTPS_ONLY=false',
     ],
 ]);
+
+it('fails on rows in a legacy encryption format, and only warns while the upgrade switch is on', function (): void {
+    $endpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']]);
+    $endpoint->save();
+    $this->artisan('outbound:check')->doesntExpectOutputToContain('LEGACY')->assertSuccessful();
+    $endpoint->secrets()->make()->forceFill(['secret' => 'whsec_x'])->save();
+    (new WebhookDelivery)->usePayload('{}')->forceFill([
+        'endpoint_id' => $endpoint->id, 'event_id' => 'msg_1', 'event_type' => 'a', 'occurred_at' => now(),
+        'payload_version' => '1', 'max_attempts' => 1, 'payload_expires_at' => now(),
+    ])->save();
+
+    foreach (['webhook_endpoints' => 'headers', 'webhook_endpoint_secrets' => 'secret', 'webhook_deliveries' => 'payload'] as $table => $column) {
+        $current = DB::table($table)->value($column);
+        DB::table($table)->update([$column => 'v1'.substr((string) $current, 2)]);
+        config()->set('outbound.encryption.should_accept_legacy', false);
+        $this->artisan('outbound:check')
+            ->expectsOutput("database: {$table}.{$column} holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.")
+            ->assertFailed();
+
+        config()->set('outbound.encryption.should_accept_legacy', true);
+        $this->artisan('outbound:check')
+            ->expectsOutput("WARNING OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true accepts encrypted values that are not tied to their row ({$table}.{$column}). Run outbound:reencrypt, then remove it.")
+            ->assertSuccessful();
+        DB::table($table)->update([$column => $current]);
+    }
+});
+
+it('fails when the legacy encryption switch is still on with no legacy rows left', function (bool $hasCurrentRow): void {
+    if ($hasCurrentRow) {
+        (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']])->save();
+    }
+
+    config()->set('outbound.encryption.should_accept_legacy', true);
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('outbound.encryption.should_accept_legacy: no legacy rows are left; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.')
+        ->assertFailed();
+})->with(['no rows' => false, 'current rows' => true]);
 
 it('flags former signing column types even after the tables are migrated', function (): void {
     Schema::table('webhook_endpoint_secrets', function (Blueprint $table): void {

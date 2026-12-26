@@ -645,15 +645,22 @@ final class WebhookDeliveryCoordinator
     }
 
     /**
-     * @throws WebhookException when the body is gone or the signer refuses
+     * @throws WebhookException when the body is gone, is not the one stored at
+     *                          dispatch, or the signer refuses
      */
     private function sign(WebhookDelivery $delivery, WebhookSigningSet $signingSet, int $webhookTimestamp): SignedWebhook
     {
-        if ($delivery->payload === null) {
+        $rawBody = $delivery->payload;
+
+        if ($rawBody === null) {
             throw new WebhookException('Webhook delivery body has been pruned.');
         }
 
-        return $this->signer->sign($delivery->event_id, $webhookTimestamp, $delivery->payload, $signingSet->secrets());
+        if (! $delivery->payloadMatches($rawBody)) {
+            throw new WebhookException('Webhook delivery body does not match its stored digest.');
+        }
+
+        return $this->signer->sign($delivery->event_id, $webhookTimestamp, $rawBody, $signingSet->secrets());
     }
 
     /**

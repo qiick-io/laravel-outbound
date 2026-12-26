@@ -46,6 +46,13 @@ return [
          */
         'previous_keys' => env('OUTBOUND_PREVIOUS_KEYS'),
 
+        /*
+         * Temporary switch for an upgrade: columns written up to 1.0.0-rc.5
+         * are not tied to their row, so they are refused by default. Turn it
+         * on only while `outbound:reencrypt` rewrites them (UPGRADING.md).
+         */
+        'should_accept_legacy' => $boolean(env('OUTBOUND_ACCEPT_LEGACY_ENCRYPTION', false)),
+
     ],
 
     'ssrf' => [
@@ -84,6 +91,10 @@ return [
          */
         'total_deadline_seconds' => $integer(env('OUTBOUND_TOTAL_DEADLINE_SECONDS', 30)),
 
+        /*
+         * The default and the cap for the response size: a call may ask for
+         * less, never for more.
+         */
         'max_response_bytes' => $integer(env('OUTBOUND_MAX_RESPONSE_BYTES', 1_048_576)),
 
         /*

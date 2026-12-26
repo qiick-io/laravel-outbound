@@ -11,6 +11,7 @@ use Illuminate\Database\Schema\Builder;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -57,7 +58,7 @@ final class CheckOutboundCommand extends Command
 
         // A failed database-backed cache query can abort the current
         // transaction on PostgreSQL. Inspect the schema before the probe.
-        $problems = [...$this->tableProblems(), ...$this->scopeColumnProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
+        $problems = [...$this->tableProblems(), ...$this->scopeColumnProblems(), ...$this->legacyEncryptionProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
 
         foreach ($problems as $problem) {
             $this->error($problem);
@@ -240,6 +241,40 @@ final class CheckOutboundCommand extends Command
         if (DatabaseDeliveryStore::isNumericEndpointColumn($scopeColumn)) {
             $this->info("outbound.webhooks.scope_column: {$endpoint->getTable()}.{$scopeColumn} is numeric, so dispatch() takes an integer scope, never a public id.");
         }
+
+        return [];
+    }
+
+    /**
+     * Rows from before the current envelope cannot be read until
+     * `outbound:reencrypt` has run, so their deliveries would fail. The upgrade
+     * switch that lets it read them is a warning only while there are any: left
+     * on after that, it would accept values moved into these columns.
+     *
+     * @return list<string>
+     */
+    private function legacyEncryptionProblems(): array
+    {
+        $legacyColumns = [];
+
+        foreach ([[new WebhookEndpointSecret, 'secret'], [new WebhookEndpoint, 'headers'], [new WebhookDelivery, 'payload']] as [$model, $column]) {
+            $table = $model->getTable();
+
+            if (Schema::connection($model->getConnectionName())->hasColumn($table, $column)
+                && $model->getConnection()->table($table)->whereNotNull($column)->where($column, 'not like', VersionedEncryptedCast::FORMAT_VERSION.':%')->exists()) {
+                $legacyColumns[] = "{$table}.{$column}";
+            }
+        }
+
+        if (config('outbound.encryption.should_accept_legacy') !== true) {
+            return array_map(static fn (string $column): string => "database: {$column} holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.", $legacyColumns);
+        }
+
+        if ($legacyColumns === []) {
+            return ['outbound.encryption.should_accept_legacy: no legacy rows are left; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.'];
+        }
+
+        $this->warn('WARNING OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true accepts encrypted values that are not tied to their row ('.implode(', ', $legacyColumns).'). Run outbound:reencrypt, then remove it.');
 
         return [];
     }
