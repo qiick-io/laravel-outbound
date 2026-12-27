@@ -43,6 +43,11 @@ use RuntimeException;
  */
 final class PinnedHttpClient
 {
+    private const NANOSECONDS_PER_SECOND = 1_000_000_000;
+
+    /** libcurl treats a sub-millisecond timeout rounded to zero as unlimited. */
+    private const MINIMUM_TRANSPORT_SECONDS = 0.001;
+
     /** @var (Closure(): float)|null */
     private ?Closure $clock = null;
 
@@ -124,18 +129,16 @@ final class PinnedHttpClient
         $currentMethod = strtoupper($method);
         $includeBody = $snapshot['body'] !== null;
         $hops = 0;
-        $deadlineAt = $this->now() + $this->limits->totalDeadlineSeconds;
+        $hasLookupDeadline = $options->totalDeadlineSeconds !== null;
+        $deadlineAt = $this->now() + min($options->totalDeadlineSeconds ?? $this->limits->totalDeadlineSeconds, $this->limits->totalDeadlineSeconds);
 
         while (true) {
-            $remaining = $deadlineAt - $this->now();
-
-            if ($remaining < 1.0) {
-                throw OutboundHttpException::forTransport(OutboundTransportErrorKindEnum::Timeout, 'Outbound request total deadline exceeded.');
-            }
+            $remaining = $this->remainingTime($deadlineAt, $hasLookupDeadline ? self::MINIMUM_TRANSPORT_SECONDS : 1.0);
 
             try {
-                $destination = $this->guard->authorize($currentUrl, $options->urlOptions);
+                $destination = $this->guard->authorizeWithin($currentUrl, $options->urlOptions, $hasLookupDeadline ? $remaining : null);
             } catch (UnsafeUrlException $unsafeUrl) {
+                $this->remainingTime($deadlineAt, self::MINIMUM_TRANSPORT_SECONDS);
                 // The host and the reason only: a path or a query can carry a token.
                 $this->events?->dispatch(new OutboundRequestBlockedEvent(RemoteUrlGuard::parseUrlBytes($currentUrl)['host'] ?? '', $unsafeUrl->getMessage()));
 
@@ -146,7 +149,9 @@ final class PinnedHttpClient
                 $beforeTransport();
             }
 
-            $hopTimeout = min($timeoutSeconds, max(1, (int) floor($remaining)));
+            $remaining = $this->remainingTime($deadlineAt, self::MINIMUM_TRANSPORT_SECONDS);
+            $wholeSeconds = floor($remaining);
+            $hopTimeout = min($timeoutSeconds, $remaining === $wholeSeconds || (! $hasLookupDeadline && $remaining >= 1.0) ? (int) $wholeSeconds : $remaining);
             $hopConnect = min($connectTimeoutSeconds, $hopTimeout);
 
             $response = $this->dispatch(
@@ -253,8 +258,8 @@ final class PinnedHttpClient
         #[\SensitiveParameter] AuthorizedDestination $destination,
         #[\SensitiveParameter] array $snapshot,
         bool $includeBody,
-        int $timeoutSeconds,
-        int $connectTimeoutSeconds,
+        int|float $timeoutSeconds,
+        int|float $connectTimeoutSeconds,
         int $maxResponseBytes,
     ): Response {
         $authorisedUrl = $this->urlWithQuery($destination->normalizedUrl, $snapshot['query']);
@@ -466,8 +471,8 @@ final class PinnedHttpClient
         #[\SensitiveParameter] string $authorisedUrl,
         #[\SensitiveParameter] AuthorizedDestination $destination,
         int $maxResponseBytes,
-        int $timeoutSeconds,
-        int $connectTimeoutSeconds,
+        int|float $timeoutSeconds,
+        int|float $connectTimeoutSeconds,
     ): callable {
         $inner = $this->transferHandler ?? new CurlHandler;
 
@@ -677,7 +682,18 @@ final class PinnedHttpClient
 
     private function now(): float
     {
-        return $this->clock === null ? microtime(true) : ($this->clock)();
+        return $this->clock === null ? hrtime(true) / self::NANOSECONDS_PER_SECOND : ($this->clock)();
+    }
+
+    private function remainingTime(float $deadlineAt, float $minimumSeconds): float
+    {
+        $remaining = $deadlineAt - $this->now();
+
+        if ($remaining < $minimumSeconds) {
+            throw OutboundHttpException::forTransport(OutboundTransportErrorKindEnum::Timeout, 'Outbound request total deadline exceeded.');
+        }
+
+        return $remaining;
     }
 
     /**

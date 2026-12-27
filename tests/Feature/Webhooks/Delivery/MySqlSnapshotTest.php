@@ -22,7 +22,8 @@ beforeEach(function (): void {
     $this->snapshotConnection = DB::connection('outbound_snapshot');
     $this->snapshotConnection->statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     $this->snapshotConnection->statement('SET SESSION innodb_lock_wait_timeout = 3');
-    $this->endpoint = WebhookEndpoint::query()->create(['url' => 'https://receiver.example/hook', 'max_concurrency' => 1]);
+    $this->endpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://receiver.example/hook', 'max_concurrency' => 1]);
+    $this->endpoint->save();
 });
 
 afterEach(function (): void {

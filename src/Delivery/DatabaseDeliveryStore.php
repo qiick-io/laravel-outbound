@@ -7,12 +7,17 @@ namespace Qiick\Outbound\Delivery;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\Query\JoinClause;
 use InvalidArgumentException;
+use Qiick\Outbound\Data\DeliveryCandidateData;
+use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
+use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookEndpointDisabledReasonEnum;
 use Qiick\Outbound\Enums\WebhookExhaustedReasonEnum;
 use Qiick\Outbound\Models\WebhookDelivery;
+use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Models\WebhookEndpointSecret;
 use Qiick\Outbound\Models\WebhookSubscription;
@@ -209,13 +214,12 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Ids of due, unleased deliveries of active endpoints, oldest first, at
-     * most each endpoint's concurrency per endpoint: one endpoint's backlog
-     * cannot fill the batch and starve every other endpoint (or tenant).
-     * Nothing is leased here; {@see claim()} leases each one just before its
-     * send.
+     * Interleave organisations before applying the run's attempt limit. A
+     * quiet organisation must have a candidate even when one older backlog
+     * spans many endpoints. Within an organisation, keep the oldest due first.
+     * Nothing is leased here; {@see claim()} still checks capacity and ownership.
      *
-     * @return list<int>
+     * @return list<DeliveryCandidateData>
      */
     public function dueCandidates(int $limit, int $defaultMaxConcurrency): array
     {
@@ -228,34 +232,90 @@ final class DatabaseDeliveryStore
             ->select('webhook_deliveries.endpoint_id')
             ->selectRaw('min(next_attempt_at) as oldest_due_at');
 
-        // A replica that has not seen a recent lease would give its slot to
-        // another candidate and could crowd a free endpoint out of the batch.
-        $endpoints = WebhookEndpoint::onWriteConnection()
+        $dueEndpoints = WebhookEndpoint::query()
             ->joinSub($endpointsWithDueDeliveries, 'due', 'due.endpoint_id', '=', 'webhook_endpoints.id')
             ->where('webhook_endpoints.is_active', true)
-            ->orderBy('due.oldest_due_at')
+            ->select('webhook_endpoints.*', 'due.oldest_due_at')
+            ->withCount(['deliveries as active_lease_count' => fn (Builder $deliveriesQuery): Builder => self::withActiveLease($deliveriesQuery, $now)]);
+
+        // Rank only endpoints that could contribute a candidate. An
+        // organisation with rate-limited or leased endpoints still gets its
+        // first turn through the next endpoint with capacity.
+        $requiredConcurrency = '(case when throttled_at is not null and active_lease_count > 0 then (active_lease_count + 1) * 2 else active_lease_count + 1 end)';
+        $rankedEndpoints = WebhookEndpoint::withoutGlobalScopes()
+            ->fromSub($dueEndpoints, 'webhook_endpoints')
+            ->whereRaw("$requiredConcurrency <= ? and (max_concurrency >= $requiredConcurrency or (max_concurrency is null and $requiredConcurrency <= ?))", [$this->maxConcurrency, $defaultMaxConcurrency])
+            ->where(static function (Builder $rateQuery) use ($now): void {
+                $rateQuery->whereNull('rate_limit_per_minute')
+                    ->orWhere('rate_limit_per_minute', '<=', 0)
+                    ->orWhereColumn('rate_limit_per_minute', '>', 'rate_window_attempts')
+                    ->orWhereNull('rate_window_started_at')
+                    ->orWhere('rate_window_started_at', '<=', $now->subMinute());
+            })
+            ->select('webhook_endpoints.*')
+            ->selectRaw('row_number() over (partition by organisation_id order by oldest_due_at, id) as organisation_turn');
+
+        // Rotate first turns across runs as well, including runs with limit 1.
+        // Consider endpoints whose backlog emptied on the previous turn.
+        $organisationActivity = WebhookEndpoint::withTrashed()
+            ->select('organisation_id')
+            ->selectRaw('max(case when last_failure_at is null or last_success_at > last_failure_at then last_success_at else last_failure_at end) as last_outcome_at')
+            ->groupBy('organisation_id');
+
+        // A replica that has not seen a recent lease could crowd a free
+        // endpoint out of the batch.
+        $endpoints = WebhookEndpoint::onWriteConnection()
+            ->fromSub($rankedEndpoints, 'webhook_endpoints')
+            ->withoutGlobalScopes()
+            ->leftJoinSub($organisationActivity, 'activity', static function (JoinClause $join): void {
+                $join->on('activity.organisation_id', '=', 'webhook_endpoints.organisation_id')
+                    ->orOn(static fn (JoinClause $join): JoinClause => $join->whereNull('activity.organisation_id')->whereNull('webhook_endpoints.organisation_id'));
+            })
+            ->orderBy('webhook_endpoints.organisation_turn')
+            ->orderByRaw('case when last_outcome_at is null then 0 else 1 end')
+            ->orderBy('activity.last_outcome_at')
+            ->orderBy('webhook_endpoints.oldest_due_at')
             ->orderBy('webhook_endpoints.id')
             ->select('webhook_endpoints.*')
-            ->withCount(['deliveries as active_lease_count' => fn (Builder $deliveriesQuery): Builder => self::withActiveLease($deliveriesQuery, $now)])
             ->lazy();
 
-        // Bound the scan by endpoints that contributed candidates.
-        $candidateBatches = $endpoints
-            ->map(fn (WebhookEndpoint $endpoint): Collection => $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency))
-            ->reject(static fn (Collection $deliveries): bool => $deliveries->isEmpty())
-            ->take($limit);
+        $deliveriesByOrganisation = [];
+        $contributingEndpoints = 0;
 
-        $orderedCandidates = [];
+        foreach ($endpoints as $endpoint) {
+            $deliveries = $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency);
 
-        foreach ($candidateBatches as $deliveries) {
-            array_push($orderedCandidates, ...$deliveries);
+            if ($deliveries->isEmpty()) {
+                continue;
+            }
+
+            $organisationKey = $endpoint->organisation_id ?? '';
+            $deliveriesByOrganisation[$organisationKey] ??= [];
+            array_push($deliveriesByOrganisation[$organisationKey], ...$deliveries);
+
+            if (++$contributingEndpoints >= $limit) {
+                break;
+            }
         }
 
-        // Oldest first across endpoints, the id breaking ties. The stored UTC
-        // "Y-m-d H:i:s" strings sort chronologically as they are.
-        usort($orderedCandidates, static fn (WebhookDelivery $first, WebhookDelivery $second): int => [$first->getRawOriginal('next_attempt_at'), $first->id] <=> [$second->getRawOriginal('next_attempt_at'), $second->id]);
+        $candidatesByTurn = [];
 
-        return array_map(static fn (WebhookDelivery $delivery): int => $delivery->id, array_slice($orderedCandidates, 0, $limit));
+        foreach ($deliveriesByOrganisation as $deliveries) {
+            usort($deliveries, static fn (WebhookDelivery $first, WebhookDelivery $second): int => [$first->getRawOriginal('next_attempt_at'), $first->id] <=> [$second->getRawOriginal('next_attempt_at'), $second->id]);
+
+            foreach ($deliveries as $turn => $delivery) {
+                $candidatesByTurn[$turn][] = new DeliveryCandidateData(
+                    $delivery->id,
+                    $delivery->endpoint_id,
+                    $delivery->organisation_id,
+                    $delivery->next_attempt_at?->getTimestamp() ?? $now->getTimestamp(),
+                );
+            }
+        }
+
+        ksort($candidatesByTurn);
+
+        return array_merge(...$candidatesByTurn);
     }
 
     /**
@@ -280,7 +340,7 @@ final class DatabaseDeliveryStore
             ->orderBy('next_attempt_at')
             ->orderBy('id')
             ->limit($candidateLimit)
-            ->get(['id', 'next_attempt_at']);
+            ->get(['id', 'endpoint_id', 'organisation_id', 'next_attempt_at']);
     }
 
     /**
@@ -418,7 +478,7 @@ final class DatabaseDeliveryStore
         $isRecorded = WebhookDelivery::query()->getConnection()->transaction(function () use ($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome, $shouldRequireLiveDelivery): bool {
             // Claims take the endpoint lock first. Match that order when
             // recording an attempt and updating the endpoint's streak.
-            WebhookEndpoint::withTrashed()->whereKey($delivery->endpoint_id)->lockForUpdate()->first(['id']);
+            $endpoint = WebhookEndpoint::withTrashed()->whereKey($delivery->endpoint_id)->lockForUpdate()->first(['id', 'consecutive_failures']);
 
             // A replacement sets a later deadline. Lock only if the lease
             // version still matches, even if its owner finished after expiry.
@@ -457,6 +517,16 @@ final class DatabaseDeliveryStore
             // the wire, so an unlinked asker is never written back.
             $attemptAttributes['triggered_by'] = $storedDelivery->claimed_triggered_by;
 
+            $httpStatus = $attemptAttributes['http_status'] ?? null;
+            $isOverloaded = $isReceiverOutcome && (
+                RetryPolicy::isOverloadStatus(is_int($httpStatus) ? $httpStatus : null)
+                || (
+                    ($attemptAttributes['error_code'] ?? null) === OutboundTransportErrorKindEnum::Timeout->value
+                    && ($endpoint->consecutive_failures ?? 0) > 0
+                    && $this->hasPreviousTimeout($delivery->endpoint_id)
+                )
+            );
+
             $storedDelivery->attempts()->make()->forceFill($attemptAttributes)->save();
             $storedDelivery->forceFill([
                 ...$deliveryChanges,
@@ -466,8 +536,7 @@ final class DatabaseDeliveryStore
             ])->save();
 
             if ($isReceiverOutcome) {
-                $httpStatus = $attemptAttributes['http_status'] ?? null;
-                $this->moveFailureStreak($delivery->endpoint_id, $isSuccess, is_int($httpStatus) ? $httpStatus : null);
+                $this->moveFailureStreak($delivery->endpoint_id, $isSuccess, $isOverloaded);
             }
 
             if ($redeliveryAskedMeanwhile && $askedTrigger !== null) {
@@ -823,11 +892,24 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * The streak the auto-disable policy reads: a success clears it, a
-     * failure extends it and keeps the time it started. An overload status
-     * also throttles the endpoint, until a success lifts it.
+     * Read under the endpoint lock before saving the new attempt. The attempt
+     * id reflects recording order even when parallel sends finish out of order.
      */
-    private function moveFailureStreak(int $endpointId, bool $isSuccess, ?int $httpStatus): void
+    private function hasPreviousTimeout(int $endpointId): bool
+    {
+        return WebhookDeliveryAttempt::onWriteConnection()
+            ->whereHas('delivery', static fn (Builder $deliveriesQuery): Builder => $deliveriesQuery->where('endpoint_id', $endpointId))
+            ->where('status', '!=', WebhookAttemptStatusEnum::Refused->value)
+            ->orderByDesc('id')
+            ->value('error_code') === OutboundTransportErrorKindEnum::Timeout->value;
+    }
+
+    /**
+     * The streak the auto-disable policy reads: a success clears it, a
+     * failure extends it and keeps the time it started. Overload also
+     * throttles the endpoint, until a success lifts it.
+     */
+    private function moveFailureStreak(int $endpointId, bool $isSuccess, bool $isOverloaded): void
     {
         $now = CarbonImmutable::now('UTC');
         $endpointQuery = WebhookEndpoint::withTrashed()->whereKey($endpointId);
@@ -840,7 +922,7 @@ final class DatabaseDeliveryStore
 
         $endpointQuery->clone()->increment('consecutive_failures', 1, [
             'last_failure_at' => $now,
-            ...(RetryPolicy::isOverloadStatus($httpStatus) ? ['throttled_at' => $now] : []),
+            ...($isOverloaded ? ['throttled_at' => $now] : []),
         ]);
         $endpointQuery->whereNull('failing_since')->update(['failing_since' => $now]);
     }
