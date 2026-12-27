@@ -862,9 +862,47 @@ it('refuses a legacy value when no new SQLite session can be opened', function (
         expect($reader->table('webhook_encryption_conversions')->exists())->toBeFalse();
         rename($databasePath, $databasePath.'-moved');
 
-        expect(fn () => VersionedEncryptedCast::decrypt($stored, 'row', $reader))->toThrow(DecryptException::class, 'completed its conversion');
+        expect(fn () => VersionedEncryptedCast::decrypt($stored, 'row', $reader))->toThrow(DecryptException::class, 'completed its conversion')
+            // A session that may write would have created an empty database here.
+            ->and(file_exists($databasePath))->toBeFalse();
     });
 });
+
+it('asks the write connection about the record when SQLite reads and writes use different files', function (string $readJournalMode): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $stored = unboundEnvelope($this->oldKey, 'x');
+
+    withSqliteWalSessions(function (Connection $reader, Connection $writer) use ($stored, $readJournalMode): void {
+        $writePath = (string) $writer->getConfig('database');
+        $readPath = $writePath.'-read';
+        touch($readPath);
+        config()->set('database.connections.outbound_split', [
+            'driver' => 'sqlite', 'prefix' => 'app_', 'busy_timeout' => 0,
+            'read' => ['database' => $readPath, 'journal_mode' => $readJournalMode],
+            'write' => ['database' => $writePath, 'journal_mode' => 'wal'],
+        ]);
+        $split = DB::connection('outbound_split');
+
+        try {
+            // The file for reads has the table and will never have the record.
+            $split->getReadPdo()->exec('create table app_webhook_encryption_conversions (format varchar primary key, completed_at datetime)');
+            expect($split->scalar('pragma journal_mode'))->toBe($readJournalMode)
+                ->and($split->scalar('pragma journal_mode', useReadPdo: false))->toBe('wal');
+
+            // An unfinished read keeps the write connection on its snapshot, without a transaction that would route every read there.
+            $openRead = $split->getPdo()->query('select name from sqlite_master');
+            $openRead->fetch();
+            expect(VersionedEncryptedCast::decrypt($stored, 'row', $split))->toBe('x');
+
+            $writer->table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+            expect($split->table('webhook_encryption_conversions')->useWritePdo()->exists())->toBeFalse()
+                ->and(fn () => VersionedEncryptedCast::decrypt($stored, 'row', $split))->toThrow(DecryptException::class, 'completed its conversion');
+        } finally {
+            $openRead = null;
+            DB::purge('outbound_split');
+        }
+    });
+})->with(['other journal mode' => 'delete', 'other file' => 'wal']);
 
 it('exports legacy bodies without a write or a write lock on SQLite, up to the conversion', function (): void {
     config(['outbound.encryption.should_accept_legacy' => true]);
@@ -899,7 +937,7 @@ it('reads the record of a server database outside the snapshot, or refuses', fun
     config(['outbound.encryption.should_accept_legacy' => true]);
     $connection = Mockery::mock(($driver === 'pgsql' ? PostgresConnection::class : MySqlConnection::class).'[getSchemaBuilder,scalar,select]', [static fn () => null, '', '', ['driver' => $driver]]);
     $connection->shouldReceive('getSchemaBuilder->hasTable')->andReturnTrue();
-    $connection->shouldReceive('scalar')->with('show transaction_isolation')->andReturn($isolationLevel);
+    $connection->shouldReceive('scalar')->with('show transaction_isolation', [], false)->andReturn($isolationLevel);
     // The snapshot has no record; only the last read may see it.
     $connection->shouldReceive('select')->andReturnUsing(static fn (string $query): array => match (true) {
         str_contains($query, 'exists') => [['exists' => 0]],

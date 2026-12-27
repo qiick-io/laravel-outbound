@@ -249,6 +249,7 @@ final class VersionedEncryptedCast implements CastsAttributes
     /**
      * {@see isConversionOpen()} as committed by any session, not as the
      * snapshot of the caller's transaction has it. Closed when that is unknown.
+     * The record is on the write connection, so every question goes there.
      */
     private static function isConversionStillOpen(Connection $connection): bool
     {
@@ -259,13 +260,13 @@ final class VersionedEncryptedCast implements CastsAttributes
         $isPostgres = $connection->getDriverName() === 'pgsql';
 
         // Above read committed, no PostgreSQL read sees rows committed after the snapshot.
-        if ($isPostgres && $connection->scalar('show transaction_isolation') !== 'read committed') {
+        if ($isPostgres && $connection->scalar('show transaction_isolation', useReadPdo: false) !== 'read committed') {
             return false;
         }
 
         // Only a WAL database lets others commit while this session reads an old snapshot: ask in a new, read-only one.
-        if ($connection->getDriverName() === 'sqlite' && $connection->scalar('pragma journal_mode') === 'wal') {
-            $databasePath = $connection->scalar("select file from pragma_database_list where name = 'main'");
+        if ($connection->getDriverName() === 'sqlite' && $connection->scalar('pragma journal_mode', useReadPdo: false) === 'wal') {
+            $databasePath = $connection->scalar("select file from pragma_database_list where name = 'main'", useReadPdo: false);
 
             try {
                 $freshSession = new Sqlite('sqlite:'.(is_string($databasePath) ? $databasePath : ''), options: [Sqlite::ATTR_OPEN_FLAGS => Sqlite::OPEN_READONLY]);
