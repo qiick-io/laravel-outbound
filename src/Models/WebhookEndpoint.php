@@ -130,8 +130,8 @@ class WebhookEndpoint extends Model
 
     /**
      * The client refuses a timeout below 1 second, so storing one would make
-     * every send of the endpoint fail. A value above the configured maximum
-     * stays allowed: the send caps it.
+     * every send of the endpoint fail. Existing values above the deployment
+     * timeout remain readable and are capped when the worker sends.
      *
      * @return Attribute<int|null, mixed>
      *
@@ -159,8 +159,8 @@ class WebhookEndpoint extends Model
      * disable reason and the failure streak) is not mass-assignable. Nor are
      * the columns a request must never choose, which the product sets in its
      * own code: `allow_private_hosts` loosens the SSRF guard, `auto_disable`
-     * can opt an endpoint out of auto-disable, `rate_limit_per_minute` sets
-     * how fast the package sends, `created_by` is the user the disable email
+     * can opt an endpoint out of auto-disable, delivery timeout, concurrency
+     * and rate limits allocate worker capacity, `created_by` is the user the disable email
      * goes to, and `organisation_id` and the product's scope column (in
      * `outbound.webhooks.scope_column`) decide the tenant: a request that
      * chose them could create an endpoint in another tenant.
@@ -175,8 +175,6 @@ class WebhookEndpoint extends Model
             'url',
             'payload_version',
             'https_only',
-            'timeout_seconds',
-            'max_concurrency',
             'retry_preset',
             'max_attempts',
             'headers',

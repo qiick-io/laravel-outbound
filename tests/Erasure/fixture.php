@@ -63,6 +63,7 @@ return new class implements ErasureFixture
             'webhook_endpoint_secrets' => self::other(['id', 'public_id', 'endpoint_id', 'scheme', 'secret', 'public_key',
                 'key_ref', 'is_primary', 'expires_at', 'revoked_at', 'metadata', 'created_at', 'updated_at']),
             'webhook_subscriptions' => self::other(['id', 'public_id', 'endpoint_id', 'event_type', 'filter', 'created_at', 'updated_at']),
+            'webhook_encryption_conversions' => self::other(['format', 'completed_at']),
             'webhook_deliveries' => [
                 ...self::other(['id', 'public_id', 'endpoint_id', 'event_id', 'event_type', 'occurred_at', 'payload_version', 'status',
                     'attempts_count', 'max_attempts', 'next_attempt_at', 'claimed_until', 'exhausted_reason', 'next_attempt_trigger',

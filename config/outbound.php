@@ -50,6 +50,7 @@ return [
          * Temporary switch for an upgrade: columns written up to 1.0.0-rc.5
          * are not tied to their row, so they are refused by default. Turn it
          * on only while `outbound:reencrypt` rewrites them (UPGRADING.md).
+         * Has no effect once that conversion is recorded in the database.
          */
         'should_accept_legacy' => $boolean(env('OUTBOUND_ACCEPT_LEGACY_ENCRYPTION', false)),
 
@@ -136,10 +137,11 @@ return [
         'retry_jitter_seconds' => 30,
 
         /*
-         * Timeout of one webhook POST. Standard Webhooks "Request timeouts"
+         * Deadline for one webhook send, including address resolution.
+         * Standard Webhooks "Request timeouts"
          * suggests 15-30 s; other outbound calls keep `http.timeout_seconds`
-         * (5 s). An endpoint may override it, never above
-         * `http.max_timeout_seconds`, and the chain deadline still applies.
+         * (5 s). Application code can set a shorter timeout for an endpoint.
+         * The HTTP maximum and chain deadline still apply.
          * The product's scheduler or job timeout must be longer.
          */
         'timeout_seconds' => 15,

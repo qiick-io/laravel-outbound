@@ -65,6 +65,8 @@ it('fails on rows in a legacy encryption format, and only warns while the upgrad
         'payload_version' => '1', 'max_attempts' => 1, 'payload_expires_at' => now(),
     ])->save();
 
+    reopenLegacyConversion();
+
     foreach (['webhook_endpoints' => 'headers', 'webhook_endpoint_secrets' => 'secret', 'webhook_deliveries' => 'payload'] as $table => $column) {
         $current = DB::table($table)->value($column);
         DB::table($table)->update([$column => 'v1'.substr((string) $current, 2)]);
@@ -92,6 +94,31 @@ it('fails when the legacy encryption switch is still on with no legacy rows left
         ->expectsOutput('outbound.encryption.should_accept_legacy: no legacy rows are left; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.')
         ->assertFailed();
 })->with(['no rows' => false, 'current rows' => true]);
+
+it('fails on a legacy row and on the switch once the conversion is recorded', function (): void {
+    $endpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']]);
+    $endpoint->save();
+    DB::table('webhook_endpoints')->update(['headers' => 'v1'.substr((string) DB::table('webhook_endpoints')->value('headers'), 2)]);
+    config()->set('outbound.encryption.should_accept_legacy', true);
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('database: webhook_endpoints.headers holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.')
+        ->expectsOutput('outbound.encryption.should_accept_legacy: has no effect once webhook_encryption_conversions records the conversion; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.')
+        ->doesntExpectOutputToContain('Run outbound:reencrypt, then remove it.')
+        ->assertFailed();
+});
+
+it('warns when no legacy rows are left and the conversion is not recorded', function (): void {
+    $warning = 'WARNING database: no legacy encrypted rows are left, but the conversion is not recorded as complete. Run outbound:reencrypt once.';
+    $this->artisan('outbound:check')->doesntExpectOutput($warning)->assertSuccessful();
+
+    reopenLegacyConversion();
+    $this->artisan('outbound:check')->expectsOutput($warning)->assertSuccessful();
+
+    (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']])->save();
+    DB::table('webhook_endpoints')->update(['headers' => 'v1:legacy']);
+    $this->artisan('outbound:check')->doesntExpectOutput($warning)->assertFailed();
+});
 
 it('flags former signing column types even after the tables are migrated', function (): void {
     Schema::table('webhook_endpoint_secrets', function (Blueprint $table): void {
@@ -206,9 +233,11 @@ it('requires the delivery organisation index to lead with the organisation', fun
 
 it('fails on a missing webhook table, naming it', function (): void {
     Schema::drop('webhook_delivery_attempts');
+    Schema::drop('webhook_encryption_conversions');
 
     $this->artisan('outbound:check')
         ->expectsOutput('database: table webhook_delivery_attempts is missing (run the migrations).')
+        ->expectsOutput('database: table webhook_encryption_conversions is missing (run the migrations).')
         ->assertFailed();
 })->group('schema-validation');
 

@@ -531,6 +531,7 @@ it('falls back to creation time and keeps scanning reference rows', function ():
         (int) $person->userId,
         [strtolower($person->userPublicId)],
         $definitions['webhook_deliveries'],
+        DB::connection(),
     ]);
 
     expect($deliveryRows)->toBe([[

@@ -166,6 +166,147 @@ around `PinnedHttpClient::send()` can drop it: an error response over
 `OutboundHttpException`. An endpoint that answers this way can now be disabled
 automatically.
 
+## To 1.0.0-rc.7
+
+Pause the outbound delivery workers during the upgrade. Run
+`composer update qiick/laravel-outbound`, then `php artisan migrate`. One
+new table, `webhook_encryption_conversions`, records that the conversion of
+the [encrypted columns](#encrypted-columns) is complete. If you publish the
+package migrations (`OUTBOUND_MIGRATIONS_LOAD=false`), copy
+`2026_12_26_000001_create_webhook_encryption_conversions_table.php` from the
+package first. Until the table exists, `outbound:check` and
+`outbound:reencrypt` fail and legacy values are refused.
+
+A new installation, or one already converted on `1.0.0-rc.6`, needs no
+additional re-encryption. The migration finds no legacy value and records
+the conversion as complete.
+
+Once the conversion is recorded, values in a legacy format are refused for
+good. `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` and another `outbound:reencrypt` no
+longer change that, and no option opens the conversion again. Key and cipher
+rotation with `outbound:reencrypt` works as before. If you use the package on
+several databases, each one has its own record.
+
+A model or export that reads a legacy value looks up the committed record, also
+inside a transaction that started before the conversion ended. Where the
+database cannot show it, such as a PostgreSQL transaction above read committed,
+the value is refused.
+
+`outbound:reencrypt` now reads rows in batches of 25 to reduce peak memory
+use. The conversion and its completion record still commit in one transaction.
+
+### Webhook delivery and HTTP
+
+Set `timeout_seconds` and `max_concurrency` explicitly in trusted application
+code when an endpoint needs an override. The model's mass-assignment list
+excludes both fields. The deployment's webhook timeout caps every endpoint's
+timeout, including existing values. Webhook delivery ordering now accounts for
+the worker time each organisation uses.
+
+The default resolver uses a PHP CLI helper for webhook sends and for HTTP calls
+that set `HttpRequestOptions::totalDeadlineSeconds`. Enable `proc_open` for
+those processes. Calls with a per-call deadline from a web request also need
+a supported PHP CLI on the web process's `PATH`. Custom implementations of
+`HostResolverContract` keep their existing API and should enforce their own
+lookup timeout.
+
+Run `php artisan outbound:check` and restart the workers once the check passes.
+If you are upgrading from rc.5 or earlier, complete the conversion below
+before restarting.
+
+### From 1.0.0-rc.5 or earlier
+
+Follow the steps under [Encrypted columns](#encrypted-columns), with these
+differences:
+
+- In step 3, run `php artisan migrate` after the deploy.
+- In step 4, `outbound:reencrypt` is all or nothing. It runs in one
+  transaction, together with `outbound:check`. If a row cannot be converted or
+  the check fails, it names the problem, rolls back every change and exits
+  `1`: fix the problem and run it again. When it succeeds, the conversion is
+  recorded.
+- After that, restoring the backup from before the upgrade is the only way to
+  convert old values again.
+
+### Retire legacy values
+
+If `outbound:check` reports legacy rows after the conversion was recorded, they
+were stored later. Keep the row in `webhook_encryption_conversions`, and first
+find out how the values got there. If they are your own data from before the
+upgrade, restore the whole database from the backup taken before it and upgrade
+again.
+
+Otherwise replace the values and remove the old ones. The check fails until no
+legacy value is stored, whether or not it is still in use. Back up the database
+first. Each table has its own ids: never use the ids of one for another.
+
+**Secrets.** Rotation only revokes the old row, so delete it afterwards. Then
+give each new secret to its receiver.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookEndpointSecret;
+use Qiick\Outbound\Webhooks\SecretRotator;
+
+$legacySecretIds = DB::table('webhook_endpoint_secrets')
+    ->whereNotNull('secret')->where('secret', 'not like', 'v2:%')->pluck('id');
+
+$legacyPrimarySecrets = WebhookEndpointSecret::query()->with('endpoint')
+    ->whereKey($legacySecretIds)->where('is_primary', true)->get();
+
+foreach ($legacyPrimarySecrets as $secret) {
+    // Null when the endpoint is soft-deleted: it needs no new secret.
+    if ($secret->endpoint !== null) {
+        app(SecretRotator::class)->rotate($secret->endpoint, 0);
+    }
+}
+
+WebhookEndpointSecret::query()->whereKey($legacySecretIds)->delete();
+```
+
+**Headers.** Clear them, then enter the right ones again where the endpoint
+needs them.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookEndpoint;
+
+$legacyEndpointIds = DB::table('webhook_endpoints')
+    ->whereNotNull('headers')->where('headers', 'not like', 'v2:%')->pluck('id');
+
+WebhookEndpoint::withTrashed()->whereKey($legacyEndpointIds)->update(['headers' => null]);
+```
+
+**Deliveries.** Note what you need from their attempts first: the attempts are
+deleted with them.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookDelivery;
+
+$legacyDeliveryIds = DB::table('webhook_deliveries')
+    ->whereNotNull('payload')->where('payload', 'not like', 'v2:%')->pluck('id');
+
+WebhookDelivery::query()->whereKey($legacyDeliveryIds)->delete();
+```
+
+Then dispatch the events that are still needed. The same event id works only
+after the old row is gone, because it is unique per endpoint. To keep a
+delivery that is already settled, leave its id out and clear only its body with
+`update(['payload' => null])`.
+
+Run `php artisan outbound:check` again. The record protects against values
+added to these columns, not against someone who can write to every table, so
+limit who can write to the database.
+
+### Product markers
+
+If your product keeps its own marker for this conversion, it still works. It
+can run `outbound:reencrypt` inside its own transaction, and a rollback there
+also undoes the package's record. Make the marker or the command the first
+query of that transaction: on MySQL, an earlier query fixes the snapshot that
+your own later checks read. You can remove the marker after this upgrade.
+
 ## To 1.0.0-rc.6
 
 **Every installation must stop its queue workers, deploy, run
@@ -177,6 +318,9 @@ environment variable: follow the steps below in order.
 
 No database migration is required, but the rows you already have must be
 re-encrypted once.
+
+If you install `1.0.0-rc.7` or later, read
+[the differences](#from-100-rc5-or-earlier) first.
 
 Endpoint secrets, endpoint headers and delivery bodies are now encrypted for
 the row they are stored in. Values written by `1.0.0-rc.5` or earlier are
@@ -205,6 +349,7 @@ Beyond these checks, the command cannot tell whether an old value belongs
 to its row. If someone else may have written to the database, do not
 re-encrypt: replace each secret with `SecretRotator::rotate()` and a grace
 period of 0, enter the headers again and dispatch the pending events again.
+The old values stay in the database: [retire them](#retire-legacy-values) too.
 
 If you upgraded without these steps, no body is lost. Attempts are refused and
 count towards the retry limit. Follow the steps from 2, then send exhausted

@@ -84,9 +84,9 @@ where an endpoint's deliveries go, with their headers, bodies and signatures,
 and which events it receives. Restrict write access to the database.
 
 Endpoint URLs are stored in plaintext. Put credentials in encrypted
-endpoint headers. DNS resolution uses the deployment's resolver, whose latency
-can exceed the configured HTTP deadline. If resolution outlasts the delivery's
-lease, the worker refuses the send and backs off when it still owns the claim.
+endpoint headers. The default DNS resolver uses the deployment's DNS
+settings. For webhook sends and HTTP calls with an explicit
+`totalDeadlineSeconds`, it shares the deadline with the transport.
 The [cryptography inventory](docs/cryptography.md)
 describes the algorithms and key management in use.
 
@@ -253,6 +253,9 @@ poisoned factory cannot bypass CONNECT_TO on Guzzle 7. In tests, pass
 `Qiick\Outbound\Testing\FakeOutboundHttpFactory::fake([...])` as the
 `httpFactory` argument to `OutboundHttpStackData::make()`.
 
+A new test database is recorded as converted. A test that needs a legacy
+encrypted row to be accepted deletes the row in
+`webhook_encryption_conversions` first. Do this only in tests.
 
 ### Standard Webhooks
 
@@ -399,18 +402,23 @@ only: SSRF guard, pinned address, no proxy, never a redirect. Retries are
 driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
 
-**Run one delivery worker.** Until after 1.0, raise `--limit` instead of
-running several workers in parallel. Parallel workers are safe, but each picks
-the oldest due deliveries first, so they compete for the same ones.
-`withoutOverlapping()` above keeps it to one worker, also across servers when
-the scheduler hosts share a cache. One run takes at most `max_concurrency`
-deliveries per endpoint, so a higher `--limit` helps when many endpoints have
-due deliveries. For the backlog of a single endpoint, raise its
-`max_concurrency`.
+The schedule above uses `withoutOverlapping()` to run a single delivery
+worker, also across servers when the scheduler hosts share a cache. Before
+each send, it picks the organisation that has used the least worker time in
+the current run, with ties going to the oldest due delivery. Every attempt
+counts toward that time. A timed-out endpoint waits until the next run.
+Use `--limit` to set the maximum attempts per run. In a shared run bounded
+by `--max-seconds`, a send can use up to the time remaining, capped at half
+the run budget while another organisation has due work.
+
+The worker measures time by organisation ID. Deployments where a
+single account can manage several organisations should account for their
+combined delivery load when setting worker capacity.
 
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
-  "Request timeouts"); an endpoint's `timeout_seconds` overrides it, never
-  above `http.max_timeout_seconds`, and the 30 s chain deadline still applies.
+  "Request timeouts") covers address resolution and transport. Application
+  code can set a shorter `timeout_seconds` on an endpoint. The HTTP
+  maximum and chain deadline still apply.
   The model refuses an endpoint timeout below 1 with an
   `InvalidArgumentException`; a stored one falls back to the webhook timeout.
   Other outbound calls keep `http.timeout_seconds` (5 s).
@@ -437,18 +445,17 @@ due deliveries. For the backlog of a single endpoint, raise its
   workers and within `outbound.webhooks.max_concurrency`. Each delivery is
   leased atomically before its send for the chain deadline plus a minute.
   Once another worker takes over an expired lease, the previous worker's
-  result cannot change that delivery. If DNS outlasts the lease while it
-  still belongs to this worker, the delivery records a refused `dns` attempt
-  and schedules a retry from the end of resolution. A crash before the sender
+  result cannot change that delivery. A crash before the sender
   records the receiver's response can still cause another attempt with the same
   webhook ID. Each batch uses the free slots at each endpoint. An endpoint with all
-  slots leased or with concurrency set to zero leaves room for other endpoints.
+  slots leased, with concurrency set to zero, or that timed out on its previous
+  turn in this run leaves room for other endpoints.
 - **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
   caps the attempts started for it in a fixed one-minute window; a delivery
   over the limit stays due and goes out in a later run. After a 429, 502, 503
-  or 504 the endpoint's concurrency is halved (at least 1) until its next
-  success. Both are decided under the same endpoint row lock as the
+  or 504, or after two consecutive timeouts, the endpoint's concurrency is
+  halved (at least 1) until its next success. Both are decided under the same endpoint row lock as the
   concurrency, so parallel workers agree.
 - **HTTPS:** `outbound.ssrf.https_only` defaults to `true`. An endpoint can
   require HTTPS even if the deployment allows HTTP.
@@ -752,7 +759,7 @@ to read its `WebhookDeliveryAttempt` rows.
 
 ## Webhook tables
 
-The package owns five tables with fixed, standard names (the names are not
+The package owns six tables with fixed, standard names (the names are not
 configurable):
 
 | Table | One row per |
@@ -762,6 +769,7 @@ configurable):
 | `webhook_subscriptions` | endpoint and event type (`*` for every type) |
 | `webhook_deliveries` | endpoint and event, with the retry state and the encrypted body |
 | `webhook_delivery_attempts` | HTTP attempt, append-only |
+| `webhook_encryption_conversions` | encryption format this database has finished converting to |
 
 They are mandatory, so the service provider loads the migrations itself:
 `php artisan migrate` creates them. A product that wants the files in its own
@@ -891,9 +899,13 @@ endpoint does not decrypt there.
 The `v1` envelope of `1.0.0-rc.1` to `rc.5` and the bare Laravel payload before
 it are not tied to a row. They are refused (`DecryptException`) unless
 `outbound.encryption.should_accept_legacy` is on, which is meant only for the
-[upgrade](UPGRADING.md#encrypted-columns). `outbound:check` fails while such
-rows are stored and the switch is off, and also when the switch is still on
-with no such row left. In between, while the upgrade runs, it warns.
+[upgrade](UPGRADING.md#encrypted-columns). The first `outbound:reencrypt` that
+leaves no such row and passes `outbound:check` records that in
+`webhook_encryption_conversions`, in the same transaction. From then on they are
+refused whatever the switch says. A new database is recorded as complete by the
+migration. `outbound:check` fails while such rows are stored and refused, and
+also when the switch is still on with no such row left. In between, while the
+upgrade runs, it warns.
 
 A bare 64-hex `payload_hash` is a SHA-256. An unknown
 envelope version, cipher or digest algorithm, or a key id that no configured

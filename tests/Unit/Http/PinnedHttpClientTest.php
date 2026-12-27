@@ -11,6 +11,7 @@ use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\Http;
 use Psr\Http\Message\RequestInterface;
 use Qiick\Outbound\Contracts\HostResolverContract;
+use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Events\OutboundRequestBlockedEvent;
 use Qiick\Outbound\Http\EgressProxy;
 use Qiick\Outbound\Http\HttpRequestOptions;
@@ -18,6 +19,7 @@ use Qiick\Outbound\Http\OutboundHttpException;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
+use Qiick\Outbound\Ssrf\DnsHostResolver;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Ssrf\UnsafeUrlException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
@@ -29,7 +31,7 @@ use Qiick\Outbound\Tests\Support\RecordingTransferHandler;
  * @param  callable|null  $transferHandler
  */
 function pinnedClient(
-    FakeHostResolver $resolver = new FakeHostResolver,
+    HostResolverContract $resolver = new FakeHostResolver,
     bool $allowPrivate = false,
     mixed $clock = null,
     OutboundHttpLimits $limits = new OutboundHttpLimits,
@@ -506,6 +508,39 @@ it('rejects a redirect with an empty Location when following', function (): void
     ))->toThrow(OutboundHttpException::class, 'Redirect response is missing a Location header.');
 });
 
+it('treats a whitespace-only Location from a transport handler as missing', function (): void {
+    $handler = static fn () => PromiseCreate::promiseFor(new class(302) extends Psr7Response
+    {
+        public function getHeaderLine($name): string
+        {
+            return strcasecmp($name, 'Location') === 0 ? '   ' : parent::getHeaderLine($name);
+        }
+    });
+
+    expect(fn () => pinnedClient(
+        new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]),
+        transferHandler: $handler,
+    )->send(
+        'GET',
+        'https://example.test/start',
+        noopConfigure(),
+        new HttpRequestOptions(followRedirects: true, maxRedirects: 2),
+    ))->toThrow(OutboundHttpException::class, 'Redirect response is missing a Location header.');
+});
+
+it('rejects a redirect with a scheme and no host before re-authorisation', function (): void {
+    Http::fake([
+        'https://example.test/start' => Http::response('', 302, ['Location' => 'https:/next']),
+    ]);
+
+    expect(fn () => pinnedClient(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]))->send(
+        'GET',
+        'https://example.test/start',
+        noopConfigure(),
+        new HttpRequestOptions(followRedirects: true, maxRedirects: 2),
+    ))->toThrow(OutboundHttpException::class, 'Redirect Location is not an absolute http(s) URL.');
+});
+
 it('trims whitespace around a Location header before resolving', function (): void {
     Http::fake([
         'https://example.test/a' => Http::response('', 302, ['Location' => ' https://example.test/b ']),
@@ -761,8 +796,9 @@ it('re-applies pin, proxy, verify and timeouts in the transfer handler', functio
         return PromiseCreate::promiseFor(new Psr7Response(200, ['Content-Length' => '2'], 'ok'));
     };
 
-    $response = pinnedClient(
-        new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]),
+    $response = PinnedHttpClient::forTesting(
+        (new HttpFactory)->globalOptions(['curl' => [CURLOPT_TCP_NODELAY => true]]),
+        new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']])),
         transferHandler: $handler,
     )->send(
         'GET',
@@ -781,6 +817,7 @@ it('re-applies pin, proxy, verify and timeouts in the transfer handler', functio
         ->and($seenOptions['timeout'])->toBe(7)
         ->and($seenOptions['connect_timeout'])->toBe(2)
         ->and($seenOptions['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.34:443'])
+        ->and($seenOptions['curl'][CURLOPT_TCP_NODELAY])->toBeTrue()
         ->and($seenOptions['curl'])->not->toHaveKey(CURLOPT_PROXY)
         ->and($seenOptions)->toHaveKey('on_headers')
         ->and($seenOptions)->toHaveKey('progress')
@@ -853,6 +890,89 @@ it('shortens hop timeouts to the remaining config deadline budget', function ():
 
     expect($seen['timeout'])->toBe(3)
         ->and($seen['connect_timeout'])->toBe(3);
+});
+
+it('deducts DNS and the pre-transport check from the remaining send time', function (float $secondsBeforeTransport, float $remainingSeconds): void {
+    $seconds = 10.0;
+    $resolver = new DnsHostResolver(dnsGetRecord: function () use (&$seconds): array {
+        $seconds += 3;
+
+        return [['ip' => '93.184.216.34']];
+    });
+    $transfer = new RecordingTransferHandler;
+    $client = pinnedClient($resolver, clock: function () use (&$seconds): float {
+        return $seconds;
+    }, transferHandler: $transfer);
+
+    $client->send('GET', 'https://example.test/receive', noopConfigure(), new HttpRequestOptions(totalDeadlineSeconds: 6.0), beforeTransport: function () use (&$seconds, $secondsBeforeTransport): void {
+        $seconds += $secondsBeforeTransport;
+    });
+
+    expect($transfer->transportOptions[0]['timeout'])->toBe($remainingSeconds)
+        ->and($transfer->transportOptions[0]['connect_timeout'])->toBe($remainingSeconds);
+})->with([[2.5, 0.5], [1.5, 1.5]]);
+
+it('reports timeout when resolution consumes the send deadline without reaching transport', function (bool $hasAnswer): void {
+    $seconds = 10.0;
+    $resolver = new DnsHostResolver(
+        dnsGetRecord: function () use (&$seconds, $hasAnswer): array {
+            $seconds += 5;
+
+            return $hasAnswer ? [['ip' => '93.184.216.34']] : [];
+        },
+        getHostByNameL: fn (): array => [],
+    );
+    $transfer = new RecordingTransferHandler;
+    $client = pinnedClient($resolver, clock: function () use (&$seconds): float {
+        return $seconds;
+    }, transferHandler: $transfer);
+
+    try {
+        $client->send('GET', 'https://example.test/receive', noopConfigure(), new HttpRequestOptions(totalDeadlineSeconds: 5.0));
+        $errorKind = null;
+    } catch (OutboundHttpException $exception) {
+        $errorKind = $exception->transportErrorKind();
+    }
+
+    expect($errorKind)->toBe(OutboundTransportErrorKindEnum::Timeout)
+        ->and($transfer->requests)->toBe([]);
+})->with([true, false]);
+
+it('reports timeout when the default DNS helper reaches its deadline', function (): void {
+    $resolver = new DnsHostResolver(runProcess: static fn (): ?array => null);
+    $transfer = new RecordingTransferHandler;
+
+    try {
+        pinnedClient($resolver, transferHandler: $transfer)->send('GET', 'https://example.test/receive', noopConfigure(), new HttpRequestOptions(totalDeadlineSeconds: 5.0));
+        $errorKind = null;
+    } catch (OutboundHttpException $exception) {
+        $errorKind = $exception->transportErrorKind();
+    }
+
+    expect($errorKind)->toBe(OutboundTransportErrorKindEnum::Timeout)
+        ->and($transfer->requests)->toBe([]);
+});
+
+it('uses in-process DNS unless the caller sets a per-call deadline', function (): void {
+    $lookupBudget = null;
+    $resolver = new DnsHostResolver(
+        dnsGetRecord: static fn (): array => [['ip' => '93.184.216.34']],
+        runProcess: static function (array $command, float $seconds) use (&$lookupBudget): array {
+            $lookupBudget = $seconds;
+
+            return ['93.184.216.35'];
+        },
+    );
+    $transfer = new RecordingTransferHandler;
+    $client = pinnedClient($resolver, clock: static fn (): float => 100.0, transferHandler: $transfer);
+
+    $client->send('GET', 'https://example.test/receive', noopConfigure());
+    expect($lookupBudget)->toBeNull()
+        ->and($transfer->transportOptions[0]['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.34:443']);
+
+    $client->send('POST', 'https://example.test/receive', noopConfigure(), new HttpRequestOptions(totalDeadlineSeconds: 5.0));
+    expect($lookupBudget)->toBe(5.0)
+        ->and($transfer->transportOptions[1]['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.35:443']);
 });
 
 it('does not follow redirects when followRedirects is false even if maxRedirects > 0', function (): void {
@@ -1069,6 +1189,7 @@ it('ignores non-digit Content-Length and strips a leaked handler option', functi
     $onHeaders = $seenOptions['on_headers'];
     // non-digit Content-Length must not trip the size guard
     $onHeaders(new Psr7Response(200, ['Content-Length' => 'abc'], ''));
+    $onHeaders(new Psr7Response(200, ['Content-Length' => '11 bytes'], ''));
     $onHeaders(new Psr7Response(200, ['Content-Length' => ''], ''));
     expect(fn () => $onHeaders(new Psr7Response(200, ['Content-Length' => '11'], '')))
         ->toThrow(OutboundHttpException::class);

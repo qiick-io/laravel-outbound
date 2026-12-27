@@ -7,6 +7,8 @@ namespace Qiick\Outbound\Ssrf;
 use GuzzleHttp\Psr7\Uri;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\MetadataPolicyContract;
+use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
+use Qiick\Outbound\Http\OutboundHttpException;
 use Symfony\Component\HttpFoundation\IpUtils;
 
 /**
@@ -41,6 +43,17 @@ final class RemoteUrlGuard
      */
     public function authorize(#[\SensitiveParameter] string $url, UrlGuardOptions $options = new UrlGuardOptions): AuthorizedDestination
     {
+        return $this->authorizeWithin($url, $options, null);
+    }
+
+    /**
+     * @throws UnsafeUrlException
+     * @throws OutboundHttpException
+     *
+     * @internal For requests with a transport deadline.
+     */
+    public function authorizeWithin(#[\SensitiveParameter] string $url, UrlGuardOptions $options, ?float $lookupBudgetSeconds): AuthorizedDestination
+    {
         // The guard's setting (ssrf.allow_private_hosts) is the ceiling: a call can only narrow it.
         $allowPrivate = $this->allowPrivateHosts && ($options->allowPrivateHosts ?? true);
         $parsed = $this->parsedUrl($url, $options->httpsOnly || $this->httpsOnly);
@@ -72,7 +85,15 @@ final class RemoteUrlGuard
             throw new UnsafeUrlException('Host is not allowed.');
         }
 
-        $resolvedAddresses = $this->canonicalAddresses($this->hostResolver->resolve($host));
+        $addresses = $lookupBudgetSeconds !== null && $this->hostResolver instanceof DnsHostResolver
+            ? $this->hostResolver->resolveWithin($host, $lookupBudgetSeconds)
+            : $this->hostResolver->resolve($host);
+
+        if ($addresses === null) {
+            throw OutboundHttpException::forTransport(OutboundTransportErrorKindEnum::Timeout, 'Outbound request total deadline exceeded.');
+        }
+
+        $resolvedAddresses = $this->canonicalAddresses($addresses);
 
         if ($resolvedAddresses === []) {
             throw new UnsafeUrlException('Host could not be resolved.');

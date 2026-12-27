@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use Generator;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\LazyCollection;
@@ -195,7 +196,7 @@ final readonly class OutboundExporter
                 'basis' => $stores['webhook_deliveries']['basis'],
                 'rows' => $this->guardedRows(fn (): Generator => $this->deliveryRows(
                     $this->deliveries($connection, $userKey, $subjectPublicIds, $organisationId, $stores['webhook_deliveries']),
-                    $userKey, $subjectPublicIds, $stores['webhook_deliveries'],
+                    $userKey, $subjectPublicIds, $stores['webhook_deliveries'], $connection,
                 )),
             ],
             'webhook_delivery_attempts' => [
@@ -419,7 +420,7 @@ final readonly class OutboundExporter
      * @param  StoreDefinition  $store
      * @return Generator<int, ExportRow>
      */
-    private function deliveryRows(iterable $deliveries, ?int $userKey, array $subjectPublicIds, array $store): Generator
+    private function deliveryRows(iterable $deliveries, ?int $userKey, array $subjectPublicIds, array $store, Connection $connection): Generator
     {
         foreach ($deliveries as $delivery) {
             if (! $this->isAboutSubject($delivery, $subjectPublicIds)) {
@@ -439,7 +440,7 @@ final readonly class OutboundExporter
             $row = $this->row($delivery, $store);
             unset($row['next_attempt_triggered_by'], $row['claimed_triggered_by'], $row['endpoint_id'], $row['payload_hash']);
             $row['subject_public_id'] = strtolower($this->identifier($delivery->subject_public_id ?? null));
-            $row['payload'] = $this->decryptPayload($delivery);
+            $row['payload'] = $this->decryptPayload($delivery, $connection);
             yield $row;
         }
     }
@@ -612,7 +613,7 @@ final readonly class OutboundExporter
      *                          for this row or does not match its digest; the message carries
      *                          no body or ciphertext
      */
-    private function decryptPayload(stdClass $delivery): ?string
+    private function decryptPayload(stdClass $delivery, Connection $connection): ?string
     {
         $ciphertext = $delivery->payload ?? null;
 
@@ -626,7 +627,7 @@ final readonly class OutboundExporter
 
         try {
             // The model's cast, so the export reads exactly what a send would.
-            $rawBody = VersionedEncryptedCast::decrypt($ciphertext, VersionedEncryptedCast::rowContext('webhook_deliveries', 'payload', (array) $delivery));
+            $rawBody = VersionedEncryptedCast::decrypt($ciphertext, VersionedEncryptedCast::rowContext('webhook_deliveries', 'payload', (array) $delivery), $connection);
             $isStoredBody = (new WebhookDelivery)->forceFill(['payload_hash' => $delivery->payload_hash ?? null])->payloadMatches($rawBody);
         } catch (Throwable) {
             // The framework's message can quote the stored value.
