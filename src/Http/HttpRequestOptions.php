@@ -36,5 +36,11 @@ final readonly class HttpRequestOptions
          * cross-origin is always refused because they require resending the body.
          */
         public bool $allowCrossOriginRedirects = false,
+        /**
+         * A shorter deadline for resolution and transport together. Null
+         * keeps in-process resolution and uses the configured chain deadline.
+         * Zero means the budget is spent.
+         */
+        public ?float $totalDeadlineSeconds = null,
     ) {}
 }

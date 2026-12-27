@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Http\OutboundHttpLimits;
@@ -137,7 +140,62 @@ it('keeps the oldest due candidates across endpoints within the worker limit', f
     $laterDue->forceFill(['next_attempt_at' => '2026-11-23 09:30:00'])->save();
     $earlierDue->forceFill(['next_attempt_at' => '2026-11-23 09:00:00'])->save();
 
-    expect(app(DatabaseDeliveryStore::class)->dueCandidates(2, 2))->toBe([$earlierDue->id, $laterDue->id]);
+    $candidates = app(DatabaseDeliveryStore::class)->dueCandidates(2, 2);
+
+    expect(array_slice(array_column($candidates, 'deliveryId'), 0, 2))->toBe([$earlierDue->id, $laterDue->id])
+        ->and(app(WebhookDeliveryCoordinator::class)->work(2))->toBe(2)
+        ->and($earlierDue->refresh()->attempts_count)->toBe(1)
+        ->and($laterDue->refresh()->attempts_count)->toBe(1);
+});
+
+it('takes a first candidate from each organisation before filling a second turn', function (): void {
+    $firstOrganisation = (string) Str::uuid();
+    $secondOrganisation = (string) Str::uuid();
+    $firstEndpoint = throttledEndpoint(['organisation_id' => $firstOrganisation]);
+    $secondEndpoint = throttledEndpoint(['organisation_id' => $secondOrganisation]);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $coordinator->dispatch(new WebhookMessage('msg_first', 'invoice.paid', new DateTimeImmutable, []), organisationId: $firstOrganisation);
+    $coordinator->dispatch(new WebhookMessage('msg_second', 'invoice.paid', new DateTimeImmutable, []), organisationId: $firstOrganisation);
+    $firstEndpoint->deliveries()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    $coordinator->dispatch(new WebhookMessage('msg_third', 'invoice.paid', new DateTimeImmutable, []), organisationId: $secondOrganisation);
+    [$first, $second] = $firstEndpoint->deliveries()->orderBy('id')->pluck('id')->all();
+    $third = $secondEndpoint->deliveries()->sole()->id;
+
+    expect(array_column(app(DatabaseDeliveryStore::class)->dueCandidates(10, 2), 'deliveryId'))->toBe([$first, $third, $second]);
+});
+
+it('continues selecting candidates after an endpoint runs out of due work during the scan', function (): void {
+    $firstEndpoint = throttledEndpoint([]);
+    $secondEndpoint = throttledEndpoint([]);
+    dispatchInvoices(1);
+    $didReschedule = false;
+
+    DB::listen(static function (QueryExecuted $query) use ($firstEndpoint, &$didReschedule): void {
+        if (! $didReschedule && str_contains($query->sql, 'organisation_turn')) {
+            $didReschedule = true;
+            $firstEndpoint->deliveries()->update(['next_attempt_at' => '2026-11-23 11:00:00']);
+        }
+    });
+
+    expect(array_column(app(DatabaseDeliveryStore::class)->dueCandidates(10, 2), 'deliveryId'))
+        ->toBe([$secondEndpoint->deliveries()->sole()->id]);
+});
+
+it('returns immediately if the candidate is gone before it can be claimed', function (): void {
+    throttledEndpoint([]);
+    dispatchInvoices(1);
+    $delivery = WebhookDelivery::query()->sole();
+    $delivery->delete();
+    $connection = $delivery->getConnection();
+    $connection->enableQueryLog();
+
+    try {
+        expect(app(DatabaseDeliveryStore::class)->claim($delivery->id, 60, 2))->toBeNull()
+            ->and($connection->getQueryLog())->toHaveCount(1);
+    } finally {
+        $connection->disableQueryLog();
+        $connection->flushQueryLog();
+    }
 });
 
 it('throttles an endpoint on 429, 502, 503 and 504, never on another failure, and lifts it on a success', function (int $status, bool $isThrottled): void {
@@ -162,6 +220,37 @@ it('throttles an endpoint on 429, 502, 503 and 504, never on another failure, an
     '400' => [400, false],
 ]);
 
+it('throttles on consecutive timeouts and lifts the throttle on success', function (): void {
+    $endpoint = throttledEndpoint(['max_concurrency' => 4]);
+    $this->transfer->failWithCurlError(28)->respond(500)->failWithCurlError(28)->failWithCurlError(28)->respond(200);
+    dispatchInvoices(5);
+
+    foreach (range(1, 3) as $turn) {
+        expect(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
+            ->and($endpoint->refresh()->throttled_at)->toBeNull();
+    }
+
+    expect(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->not->toBeNull()
+        ->and(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->toBeNull();
+});
+
+it('starts a new timeout streak when an endpoint is re-enabled', function (): void {
+    $endpoint = throttledEndpoint([]);
+    $this->transfer->failWithCurlError(28)->failWithCurlError(28)->failWithCurlError(28);
+    dispatchInvoices(3);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+
+    expect($coordinator->work(1))->toBe(1)
+        ->and($coordinator->disableEndpoint($endpoint))->toBeTrue()
+        ->and($coordinator->enableEndpoint($endpoint))->toBeTrue()
+        ->and($coordinator->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->toBeNull()
+        ->and($coordinator->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->not->toBeNull();
+});
+
 /*
  * Review of #62: an endpoint at its limit must not take the batch, a limit of
  * 0 means none, and only the product's code sets it.
@@ -180,7 +269,7 @@ it('leaves an endpoint whose window is full out of the batch, so the others stil
     $otherDeliveryId = WebhookDelivery::query()->where('endpoint_id', $other->id)->sole()->id;
 
     // One endpoint slot in the batch: the oldest endpoint, at its limit, must not take it.
-    expect(app(DatabaseDeliveryStore::class)->dueCandidates(1, 2))->toBe([$otherDeliveryId])
+    expect(array_column(app(DatabaseDeliveryStore::class)->dueCandidates(1, 2), 'deliveryId'))->toBe([$otherDeliveryId])
         ->and(app(DatabaseDeliveryStore::class)->claim(WebhookDelivery::query()->where('endpoint_id', $limited->id)->value('id'), 600, 2))->toBeNull()
         ->and(app(WebhookDeliveryCoordinator::class)->work(10))->toBe(1)
         ->and(WebhookDelivery::query()->whereKey($otherDeliveryId)->sole()->attempts_count)->toBe(1)
@@ -228,6 +317,19 @@ it('never mass-assigns the rate limit, which only the product code sets', functi
 
     expect($endpoint->isFillable('rate_limit_per_minute'))->toBeFalse()
         ->and($endpoint->getAttributes())->not->toHaveKey('rate_limit_per_minute');
+});
+
+it('reserves endpoint delivery limits for application code', function (): void {
+    $endpoint = (new WebhookEndpoint)->fill(['timeout_seconds' => 45, 'max_concurrency' => 10]);
+
+    expect($endpoint->isFillable('timeout_seconds'))->toBeFalse()
+        ->and($endpoint->isFillable('max_concurrency'))->toBeFalse()
+        ->and($endpoint->getAttributes())->not->toHaveKeys(['timeout_seconds', 'max_concurrency']);
+
+    $endpoint->forceFill(['timeout_seconds' => 2, 'max_concurrency' => 1]);
+
+    expect($endpoint->timeout_seconds)->toBe(2)
+        ->and($endpoint->max_concurrency)->toBe(1);
 });
 
 it('counts the window of a limited endpoint only', function (?int $limit, ?string $windowStartedAt, int $windowAttempts): void {

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.7] - 2026-12-27
+
+### Changed
+
+- Updated webhook delivery scheduling and outbound request timing.
+
+### Fixed
+
+- **`outbound:reencrypt` memory.** The command read 1,000 rows at a time, bodies included, so 1,000 stored deliveries of 100 KB ended it at PHP's default 128 MB limit, also when no row needed a rewrite. It now reads 25 rows at a time.
+
+### Security
+
+- **Encryption at rest.** `outbound:reencrypt` now records in the database that the conversion of legacy values is complete. After that they are refused for good, even with `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true`. The converted rows and the record are committed together, only when every row is valid and `outbound:check` passes. If anything fails, nothing changes. A new installation starts with the conversion recorded.
+
+### Upgrade notes
+
+- Review endpoint overrides and enable `proc_open` for bounded DNS resolution before restarting the delivery workers. Follow [UPGRADING](UPGRADING.md#webhook-delivery-and-http).
+
+- Run `php artisan migrate` to add `webhook_encryption_conversions`. If you publish the package migrations, copy the new file first. Installations already converted on `1.0.0-rc.6` need no further re-encryption. Follow [UPGRADING](UPGRADING.md#to-100-rc7).
+
 ## [1.0.0-rc.6] - 2026-12-26
 
 ### Changed
@@ -783,7 +803,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.6...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.7...develop
+[1.0.0-rc.7]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.3...v1.0.0-rc.4

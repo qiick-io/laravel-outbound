@@ -168,7 +168,8 @@ automatically.
 
 ## To 1.0.0-rc.7
 
-Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. One
+Pause the outbound delivery workers during the upgrade. Run
+`composer update qiick/laravel-outbound`, then `php artisan migrate`. One
 new table, `webhook_encryption_conversions`, records that the conversion of
 the [encrypted columns](#encrypted-columns) is complete. If you publish the
 package migrations (`OUTBOUND_MIGRATIONS_LOAD=false`), copy
@@ -176,9 +177,9 @@ package migrations (`OUTBOUND_MIGRATIONS_LOAD=false`), copy
 package first. Until the table exists, `outbound:check` and
 `outbound:reencrypt` fail and legacy values are refused.
 
-A new installation, or one already converted on `1.0.0-rc.6`, has nothing else
-to do: the migration finds no legacy value and records the conversion as
-complete.
+A new installation, or one already converted on `1.0.0-rc.6`, needs no
+additional re-encryption. The migration finds no legacy value and records
+the conversion as complete.
 
 Once the conversion is recorded, values in a legacy format are refused for
 good. `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` and another `outbound:reencrypt` no
@@ -190,6 +191,28 @@ A model or export that reads a legacy value looks up the committed record, also
 inside a transaction that started before the conversion ended. Where the
 database cannot show it, such as a PostgreSQL transaction above read committed,
 the value is refused.
+
+`outbound:reencrypt` now reads rows in batches of 25 to reduce peak memory
+use. The conversion and its completion record still commit in one transaction.
+
+### Webhook delivery and HTTP
+
+Set `timeout_seconds` and `max_concurrency` explicitly in trusted application
+code when an endpoint needs an override. The model's mass-assignment list
+excludes both fields. The deployment's webhook timeout caps every endpoint's
+timeout, including existing values. Webhook delivery ordering now accounts for
+the worker time each organisation uses.
+
+The default resolver uses a PHP CLI helper for webhook sends and for HTTP calls
+that set `HttpRequestOptions::totalDeadlineSeconds`. Enable `proc_open` for
+those processes. Calls with a per-call deadline from a web request also need
+a supported PHP CLI on the web process's `PATH`. Custom implementations of
+`HostResolverContract` keep their existing API and should enforce their own
+lookup timeout.
+
+Run `php artisan outbound:check` and restart the workers once the check passes.
+If you are upgrading from rc.5 or earlier, complete the conversion below
+before restarting.
 
 ### From 1.0.0-rc.5 or earlier
 

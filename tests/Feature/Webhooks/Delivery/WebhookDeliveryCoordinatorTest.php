@@ -755,7 +755,7 @@ it('refuses an attempt whose body has been pruned', function (): void {
         ->and(WebhookDeliveryAttempt::query()->sole()->error_message)->toBe('Webhook delivery body has been pruned.');
 });
 
-it('posts with a 15 s timeout, an endpoint override, and never above the configured maximum', function (?int $endpointTimeout, int $expectedTimeout): void {
+it('posts with a 15 s timeout and allows an endpoint to lower it', function (?int $endpointTimeout, int $expectedTimeout): void {
     deliveryEndpoint(['timeout_seconds' => $endpointTimeout]);
     coordinator()->dispatch(invoicePaidMessage());
 
@@ -765,10 +765,10 @@ it('posts with a 15 s timeout, an endpoint override, and never above the configu
         ->and($this->transfer->transportOptions[0]['connect_timeout'])->toBe(min(3, $expectedTimeout));
 })->with([
     'webhook default' => [null, 15],
-    'endpoint override' => [20, 20],
+    'shorter endpoint override' => [8, 8],
     'the shortest endpoint override' => [1, 1],
-    'endpoint above the 60 s maximum, then bounded by the 30 s chain deadline' => [120, 30],
-    'endpoint at 45 s, bounded by the 30 s chain deadline' => [45, 30],
+    'legacy override above both deployment limits' => [120, 15],
+    'override within the HTTP ceiling but above the webhook timeout' => [45, 15],
 ]);
 
 it('falls back to the webhook timeout when a stored endpoint timeout is below 1 second', function (int $storedTimeout): void {
@@ -831,7 +831,7 @@ it('skips the oldest endpoint with zero concurrency so a limit of one still serv
         ->and($paused->deliveries()->sole()->attempts_count)->toBe(0)
         ->and(coordinator()->work(limit: 1))->toBe(0);
 
-    $paused->update(['max_concurrency' => 1]);
+    $paused->forceFill(['max_concurrency' => 1])->save();
 
     expect(coordinator()->work(limit: 1))->toBe(1)
         ->and($paused->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
@@ -966,7 +966,10 @@ it('measures the attempt duration in whole milliseconds on a monotonic clock', f
     deliveryEndpoint(['url' => 'https://other.example.com/receive']);
     coordinator()->dispatch(invoicePaidMessage());
     // 87.999999 ms and exactly 88 ms: whole milliseconds, rounded down.
-    $readings = [5_000_000_000, 5_087_999_999, 6_000_000_000, 6_088_000_000];
+    $readings = [
+        5_000_000_000, 5_000_000_000, 5_087_999_999, 5_087_999_999,
+        6_000_000_000, 6_000_000_000, 6_088_000_000, 6_088_000_000,
+    ];
     $coordinator = new WebhookDeliveryCoordinator(
         app(DatabaseDeliveryStore::class),
         app(WebhookSecretResolverContract::class),
@@ -1207,15 +1210,17 @@ it('never sends a claimed delivery that is cancelled before its transport starts
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
 });
 
-it('never sends a delivery cancelled while its host was being resolved', function (): void {
+it('skips a delivery cancelled during resolution and continues serving its endpoint', function (): void {
     deliveryEndpoint();
-    coordinator()->dispatch(invoicePaidMessage());
+    $cancelled = coordinator()->dispatch(invoicePaidMessage('msg_cancelled'))->sole();
+    $live = coordinator()->dispatch(invoicePaidMessage('msg_live'))->sole();
+    $this->mock(ExceptionHandler::class)->shouldReceive('report')->never();
     $resolver = new class implements HostResolverContract
     {
         public function resolve(string $host): array
         {
             // The eraser commits its cancel while DNS answers.
-            WebhookDelivery::query()->update(['status' => WebhookDeliveryStatusEnum::Cancelled->value, 'payload' => null]);
+            WebhookDelivery::query()->where('event_id', 'msg_cancelled')->update(['status' => WebhookDeliveryStatusEnum::Cancelled->value, 'payload' => null]);
 
             return ['93.184.216.34'];
         }
@@ -1231,9 +1236,10 @@ it('never sends a delivery cancelled while its host was being resolved', functio
 
     coordinator()->work(50);
 
-    expect($this->transfer->requests)->toBe([])
-        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
-        ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
+    expect($this->transfer->requests)->toHaveCount(1)
+        ->and($cancelled->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
+        ->and($cancelled->attempts()->count())->toBe(0)
+        ->and($live->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 it('never claims or sends a delivery whose body has expired, before prune runs', function (): void {
@@ -1649,6 +1655,295 @@ it('gives every endpoint its turn when another has a large backlog', function ()
         ->and(WebhookDelivery::query()->where('endpoint_id', $busy->id)->where('status', 'delivered')->count())->toBe(2);
 });
 
+it('gives another organisation a turn within the shared time budget', function (?int $maxSeconds, int $deliveryBoundSeconds, int $expectedAttempts): void {
+    $firstOrganisation = (string) Str::uuid();
+    $secondOrganisation = (string) Str::uuid();
+
+    $firstEndpoint = deliveryEndpoint(['organisation_id' => $firstOrganisation]);
+    $firstEndpoint->subscriptions()->create(['event_type' => 'invoice.voided']);
+
+    foreach (range(2, 5) as $endpointNumber) {
+        deliveryEndpoint(['organisation_id' => $firstOrganisation, 'url' => "https://hooks.example.com/receiver-{$endpointNumber}"]);
+    }
+
+    deliveryEndpoint(['organisation_id' => $secondOrganisation, 'url' => 'https://other.example.com/receive']);
+    coordinator()->dispatch(invoicePaidMessage('msg_old'), organisationId: $firstOrganisation);
+    [$deferredDelivery] = coordinator()->dispatch(new WebhookMessage('msg_deferred', 'invoice.voided', new DateTimeImmutable, []), organisationId: $firstOrganisation)->all();
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    [$healthyDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_new'), organisationId: $secondOrganisation)->all();
+
+    $elapsedNanoseconds = 0;
+    $healthyStartedAt = null;
+    $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard($this->hostResolver),
+        $this->app->make(OutboundHttpLimits::class),
+        $this->clock,
+        function ($request, array $options) use (&$elapsedNanoseconds, &$healthyStartedAt) {
+            if ($request->getUri()->getHost() === 'hooks.example.com') {
+                $elapsedNanoseconds += (int) ($options['timeout'] * 1_000_000_000);
+                $this->transfer->failWithCurlError(28);
+            } else {
+                $healthyStartedAt = $elapsedNanoseconds;
+            }
+
+            return ($this->transfer)($request, $options);
+        },
+    ));
+    $worker = coordinatorWithMonotonicClock(function () use (&$elapsedNanoseconds): int {
+        return $elapsedNanoseconds;
+    });
+
+    expect($worker->work(4, $maxSeconds))->toBe($expectedAttempts)
+        ->and($healthyDelivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and($healthyStartedAt)->toBe($deliveryBoundSeconds * 1_000_000_000)
+        ->and(WebhookDeliveryAttempt::query()->where('error_code', 'timeout')->count())->toBe($expectedAttempts - 1)
+        ->and($deferredDelivery->refresh()->attempts_count)->toBe(0);
+})->with([
+    'a configured run budget' => [4, 2, 3],
+    'the deployment webhook deadline' => [null, 15, 4],
+]);
+
+it('delivers ten four-second sends within one run', function (bool $hasQuietOrganisation): void {
+    $busyOrganisation = (string) Str::uuid();
+    $quietOrganisation = (string) Str::uuid();
+
+    foreach (range(1, 10) as $endpointNumber) {
+        deliveryEndpoint(['organisation_id' => $busyOrganisation, 'url' => "https://hooks.example.com/receiver-{$endpointNumber}"]);
+    }
+
+    coordinator()->dispatch(invoicePaidMessage('msg_busy'), organisationId: $busyOrganisation);
+
+    if ($hasQuietOrganisation) {
+        deliveryEndpoint(['organisation_id' => $quietOrganisation, 'url' => 'https://other.example.com/receive']);
+        WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+        coordinator()->dispatch(invoicePaidMessage('msg_quiet'), organisationId: $quietOrganisation);
+    }
+
+    $elapsedNanoseconds = 0;
+    $quietStartedAt = null;
+    $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard($this->hostResolver),
+        $this->app->make(OutboundHttpLimits::class),
+        $this->clock,
+        function ($request, array $options) use (&$elapsedNanoseconds, &$quietStartedAt) {
+            if ($request->getUri()->getHost() === 'other.example.com') {
+                $quietStartedAt = $elapsedNanoseconds;
+            }
+
+            if ($options['timeout'] < 4) {
+                $this->transfer->failWithCurlError(28);
+            }
+
+            $elapsedNanoseconds += (int) (min($options['timeout'], 4) * 1_000_000_000);
+
+            return ($this->transfer)($request, $options);
+        },
+    ));
+    $worker = coordinatorWithMonotonicClock(function () use (&$elapsedNanoseconds): int {
+        return $elapsedNanoseconds;
+    });
+
+    $expectedDeliveries = $hasQuietOrganisation ? 11 : 10;
+
+    expect($worker->work(50, 60))->toBe($expectedDeliveries)
+        ->and($quietStartedAt)->toBe($hasQuietOrganisation ? 4_000_000_000 : null)
+        ->and($elapsedNanoseconds)->toBe($expectedDeliveries * 4_000_000_000)
+        ->and(WebhookDelivery::query()->where('status', WebhookDeliveryStatusEnum::Delivered)->count())->toBe($expectedDeliveries);
+})->with(['one organisation' => [false], 'with a quiet organisation' => [true]]);
+
+it('meters organisations even when several of their endpoints time out', function (int $slowEndpointCount, bool $hasFastFirstTurn, array $expectedTimeoutStarts, int $expectedHealthyFinish): void {
+    $slowOrganisation = (string) Str::uuid();
+    $healthyOrganisation = (string) Str::uuid();
+
+    if ($hasFastFirstTurn) {
+        deliveryEndpoint(['organisation_id' => $slowOrganisation, 'url' => 'https://other.example.com/first-turn']);
+    }
+
+    foreach (range(1, $slowEndpointCount) as $endpointNumber) {
+        deliveryEndpoint(['organisation_id' => $slowOrganisation, 'url' => "https://hooks.example.com/receiver-{$endpointNumber}"]);
+    }
+
+    foreach (range(1, 10) as $endpointNumber) {
+        deliveryEndpoint(['organisation_id' => $healthyOrganisation, 'url' => "https://other.example.com/receiver-{$endpointNumber}"]);
+    }
+
+    coordinator()->dispatch(invoicePaidMessage('msg_old'), organisationId: $slowOrganisation);
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    coordinator()->dispatch(invoicePaidMessage('msg_healthy_first'), organisationId: $healthyOrganisation);
+    coordinator()->dispatch(invoicePaidMessage('msg_healthy_second'), organisationId: $healthyOrganisation);
+
+    $elapsedNanoseconds = 0;
+    $timeoutStarts = [];
+    $lastHealthyFinishedAt = null;
+    $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard($this->hostResolver),
+        $this->app->make(OutboundHttpLimits::class),
+        $this->clock,
+        function ($request, array $options) use (&$elapsedNanoseconds, &$timeoutStarts, &$lastHealthyFinishedAt) {
+            if ($request->getUri()->getHost() === 'hooks.example.com') {
+                $timeoutStarts[] = $elapsedNanoseconds;
+                $elapsedNanoseconds += (int) ($options['timeout'] * 1_000_000_000);
+                $this->transfer->failWithCurlError(28);
+            } else {
+                $elapsedNanoseconds += 1_000_000_000;
+
+                if ($request->getUri()->getPath() !== '/first-turn') {
+                    $lastHealthyFinishedAt = $elapsedNanoseconds;
+                }
+            }
+
+            return ($this->transfer)($request, $options);
+        },
+    ));
+    $worker = coordinatorWithMonotonicClock(function () use (&$elapsedNanoseconds): int {
+        return $elapsedNanoseconds;
+    });
+
+    $worker->work(200, 60);
+
+    expect(WebhookDelivery::query()->where('organisation_id', $healthyOrganisation)->where('status', WebhookDeliveryStatusEnum::Delivered)->count())->toBe(20)
+        ->and($timeoutStarts)->toBe($expectedTimeoutStarts)
+        ->and($lastHealthyFinishedAt)->toBe($expectedHealthyFinish)
+        ->and($elapsedNanoseconds)->toBeLessThanOrEqual(60_000_000_000);
+})->with([
+    'one endpoint' => [1, false, [0], 35_000_000_000],
+    'five endpoints' => [5, false, [0, 30_000_000_000, 50_000_000_000], 50_000_000_000],
+    'ten endpoints' => [10, false, [0, 30_000_000_000, 50_000_000_000], 50_000_000_000],
+    'a fast first turn' => [5, true, [2_000_000_000, 32_000_000_000, 51_000_000_000], 51_000_000_000],
+]);
+
+it('charges near-deadline successes and errors the same worker time', function (int $slowStatus, int $healthyDuration, int $firstHealthyTurns, int $expectedHealthyDeliveries): void {
+    $slowOrganisation = (string) Str::uuid();
+    $healthyOrganisation = (string) Str::uuid();
+
+    foreach (range(1, 10) as $endpointNumber) {
+        deliveryEndpoint(['organisation_id' => $slowOrganisation, 'url' => "https://hooks.example.com/receiver-{$endpointNumber}"]);
+        deliveryEndpoint(['organisation_id' => $healthyOrganisation, 'url' => "https://other.example.com/receiver-{$endpointNumber}"]);
+    }
+
+    coordinator()->dispatch(invoicePaidMessage('msg_old'), organisationId: $slowOrganisation);
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    coordinator()->dispatch(invoicePaidMessage('msg_healthy_first'), organisationId: $healthyOrganisation);
+    coordinator()->dispatch(invoicePaidMessage('msg_healthy_second'), organisationId: $healthyOrganisation);
+
+    $elapsedNanoseconds = 0;
+    $slowStarts = [];
+    $slowDuration = 14_990_000_000;
+    $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
+        new HttpFactory,
+        new RemoteUrlGuard($this->hostResolver),
+        $this->app->make(OutboundHttpLimits::class),
+        $this->clock,
+        function ($request, array $options) use (&$elapsedNanoseconds, &$slowStarts, $slowStatus, $healthyDuration, $slowDuration) {
+            $isSlow = $request->getUri()->getHost() === 'hooks.example.com';
+            $duration = $isSlow ? $slowDuration : $healthyDuration;
+            $transportBudget = (int) round($options['timeout'] * 1_000_000_000);
+
+            if ($isSlow) {
+                $slowStarts[] = $elapsedNanoseconds;
+            }
+
+            $elapsedNanoseconds += min($duration, $transportBudget);
+
+            if ($transportBudget < $duration) {
+                $this->transfer->failWithCurlError(28);
+            } elseif ($isSlow && $slowStatus === 0) {
+                $this->transfer->failWithCurlError(56);
+            } elseif ($isSlow) {
+                $this->transfer->respond($slowStatus);
+            }
+
+            return ($this->transfer)($request, $options);
+        },
+    ));
+    $worker = coordinatorWithMonotonicClock(function () use (&$elapsedNanoseconds): int {
+        return $elapsedNanoseconds;
+    });
+
+    $worker->work(200, 60);
+
+    // Both healthy backlogs need more than the default webhook send deadline
+    // in aggregate.
+    expect(WebhookDelivery::query()->where('organisation_id', $healthyOrganisation)->where('status', WebhookDeliveryStatusEnum::Delivered)->count())->toBe($expectedHealthyDeliveries)
+        ->and($slowStarts)->toBe([0, $slowDuration + $firstHealthyTurns * $healthyDuration, 2 * $slowDuration + $expectedHealthyDeliveries * $healthyDuration])
+        ->and($elapsedNanoseconds)->toBe(60_000_000_000);
+})->with([
+    'success beside 1.5-second receivers' => [200, 1_500_000_000, 10, 20],
+    'success beside 2-second receivers' => [200, 2_000_000_000, 8, 15],
+    'server error beside 1.5-second receivers' => [500, 1_500_000_000, 10, 20],
+    'server error beside 2-second receivers' => [500, 2_000_000_000, 8, 15],
+    'reset beside 1.5-second receivers' => [0, 1_500_000_000, 10, 20],
+    'reset beside 2-second receivers' => [0, 2_000_000_000, 8, 15],
+]);
+
+it('breaks equal worker time by the oldest due delivery', function (): void {
+    $laterOrganisation = (string) Str::uuid();
+    $earlierOrganisation = (string) Str::uuid();
+    deliveryEndpoint(['organisation_id' => $laterOrganisation, 'url' => 'https://other.example.com/receive']);
+    deliveryEndpoint(['organisation_id' => $earlierOrganisation, 'last_success_at' => '2026-11-23 09:30:00']);
+    coordinator()->dispatch(invoicePaidMessage('msg_later'), organisationId: $laterOrganisation);
+    [$earlierDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_earlier'), organisationId: $earlierOrganisation)->all();
+    $earlierDelivery->forceFill(['next_attempt_at' => '2026-11-23 09:00:00'])->save();
+
+    expect(coordinatorWithMonotonicClock(static fn (): int => 0)->work(2))->toBe(2)
+        ->and($this->transfer->requests[0]->getUri()->getHost())->toBe('hooks.example.com')
+        ->and($this->transfer->requests[1]->getUri()->getHost())->toBe('other.example.com');
+});
+
+it('leaves other due deliveries at a timed-out endpoint for a later run', function (): void {
+    $timedOutEndpoint = deliveryEndpoint(['max_concurrency' => 3]);
+    $healthyEndpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive'], ['invoice.voided']);
+    coordinator()->dispatch(invoicePaidMessage('msg_first'));
+    coordinator()->dispatch(invoicePaidMessage('msg_second'));
+    coordinator()->dispatch(new WebhookMessage('msg_other', 'invoice.voided', new DateTimeImmutable, []));
+    $this->transfer->failWithCurlError(28);
+
+    expect(coordinator()->work(10))->toBe(2)
+        ->and($timedOutEndpoint->deliveries()->where('event_id', 'msg_second')->sole()->attempts_count)->toBe(0)
+        ->and($healthyEndpoint->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and(coordinator()->work(10))->toBe(1)
+        ->and($timedOutEndpoint->deliveries()->where('event_id', 'msg_second')->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
+it('rotates first turns across single-attempt runs', function (): void {
+    $firstOrganisation = (string) Str::uuid();
+    $secondOrganisation = (string) Str::uuid();
+    deliveryEndpoint(['organisation_id' => $firstOrganisation]);
+    deliveryEndpoint(['organisation_id' => $firstOrganisation]);
+    deliveryEndpoint(['organisation_id' => $secondOrganisation, 'url' => 'https://other.example.com/receive']);
+    coordinator()->dispatch(invoicePaidMessage('msg_old'), organisationId: $firstOrganisation);
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    [$healthyDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_new'), organisationId: $secondOrganisation)->all();
+    $this->transfer->failWithCurlError(28);
+
+    expect(coordinator()->work(1))->toBe(1)
+        ->and($healthyDelivery->refresh()->attempts_count)->toBe(0)
+        ->and(coordinator()->work(1))->toBe(1)
+        ->and($healthyDelivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
+it('gives an organisation its first eligible turn when its older endpoints have no capacity', function (): void {
+    $firstOrganisation = (string) Str::uuid();
+    $secondOrganisation = (string) Str::uuid();
+
+    foreach (range(1, 4) as $endpointNumber) {
+        deliveryEndpoint(['organisation_id' => $firstOrganisation]);
+        deliveryEndpoint(['organisation_id' => $secondOrganisation, 'max_concurrency' => 0]);
+    }
+
+    coordinator()->dispatch(invoicePaidMessage('msg_old'), organisationId: $firstOrganisation);
+    coordinator()->dispatch(invoicePaidMessage('msg_paused'), organisationId: $secondOrganisation);
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    $healthyEndpoint = deliveryEndpoint(['organisation_id' => $secondOrganisation, 'url' => 'https://other.example.com/receive']);
+    coordinator()->dispatch(invoicePaidMessage('msg_new'), organisationId: $secondOrganisation);
+
+    expect(coordinator()->work(2))->toBe(2)
+        ->and($healthyEndpoint->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
 it('does not send to an endpoint disabled after the batch was selected', function (): void {
     $first = deliveryEndpoint();
     $second = deliveryEndpoint(['url' => 'https://other.example.com/receive']);
@@ -2015,6 +2310,15 @@ function coordinatorOnAClockThatTicksPerRead(?array $readings = null): WebhookDe
 {
     $seconds = 0;
 
+    // One second per read, including the attempt's worker time and send time.
+    return coordinatorWithMonotonicClock(function () use (&$seconds, &$readings): int {
+        return $readings === null ? $seconds++ * 1_000_000_000 : (int) array_shift($readings);
+    });
+}
+
+/** @param Closure(): int $clock */
+function coordinatorWithMonotonicClock(Closure $clock): WebhookDeliveryCoordinator
+{
     return new WebhookDeliveryCoordinator(
         app(DatabaseDeliveryStore::class),
         app(WebhookSecretResolverContract::class),
@@ -2031,10 +2335,7 @@ function coordinatorOnAClockThatTicksPerRead(?array $readings = null): WebhookDe
         disablePolicy: app(EndpointDisablePolicy::class),
         events: app(Dispatcher::class),
         userPublicIdResolver: app(UserPublicIdResolverContract::class),
-        // One second per read: the run's start, each budget check, and an attempt's start and end.
-        nanosecondClock: function () use (&$seconds, &$readings): int {
-            return $readings === null ? $seconds++ * 1_000_000_000 : (int) array_shift($readings);
-        },
+        nanosecondClock: $clock,
     );
 }
 
@@ -2045,8 +2346,9 @@ it('starts an attempt a nanosecond before the budget ends, and none at its end',
         coordinator()->dispatch(invoicePaidMessage("msg_{$number}"));
     }
 
-    // The run's start, the first check, the attempt's start and end, the second check.
-    expect(coordinatorOnAClockThatTicksPerRead([0, 999_999_999, 999_999_999, 999_999_999, 1_000_000_000])->work(50, 1))->toBe(1);
+    // The run's start, the first check, the attempt's start and end, its final charge, the second check.
+    expect(coordinatorOnAClockThatTicksPerRead([0, 999_999_999, 999_999_999, 999_999_999, 999_999_999, 1_000_000_000])->work(50, 1))->toBe(1)
+        ->and($this->transfer->requests)->toHaveCount(1);
 });
 
 it('starts no new attempt once the time budget is spent', function (?int $maxSeconds, int $expectedAttempts): void {
@@ -2060,8 +2362,8 @@ it('starts no new attempt once the time budget is spent', function (?int $maxSec
         ->and($this->transfer->requests)->toHaveCount($expectedAttempts);
 })->with([
     'no budget' => [null, 5],
-    'spent exactly at the fourth check' => [10, 3],
-    'a second more' => [11, 4],
+    'spent exactly at the fourth check' => [13, 3],
+    'a second more' => [14, 4],
 ]);
 
 it('refuses a time budget below one second', function (): void {

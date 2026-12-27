@@ -184,7 +184,7 @@ it('reads claim capacity and the final organisation check from the writer', func
         $connection = DB::connection('outbound_split');
         $connection->forgetRecordModificationState();
         expect($connection->table('webhook_deliveries')->where('id', $delivery->id)->value('claimed_until'))->toBeNull()
-            ->and($store->dueCandidates($concurrency, 10))->toBe($concurrency === 1 ? [$free->id] : [$backlog->id, $free->id]);
+            ->and(array_column($store->dueCandidates($concurrency, 10), 'deliveryId'))->toBe($concurrency === 1 ? [$free->id] : [$backlog->id, $free->id]);
 
         $connection->table('webhook_endpoints')->where('id', $delivery->endpoint_id)->update(['organisation_id' => MOVE_OTHER_ORGANISATION]);
         $connection->forgetRecordModificationState();

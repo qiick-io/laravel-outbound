@@ -49,7 +49,6 @@ it('allows mass assignment of the listed attributes only', function (string $mod
 })->with([
     'endpoint' => [WebhookEndpoint::class, [
         'name', 'description', 'url', 'payload_version', 'https_only',
-        'timeout_seconds', 'max_concurrency',
         'retry_preset', 'max_attempts', 'headers', 'metadata',
     ]],
     'endpoint secret' => [WebhookEndpointSecret::class, ['metadata']],

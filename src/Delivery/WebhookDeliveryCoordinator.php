@@ -16,6 +16,7 @@ use InvalidArgumentException;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
 use Qiick\Outbound\Data\DeliveryOutcomeData;
+use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Enums\WebhookAttemptTriggerEnum;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
@@ -43,6 +44,7 @@ use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\WebhookException;
 use Qiick\Outbound\Webhooks\WebhookMessage;
 use Qiick\Outbound\Webhooks\WebhookSigningSet;
+use SplMinHeap;
 use Throwable;
 
 /**
@@ -73,6 +75,9 @@ final class WebhookDeliveryCoordinator
     private const NANOSECONDS_PER_MILLISECOND = 1_000_000;
 
     private const GONE_HTTP_STATUS = 410;
+
+    /** A single send leaves half the run budget available to other organisations. */
+    private const SHARED_SEND_BUDGET_DIVISOR = 2;
 
     /**
      * @param  int  $timeoutSeconds  `outbound.webhooks.timeout_seconds` (15)
@@ -160,7 +165,9 @@ final class WebhookDeliveryCoordinator
      * Send one attempt for each of up to `$limit` due deliveries, and, with
      * `$maxSeconds`, start none once that long has passed since the run
      * began: an attempt already on the wire finishes, so a run can overrun
-     * the budget by one send (at most the chain deadline).
+     * the budget by one send. Each turn goes to the organisation that has
+     * used the least worker time in this run, with ties going to the oldest
+     * due delivery. A timed-out endpoint waits until the next run.
      *
      * Each delivery is leased on its own, right before its send, for the
      * longest a send can take (the redirect-chain deadline) plus a minute: a
@@ -189,32 +196,74 @@ final class WebhookDeliveryCoordinator
 
         $attemptCount = 0;
         $deadline = $maxSeconds === null ? null : $this->nanoseconds() + $maxSeconds * self::NANOSECONDS_PER_SECOND;
+        $candidatesByOrganisation = [];
 
-        foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency) as $deliveryId) {
-            if ($deadline !== null && $this->nanoseconds() >= $deadline) {
+        foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency) as $candidate) {
+            $candidatesByOrganisation[$candidate->organisationId ?? 'instance'][] = $candidate;
+        }
+
+        // Sorting one head per organisation keeps all its other deliveries
+        // in due order while its position changes after each attempt.
+        /** @var SplMinHeap<array{int, int, int, string, int}> $turns */
+        $turns = new SplMinHeap;
+
+        foreach ($candidatesByOrganisation as $organisationKey => $deliveries) {
+            $first = $deliveries[0];
+            $turns->insert([0, $first->nextAttemptAt, $first->deliveryId, $organisationKey, 0]);
+        }
+
+        $isSharedRun = count($candidatesByOrganisation) > 1;
+        $timedOutEndpoints = [];
+
+        while (! $turns->isEmpty() && $attemptCount < $limit) {
+            [$timeUsed, , , $organisationKey, $position] = $turns->extract();
+            $candidate = $candidatesByOrganisation[$organisationKey][$position];
+            $startedAt = $this->nanoseconds();
+
+            if ($deadline !== null && $startedAt >= $deadline) {
                 return $attemptCount;
             }
 
+            $sendDeadline = null;
+
+            if ($isSharedRun && $maxSeconds !== null) {
+                $sendDeadline = (int) ($turns->isEmpty()
+                    ? $deadline
+                    : min($deadline, $startedAt + $maxSeconds * self::NANOSECONDS_PER_SECOND / self::SHARED_SEND_BUDGET_DIVISOR));
+            }
+
             try {
-                $delivery = $this->store->claim($deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
+                $delivery = $this->store->claim($candidate->deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
 
-                if ($delivery === null) {
-                    continue;
+                if ($delivery !== null) {
+                    $attemptCount++;
+
+                    if ($this->attempt($delivery, $sendDeadline)) {
+                        $timedOutEndpoints[$candidate->endpointId] = $candidate->endpointId;
+                    }
                 }
-
-                $attemptCount++;
-                $this->attempt($delivery);
             } catch (Throwable $exception) {
                 // A failed claim leaves the delivery due. A failed write after
                 // transport leaves it due after the lease expires.
                 $this->exceptionHandler->report($exception);
+            }
+
+            $timeUsed += $this->nanoseconds() - $startedAt;
+
+            while (($next = $candidatesByOrganisation[$organisationKey][++$position] ?? null) !== null) {
+                if (! isset($timedOutEndpoints[$next->endpointId])) {
+                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $position]);
+
+                    break;
+                }
             }
         }
 
         return $attemptCount;
     }
 
-    private function attempt(WebhookDelivery $delivery): void
+    /** @return bool whether this endpoint timed out and should yield its remaining turns */
+    private function attempt(WebhookDelivery $delivery, ?int $sendDeadline): bool
     {
         $endpoint = $delivery->endpoint;
         $attemptNumber = $delivery->attempts_count + 1;
@@ -222,12 +271,12 @@ final class WebhookDeliveryCoordinator
         $startedAt = $this->nanoseconds();
 
         try {
-            $outcome = $this->send($delivery, $endpoint, $attemptedAt->getTimestamp());
+            $outcome = $this->send($delivery, $endpoint, $attemptedAt->getTimestamp(), $sendDeadline);
 
             // Nothing went out, and nothing is recorded: a cancelled delivery
             // is never claimed again, and prune exhausts an expired one.
             if ($outcome === null) {
-                return;
+                return false;
             }
         } catch (Throwable $exception) {
             // An endpoint row the request cannot be built from (a non-string
@@ -284,6 +333,8 @@ final class WebhookDeliveryCoordinator
                 $this->disable($endpoint, $disableReason, $attemptedAt, $this->disablePolicy->streakStillRequired($disableReason, $attemptedAt, $disableSettings));
             }
         }
+
+        return $outcome->errorCode === OutboundTransportErrorKindEnum::Timeout->value;
     }
 
     /**
@@ -310,7 +361,7 @@ final class WebhookDeliveryCoordinator
         // Receiver-directed waits start with the response. A DNS refusal
         // starts its wait once preparation ends, so slow lookups back off.
         // Round up because the database stores whole seconds.
-        $retryFrom = $hasPreparationTimedOut || (($retryAfterSeconds ?? 0) > 0 && RetryPolicy::isOverloadStatus($httpStatus))
+        $retryFrom = $hasPreparationTimedOut || ($retryAfterSeconds > 0 && RetryPolicy::isOverloadStatus($httpStatus))
             ? $responseReceivedAt->ceilSecond()
             : $attemptedAt;
         $isSuccess = $outcome->status === WebhookAttemptStatusEnum::Delivered;
@@ -579,7 +630,7 @@ final class WebhookDeliveryCoordinator
      * Null when nothing was sent: the delivery was cancelled, or its body
      * expired, since the claim.
      */
-    private function send(WebhookDelivery $delivery, WebhookEndpoint $endpoint, int $webhookTimestamp): ?DeliveryOutcomeData
+    private function send(WebhookDelivery $delivery, WebhookEndpoint $endpoint, int $webhookTimestamp, ?int $sendDeadline): ?DeliveryOutcomeData
     {
         // A beta row can still expect a different wire format. Read the stored
         // value directly because current schemas have no such attribute.
@@ -606,7 +657,7 @@ final class WebhookDeliveryCoordinator
                         ->withHeaders($signedWebhook->headers)
                         ->withBody($signedWebhook->rawBody, 'application/json');
                 },
-                $this->requestOptionsFor($endpoint),
+                $this->requestOptionsFor($endpoint, $sendDeadline),
                 // The eraser may have cancelled the delivery, or its body may
                 // have expired, since this worker claimed it: read the row
                 // again after DNS, right before the transport. Known limit: a
@@ -709,16 +760,20 @@ final class WebhookDeliveryCoordinator
         return (WebhookRetryPresetEnum::tryFrom((string) $endpoint->retry_preset) ?? $this->defaultRetryPreset)->delays();
     }
 
-    private function requestOptionsFor(WebhookEndpoint $endpoint): HttpRequestOptions
+    private function requestOptionsFor(WebhookEndpoint $endpoint, ?int $sendDeadline): HttpRequestOptions
     {
         // A row written before the model refused it, or around the model, can
         // hold a timeout below 1 second: it falls back like null.
-        $endpointTimeoutSeconds = $endpoint->timeout_seconds ?? 0;
-        $timeoutSeconds = $endpointTimeoutSeconds < 1 ? $this->timeoutSeconds : $endpointTimeoutSeconds;
+        $endpointTimeoutSeconds = $endpoint->timeout_seconds;
+        $timeoutSeconds = min(
+            $endpointTimeoutSeconds < 1 ? $this->timeoutSeconds : $endpointTimeoutSeconds,
+            $this->timeoutSeconds,
+            $this->limits->maxTimeoutSeconds,
+        );
+        $remainingSeconds = $sendDeadline === null ? $timeoutSeconds : max(0, ($sendDeadline - $this->nanoseconds()) / self::NANOSECONDS_PER_SECOND);
 
         return new HttpRequestOptions(
-            // An endpoint may raise its timeout, never past the configured maximum.
-            timeoutSeconds: min($timeoutSeconds, $this->limits->maxTimeoutSeconds),
+            timeoutSeconds: $timeoutSeconds,
             connectTimeoutSeconds: $this->connectTimeoutSeconds,
             maxResponseBytes: $this->maxResponseBytes,
             urlOptions: new UrlGuardOptions(
@@ -728,6 +783,7 @@ final class WebhookDeliveryCoordinator
                 // ssrf.allow_private_hosts ceiling; anything else is false.
                 allowPrivateHosts: $endpoint->allow_private_hosts === true,
             ),
+            totalDeadlineSeconds: min($timeoutSeconds, $remainingSeconds),
         );
     }
 
