@@ -9,10 +9,12 @@ use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Database\QueryException;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Encryption\Encrypter;
 use InvalidArgumentException;
 use JsonException;
+use Pdo\Sqlite;
+use PDOException;
 
 /**
  * Eloquent cast that encrypts a column at rest in a self-describing envelope.
@@ -261,11 +263,15 @@ final class VersionedEncryptedCast implements CastsAttributes
             return false;
         }
 
-        // SQLite refuses a write, even one that matches nothing, in a transaction whose snapshot is old.
-        if ($connection->getDriverName() === 'sqlite') {
+        // Only a WAL database lets others commit while this session reads an old snapshot: ask in a new, read-only one.
+        if ($connection->getDriverName() === 'sqlite' && $connection->scalar('pragma journal_mode') === 'wal') {
+            $databasePath = $connection->scalar("select file from pragma_database_list where name = 'main'");
+
             try {
-                $connection->table(self::CONVERSIONS_TABLE)->where('format', '')->delete();
-            } catch (QueryException) {
+                $freshSession = new Sqlite('sqlite:'.(is_string($databasePath) ? $databasePath : ''), options: [Sqlite::ATTR_OPEN_FLAGS => Sqlite::OPEN_READONLY]);
+
+                return self::isConversionOpen(new SQLiteConnection($freshSession, '', $connection->getTablePrefix()));
+            } catch (PDOException) {
                 return false;
             }
         }
