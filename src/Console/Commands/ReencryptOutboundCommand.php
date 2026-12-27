@@ -40,6 +40,9 @@ use UnexpectedValueException;
  */
 final class ReencryptOutboundCommand extends Command
 {
+    /** Encrypted delivery bodies can be large even before they are decoded, as in the exporter. */
+    private const int BATCH_SIZE = 25;
+
     /** @var string */
     protected $signature = 'outbound:reencrypt
         {--dry-run : Count the rows that would be rewritten, and change nothing}';
@@ -121,7 +124,7 @@ final class ReencryptOutboundCommand extends Command
             $refusedLegacyRowCount = 0;
             $invalidRowCount = 0;
             $selectedColumns = ['id', ...VersionedEncryptedCast::contextColumns($table), $column, ...($column === 'payload' ? ['payload_hash'] : [])];
-            $rows = $connection->table($table)->select($selectedColumns)->whereNotNull($column)->lazyById();
+            $rows = $connection->table($table)->select($selectedColumns)->whereNotNull($column)->lazyById(self::BATCH_SIZE);
 
             /** @var stdClass $row */
             foreach ($rows as $row) {

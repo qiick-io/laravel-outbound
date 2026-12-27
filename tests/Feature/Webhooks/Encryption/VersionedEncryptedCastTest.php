@@ -174,6 +174,28 @@ it('re-encrypts legacy and previous-key rows with outbound:reencrypt, after a dr
     expect(storedCiphertexts()['secret'])->toStartWith('v2:aes-256-gcm:');
 });
 
+it('reads the encrypted rows in small batches, since a body can be as large as max_payload_bytes', function (): void {
+    ['endpoint' => $endpoint, 'delivery' => $delivery] = encryptedOutboundRows();
+
+    foreach (range(2, 26) as $number) {
+        $endpoint->deliveries()->make()->usePayload('{"type":"invoice.paid"}')->forceFill([
+            'event_id' => "msg_{$number}",
+            'event_type' => $delivery->event_type,
+            'occurred_at' => $delivery->occurred_at,
+            'payload_version' => '1',
+            'max_attempts' => 10,
+            'payload_expires_at' => $delivery->payload_expires_at,
+        ])->save();
+    }
+    useEncryptionKeys($this->newKey, [$this->oldKey]);
+    DB::enableQueryLog();
+
+    $this->artisan('outbound:reencrypt')->expectsOutput('Re-encrypted 26 rows of webhook_deliveries.payload.')->assertSuccessful();
+
+    $bodyReads = array_filter(array_column(DB::getQueryLog(), 'query'), static fn (string $query): bool => preg_match('/^select .*webhook_deliveries/', $query) === 1);
+    expect($bodyReads)->toHaveCount(2)->each->toEndWith('limit 25');
+});
+
 it('leaves a row it cannot decrypt unchanged and exits non-zero without printing it', function (): void {
     encryptedOutboundRows();
     useEncryptionKeys($this->newKey);
