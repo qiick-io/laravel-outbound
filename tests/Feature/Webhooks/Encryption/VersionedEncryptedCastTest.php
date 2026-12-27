@@ -673,6 +673,28 @@ it('refuses legacy rows when a parallel run records the conversion first', funct
     expect($hasRecorded)->toBeTrue()->and(storedCiphertexts())->toBe($stored);
 });
 
+it('keeps its own rewrites when a parallel run records the conversion first', function (): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    useEncryptionKeys($this->newKey, [$this->oldKey]);
+    $transactionLevel = DB::transactionLevel();
+    $hasRecorded = false;
+    DB::connection()->beforeExecuting(function (string $statement) use (&$hasRecorded): void {
+        if (! $hasRecorded && preg_match('/^insert .*webhook_encryption_conversions/', $statement) === 1) {
+            $hasRecorded = true;
+            DB::table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+        }
+    });
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('Re-encrypted 1 rows of webhook_endpoint_secrets.secret.')
+        ->doesntExpectOutputToContain('complete and recorded')
+        ->assertSuccessful();
+    expect($hasRecorded)->toBeTrue()
+        ->and(VersionedEncryptedCast::isCurrent(storedCiphertexts()['secret']))->toBeTrue()
+        ->and(DB::transactionLevel())->toBe($transactionLevel);
+});
+
 it('keeps the rows a key rotation could rewrite once the conversion is recorded, even if another row fails', function (): void {
     encryptedOutboundRows();
     DB::table('webhook_deliveries')->update(['payload' => 'v2:corrupted']);

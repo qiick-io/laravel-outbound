@@ -64,7 +64,7 @@ final class ReencryptOutboundCommand extends Command
         $isConversionOpen = VersionedEncryptedCast::isConversionOpen($connection);
 
         return $isDryRun || ! $isConversionOpen
-            ? $this->rewriteRows($connection, $isDryRun, $isConversionOpen)
+            ? $this->rewriteRows($connection, $isDryRun, $isConversionOpen, isLocking: false)
             : $this->completeConversion($connection);
     }
 
@@ -121,7 +121,7 @@ final class ReencryptOutboundCommand extends Command
     /**
      * @param  bool  $isLocking  read the latest committed rows, also under MySQL's repeatable read
      */
-    private function rewriteRows(Connection $connection, bool $isDryRun, bool $isConversionOpen, bool $isLocking = false): int
+    private function rewriteRows(Connection $connection, bool $isDryRun, bool $isConversionOpen, bool $isLocking): int
     {
         $isLegacyAccepted = $isConversionOpen && config('outbound.encryption.should_accept_legacy') === true;
         $hasUnreadableRows = false;
