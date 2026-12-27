@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\PostgresConnection;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\DB;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
@@ -799,3 +801,56 @@ it('decides by the record in the database a row was read from, not the default o
         DB::purge('outbound_other');
     }
 })->with(['default open, other closed' => true, 'default closed, other open' => false]);
+
+it('refuses a legacy value in an SQLite transaction whose snapshot is older than the record', function (): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $databasePath = (string) tempnam(sys_get_temp_dir(), 'outbound-wal-');
+    $configuration = ['driver' => 'sqlite', 'database' => $databasePath, 'busy_timeout' => 0, 'journal_mode' => 'wal'];
+    config()->set('database.connections.outbound_reader', $configuration);
+    config()->set('database.connections.outbound_writer', $configuration);
+    $stored = unboundEnvelope($this->oldKey, 'x');
+
+    try {
+        $writer = DB::connection('outbound_writer');
+        DB::usingConnection('outbound_writer', fn () => (require __DIR__.'/../../../../database/migrations/2026_12_26_000001_create_webhook_encryption_conversions_table.php')->up());
+        $writer->table('webhook_encryption_conversions')->delete();
+        $reader = DB::connection('outbound_reader');
+
+        $reader->beginTransaction();
+        expect(VersionedEncryptedCast::decrypt($stored, 'row', $reader))->toBe('x');
+        $reader->rollBack();
+
+        $reader->beginTransaction();
+        expect($reader->table('webhook_encryption_conversions')->exists())->toBeFalse();
+        $writer->table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+
+        expect($reader->table('webhook_encryption_conversions')->exists())->toBeFalse()
+            ->and(fn () => VersionedEncryptedCast::decrypt($stored, 'row', $reader))->toThrow(DecryptException::class, 'completed its conversion');
+    } finally {
+        DB::purge('outbound_reader');
+        DB::purge('outbound_writer');
+        array_map(unlink(...), glob($databasePath.'*') ?: []);
+    }
+});
+
+it('reads the record of a server database outside the snapshot, or refuses', function (string $driver, ?string $isolationLevel, bool $isRecorded, bool $isAccepted): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $connection = Mockery::mock(($driver === 'pgsql' ? PostgresConnection::class : MySqlConnection::class).'[getSchemaBuilder,scalar,select]', [static fn () => null, '', '', ['driver' => $driver]]);
+    $connection->shouldReceive('getSchemaBuilder->hasTable')->andReturnTrue();
+    $connection->shouldReceive('scalar')->with('show transaction_isolation')->andReturn($isolationLevel);
+    // The snapshot has no record; only the last read may see it.
+    $connection->shouldReceive('select')->andReturnUsing(static fn (string $query): array => match (true) {
+        str_contains($query, 'exists') => [['exists' => 0]],
+        $driver === 'pgsql' ? ! str_contains($query, ' for ') : str_ends_with($query, 'lock in share mode') => $isRecorded ? [(object) ['format' => 'v2']] : [],
+        default => throw new LogicException("Unexpected read: {$query}"),
+    });
+    $read = fn (): string => VersionedEncryptedCast::decrypt(unboundEnvelope($this->oldKey, 'x'), 'row', $connection);
+
+    $isAccepted ? expect($read())->toBe('x') : expect($read)->toThrow(DecryptException::class, 'completed its conversion');
+})->with([
+    'mysql, recorded since' => ['mysql', null, true, false],
+    'mysql, still open' => ['mysql', null, false, true],
+    'postgres read committed, recorded since' => ['pgsql', 'read committed', true, false],
+    'postgres read committed, still open' => ['pgsql', 'read committed', false, true],
+    'postgres repeatable read' => ['pgsql', 'repeatable read', false, false],
+]);

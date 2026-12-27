@@ -8,6 +8,8 @@ use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
 use Illuminate\Encryption\Encrypter;
 use InvalidArgumentException;
 use JsonException;
@@ -193,7 +195,7 @@ final class VersionedEncryptedCast implements CastsAttributes
                 throw new DecryptException('The stored value uses a legacy encryption format, which outbound.encryption.should_accept_legacy does not allow.');
             }
 
-            if (! ($conversion instanceof Connection ? self::isConversionOpen($conversion) : $conversion)) {
+            if (! ($conversion instanceof Connection ? self::isConversionStillOpen($conversion) : $conversion)) {
                 throw new DecryptException('The stored value uses a legacy encryption format, refused because this database completed its conversion (or has not run the package migrations).');
             }
         }
@@ -233,12 +235,45 @@ final class VersionedEncryptedCast implements CastsAttributes
     /**
      * Whether the database of this connection may still convert legacy values.
      * Without the table nothing can record the conversion, so they are refused
-     * as well.
+     * as well. Inside a transaction this can be an old answer: whoever converts
+     * must also claim the record.
      */
     public static function isConversionOpen(Connection $connection): bool
     {
         return $connection->getSchemaBuilder()->hasTable(self::CONVERSIONS_TABLE)
             && ! $connection->table(self::CONVERSIONS_TABLE)->useWritePdo()->where('format', self::FORMAT_VERSION)->exists();
+    }
+
+    /**
+     * {@see isConversionOpen()} as committed by any session, not as the
+     * snapshot of the caller's transaction has it. Closed when that is unknown.
+     */
+    private static function isConversionStillOpen(Connection $connection): bool
+    {
+        if (! self::isConversionOpen($connection)) {
+            return false;
+        }
+
+        $isPostgres = $connection->getDriverName() === 'pgsql';
+
+        // Above read committed, no PostgreSQL read sees rows committed after the snapshot.
+        if ($isPostgres && $connection->scalar('show transaction_isolation') !== 'read committed') {
+            return false;
+        }
+
+        // SQLite refuses a write, even one that matches nothing, in a transaction whose snapshot is old.
+        if ($connection->getDriverName() === 'sqlite') {
+            try {
+                $connection->table(self::CONVERSIONS_TABLE)->where('format', '')->delete();
+            } catch (QueryException) {
+                return false;
+            }
+        }
+
+        // On MySQL and MariaDB only a locking read leaves the snapshot. PostgreSQL would refuse one in a read-only transaction.
+        return $connection->table(self::CONVERSIONS_TABLE)->useWritePdo()->where('format', self::FORMAT_VERSION)
+            ->when(! $isPostgres, static fn (Builder $query): Builder => $query->sharedLock())
+            ->value('format') === null;
     }
 
     /** Whether a stored value is in a format that is not tied to its row. */

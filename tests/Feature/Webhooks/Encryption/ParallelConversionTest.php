@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Connection;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Export\OutboundExporter;
 use Qiick\Outbound\Models\WebhookEndpoint;
 
 /*
@@ -42,6 +44,7 @@ afterEach(function (): void {
     $this->parallel->rollBack(0);
     DB::purge('outbound_parallel');
     DB::connection()->rollBack(0);
+    DB::table('webhook_deliveries')->delete();
     DB::table('webhook_endpoints')->delete();
     DB::table('webhook_encryption_conversions')->insertOrIgnore(['format' => 'v2', 'completed_at' => now()]);
 });
@@ -100,11 +103,51 @@ it('converts a legacy row stored after the snapshot of its caller', function ():
         ->and($later->refresh()->headers)->toBe(['X-Fixture' => 'a']);
 });
 
+it('refuses legacy values a transaction read before another session completed the conversion', function (string $isolationLevel): void {
+    $isMySqlFamily = $this->parallel->getDriverName() !== 'pgsql';
+    $this->parallel->statement($isMySqlFamily
+        ? "set session transaction isolation level {$isolationLevel}"
+        : "set session characteristics as transaction isolation level {$isolationLevel}");
+    $personId = '019ab0c4-9f3e-7d11-8a2b-3c4d5e6f7a8b';
+    $delivery = $this->endpoint->deliveries()->make()->usePayload('{}')->forceFill([
+        'event_id' => 'msg_1', 'event_type' => 'a', 'occurred_at' => now(), 'payload_version' => '1',
+        'max_attempts' => 1, 'payload_expires_at' => now()->addDay(), 'subject_public_id' => $personId,
+    ]);
+    $delivery->save();
+    DB::table('webhook_deliveries')->update(['payload' => app(Encrypter::class)->encryptString('{}')]);
+    $export = fn (): array => DB::usingConnection('outbound_parallel', fn (): array => app(OutboundExporter::class)->export('1', $personId));
+
+    $this->parallel->beginTransaction();
+    $endpoint = WebhookEndpoint::on('outbound_parallel')->sole();
+    $isSnapshotKept = $isolationLevel === 'repeatable read';
+
+    if ($isMySqlFamily || ! $isSnapshotKept) {
+        expect($endpoint->headers)->toBe(['X-Fixture' => 'a']);
+        // The locking read of the open record would make the conversion wait for this transaction.
+        $this->parallel->rollBack();
+        $this->parallel->beginTransaction();
+        $endpoint = WebhookEndpoint::on('outbound_parallel')->sole();
+    }
+
+    [$exitCode, $output] = reencryptOn(DB::connection());
+    expect($exitCode)->toBe(0, $output)
+        ->and(fn () => $endpoint->headers)->toThrow(DecryptException::class, 'completed its conversion');
+
+    if ($isSnapshotKept) {
+        // The transaction still sees the old rows and no record.
+        expect($this->parallel->table('webhook_endpoints')->sole()->headers)->not->toStartWith('v2:')
+            ->and($this->parallel->table('webhook_encryption_conversions')->exists())->toBeFalse()
+            ->and($export)->toThrow(RuntimeException::class, 'Outbound export could not decrypt a delivery payload.');
+    } else {
+        expect($export()['webhook_deliveries']['rows'])->toHaveCount(1);
+    }
+})->with(['read committed', 'repeatable read']);
+
 it('waits for the command that is converting, and converts only if that one rolls back', function (bool $doesFirstCommit): void {
     $connection = DB::connection();
 
-    if (! function_exists('pcntl_fork') || ! in_array($connection->getDriverName(), ['mysql', 'pgsql'], true)) {
-        $this->markTestSkipped('Needs pcntl and a server that shows which session waits for a lock.');
+    if (! function_exists('pcntl_fork')) {
+        $this->markTestSkipped('Needs pcntl for a concurrent database session.');
     }
 
     $connection->disconnect();
@@ -114,12 +157,12 @@ it('waits for the command that is converting, and converts only if that one roll
     [$first, $second] = $sockets;
     stream_set_timeout($first, 20);
     stream_set_timeout($second, 20);
-    $isMySql = $connection->getDriverName() === 'mysql';
+    $isPostgres = $connection->getDriverName() === 'pgsql';
     $processId = pcntl_fork();
 
     if ($processId === 0) {
         fclose($first);
-        fwrite($second, DB::scalar($isMySql ? 'select connection_id()' : 'select pg_backend_pid()')."\n");
+        fwrite($second, DB::scalar($isPostgres ? 'select pg_backend_pid()' : 'select connection_id()')."\n");
 
         if (fgets($second) !== "run\n") {
             exit(1);
@@ -140,12 +183,11 @@ it('waits for the command that is converting, and converts only if that one roll
         $timeout = microtime(true) + 8;
 
         do {
-            $isWaiting = $isMySql
-                ? $this->parallel->table('performance_schema.data_lock_waits as waits')
-                    ->join('performance_schema.threads as threads', 'threads.THREAD_ID', '=', 'waits.REQUESTING_THREAD_ID')
-                    ->where('threads.PROCESSLIST_ID', $sessionId)->exists()
-                : $this->parallel->table('pg_stat_activity')->where('pid', $sessionId)->where('wait_event_type', 'Lock')->exists();
-            usleep(5_000);
+            // innodb_trx is the one view MySQL and MariaDB both have; it refreshes only after 100 ms without a read.
+            $isWaiting = $isPostgres
+                ? $this->parallel->table('pg_stat_activity')->where('pid', $sessionId)->where('wait_event_type', 'Lock')->exists()
+                : $this->parallel->table('information_schema.innodb_trx')->where('trx_mysql_thread_id', $sessionId)->where('trx_state', 'LOCK WAIT')->exists();
+            usleep(150_000);
         } while (! $isWaiting && microtime(true) < $timeout);
 
         expect($isWaiting)->toBeTrue();

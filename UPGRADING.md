@@ -186,6 +186,11 @@ longer change that, and no option opens the conversion again. Key and cipher
 rotation with `outbound:reencrypt` works as before. If you use the package on
 several databases, each one has its own record.
 
+A model or export that reads a legacy value looks up the committed record, also
+inside a transaction that started before the conversion ended. Where the
+database cannot show it, such as a PostgreSQL transaction above read committed,
+the value is refused.
+
 ### From 1.0.0-rc.5 or earlier
 
 Follow the steps under [Encrypted columns](#encrypted-columns), with these
@@ -209,28 +214,63 @@ upgrade, restore the whole database from the backup taken before it and upgrade
 again.
 
 Otherwise replace the values and remove the old ones. The check fails until no
-legacy value is stored, whether or not it is still in use. This finds the rows,
-for `webhook_endpoint_secrets.secret`, `webhook_endpoints.headers` and
-`webhook_deliveries.payload`:
+legacy value is stored, whether or not it is still in use. Back up the database
+first. Each table has its own ids: never use the ids of one for another.
+
+**Secrets.** Rotation only revokes the old row, so delete it afterwards. Then
+give each new secret to its receiver.
 
 ```php
-$legacyIds = DB::table('webhook_endpoint_secrets')
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookEndpointSecret;
+use Qiick\Outbound\Webhooks\SecretRotator;
+
+$legacySecretIds = DB::table('webhook_endpoint_secrets')
     ->whereNotNull('secret')->where('secret', 'not like', 'v2:%')->pluck('id');
+
+$legacyPrimarySecrets = WebhookEndpointSecret::query()->with('endpoint')
+    ->whereKey($legacySecretIds)->where('is_primary', true)->get();
+
+foreach ($legacyPrimarySecrets as $secret) {
+    // Null when the endpoint is soft-deleted: it needs no new secret.
+    if ($secret->endpoint !== null) {
+        app(SecretRotator::class)->rotate($secret->endpoint, 0);
+    }
+}
+
+WebhookEndpointSecret::query()->whereKey($legacySecretIds)->delete();
 ```
 
-- **Secrets.** If the secret is the endpoint's primary, call
-  `SecretRotator::rotate($endpoint, 0)` and give the new secret to the
-  receiver. Rotation only revokes the old row, so delete it afterwards:
-  `WebhookEndpointSecret::query()->whereKey($legacyIds)->delete()`. On a
-  soft-deleted endpoint, delete the row without rotating.
-- **Headers.** Set `headers` again through the `WebhookEndpoint` model, or set
-  it to null. Include soft-deleted endpoints (`withTrashed()`).
-- **Deliveries.** Note what you need from their attempts, then delete the rows:
-  `WebhookDelivery::query()->whereKey($legacyIds)->delete()`. Their attempts go
-  with them. Then dispatch the events that are still needed. The same event id
-  works only after the old row is gone, because it is unique per endpoint. To
-  keep a delivery that is already settled, clear only its body:
-  `->update(['payload' => null])`.
+**Headers.** Clear them, then enter the right ones again where the endpoint
+needs them.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookEndpoint;
+
+$legacyEndpointIds = DB::table('webhook_endpoints')
+    ->whereNotNull('headers')->where('headers', 'not like', 'v2:%')->pluck('id');
+
+WebhookEndpoint::withTrashed()->whereKey($legacyEndpointIds)->update(['headers' => null]);
+```
+
+**Deliveries.** Note what you need from their attempts first: the attempts are
+deleted with them.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookDelivery;
+
+$legacyDeliveryIds = DB::table('webhook_deliveries')
+    ->whereNotNull('payload')->where('payload', 'not like', 'v2:%')->pluck('id');
+
+WebhookDelivery::query()->whereKey($legacyDeliveryIds)->delete();
+```
+
+Then dispatch the events that are still needed. The same event id works only
+after the old row is gone, because it is unique per endpoint. To keep a
+delivery that is already settled, leave its id out and clear only its body with
+`update(['payload' => null])`.
 
 Run `php artisan outbound:check` again. The record protects against values
 added to these columns, not against someone who can write to every table, so

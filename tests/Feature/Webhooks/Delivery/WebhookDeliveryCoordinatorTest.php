@@ -38,7 +38,6 @@ use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
-use Qiick\Outbound\Models\WebhookEndpointSecret;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
@@ -1469,30 +1468,56 @@ it('never sends a queued delivery that uses a legacy value once the conversion i
     'signing secret' => ['webhook_endpoint_secrets', 'secret'],
 ])->with(['switch on' => true, 'switch off' => false]);
 
-it('passes the deploy check again after the documented steps to retire legacy values', function (): void {
-    $endpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']]);
-    [$delivery] = coordinator()->dispatch(invoicePaidMessage('msg_1'))->all();
-    coordinator()->dispatch(invoicePaidMessage('msg_settled'));
-    $columns = ['webhook_endpoint_secrets' => 'secret', 'webhook_endpoints' => 'headers', 'webhook_deliveries' => 'payload'];
-    $legacyIds = [];
+it('retires every legacy value, and nothing else, with the code of the upgrade guide', function (): void {
+    $healthyEndpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'healthy']]);
+    [$healthyDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_healthy'))->all();
+    $endpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive', 'headers' => ['X-Fixture' => 'a']], eventTypes: ['other']);
+    $deletedEndpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']], eventTypes: ['other']);
+    $deletedEndpoint->delete();
+    $legacyDelivery = $healthyDelivery->replicate()->forceFill(['public_id' => (string) Str::uuid(), 'event_id' => 'msg_legacy']);
+    $legacyDelivery->save();
+    $legacySecrets = DB::table('webhook_endpoint_secrets')->whereIn('endpoint_id', [$endpoint->id, $deletedEndpoint->id])->orderBy('id')->pluck('id')->all();
+    // Ids of one table that name healthy rows of another: a mixed-up list would delete these.
+    DB::table('webhook_deliveries')->where('id', $legacyDelivery->id)->update(['id' => 1_000_000]);
+    DB::table('webhook_deliveries')->where('id', $healthyDelivery->id)->update(['id' => $legacySecrets[0]]);
 
-    foreach ($columns as $table => $column) {
-        DB::table($table)->update([$column => Crypt::encryptString('stored later')]);
-        $legacyIds[$table] = DB::table($table)->whereNotNull($column)->where($column, 'not like', 'v2:%')->pluck('id');
-        $this->artisan('outbound:check')->expectsOutputToContain("{$table}.{$column} holds rows in a legacy")->assertFailed()->run();
+    DB::table('webhook_endpoint_secrets')->whereIn('id', $legacySecrets)->update(['secret' => Crypt::encryptString('stored later')]);
+    DB::table('webhook_endpoints')->whereIn('id', [$endpoint->id, $deletedEndpoint->id])->update(['headers' => Crypt::encryptString('stored later')]);
+    DB::table('webhook_deliveries')->where('id', 1_000_000)->update(['payload' => Crypt::encryptString('stored later')]);
+    $healthyRows = fn (): array => [
+        DB::table('webhook_endpoints')->find($healthyEndpoint->id),
+        DB::table('webhook_endpoint_secrets')->where('endpoint_id', $healthyEndpoint->id)->get()->all(),
+        DB::table('webhook_deliveries')->where('event_id', 'msg_healthy')->get()->all(),
+    ];
+    $healthyBefore = $healthyRows();
+    $this->artisan('outbound:check')->assertFailed()->run();
+
+    $guide = (string) file_get_contents(__DIR__.'/../../../../UPGRADING.md');
+    $section = Str::before(Str::after($guide, "### Retire legacy values\n"), "\n### ");
+    preg_match_all('/^```php\n(.*?)^```$/ms', $section, $codeBlocks);
+    expect($codeBlocks[1])->toHaveCount(3);
+
+    foreach ($codeBlocks[1] as $code) {
+        $scriptPath = (string) tempnam(sys_get_temp_dir(), 'outbound-guide-');
+
+        try {
+            file_put_contents($scriptPath, "<?php\n".$code);
+            // A scope of its own, as each block is run on its own.
+            (static function () use ($scriptPath): void {
+                require $scriptPath;
+            })();
+        } finally {
+            unlink($scriptPath);
+        }
     }
 
-    app(SecretRotator::class)->rotate($endpoint, 0);
-    WebhookEndpointSecret::query()->whereKey($legacyIds['webhook_endpoint_secrets'])->delete();
-    WebhookEndpoint::query()->findOrFail($endpoint->id)->forceFill(['headers' => ['X-Fixture' => 'b']])->save();
-    WebhookDelivery::query()->whereKey($delivery->id)->delete();
-    WebhookDelivery::query()->where('event_id', 'msg_settled')->update(['payload' => null, 'status' => WebhookDeliveryStatusEnum::Delivered, 'next_attempt_at' => null]);
-
     $this->artisan('outbound:check')->assertSuccessful()->run();
-    expect(DB::table('webhook_encryption_conversions')->count())->toBe(1)
-        ->and(coordinator()->dispatch(invoicePaidMessage('msg_1')))->toHaveCount(1)
-        ->and(coordinator()->work(50))->toBe(1)
-        ->and($this->transfer->requests)->toHaveCount(1);
+    expect($healthyRows())->toEqual($healthyBefore)
+        ->and(WebhookDelivery::query()->pluck('event_id')->all())->toBe(['msg_healthy'])
+        ->and(DB::table('webhook_endpoint_secrets')->whereIn('id', $legacySecrets)->exists())->toBeFalse()
+        ->and($endpoint->secrets()->sole()->is_primary)->toBeTrue()
+        ->and($deletedEndpoint->secrets()->exists())->toBeFalse()
+        ->and(DB::table('webhook_encryption_conversions')->count())->toBe(1);
 });
 
 it('never sends a value that was encrypted for another place', function (string $source, bool $isLegacyAccepted): void {
