@@ -309,7 +309,11 @@ it('preserves pending beta.5 deliveries after a product-owned schema upgrade', f
     $tableNames = ['webhook_endpoints', 'webhook_endpoint_secrets', 'webhook_subscriptions', 'webhook_deliveries', 'webhook_delivery_attempts'];
     $betaRows = array_map($readRows, $tableNames);
 
+    // A database that never ran the migration of the conversion record.
+    Schema::drop('webhook_encryption_conversions');
+    DB::table('migrations')->where('migration', 'like', '%webhook_encryption_conversions%')->delete();
     $this->artisan('migrate')->assertSuccessful();
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeFalse();
     $check = $this->artisan('outbound:check')->assertFailed();
     $check->expectsOutputToContain('webhook_endpoints.organisation_id');
 
@@ -1436,7 +1440,88 @@ it('refuses and reports a delivery whose stored body no longer decrypts, and sen
         ->and($reported[0])->toBeInstanceOf(DecryptException::class);
 });
 
+it('never sends a queued delivery that uses a legacy value once the conversion is recorded', function (string $table, string $column, bool $isSwitchOn): void {
+    config()->set('outbound.encryption.should_accept_legacy', $isSwitchOn);
+    $endpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']]);
+    [$delivery] = coordinator()->dispatch(invoicePaidMessage())->all();
+    $plaintext = match ($column) {
+        'headers' => '{"X-Fixture":"a"}',
+        'secret' => $endpoint->secrets()->sole()->secret,
+        'payload' => $delivery->payload,
+    };
+    // The value itself is right: only its format and the record can refuse it.
+    DB::table($table)->update([$column => Crypt::encryptString($plaintext)]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and($delivery->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused);
+
+    // While the conversion is open, the switch alone decides.
+    reopenLegacyConversion();
+    $this->travel(1)->hours();
+    CarbonImmutable::setTestNow(CarbonImmutable::now());
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toHaveCount($isSwitchOn ? 1 : 0);
+})->with([
+    'body' => ['webhook_deliveries', 'payload'],
+    'headers' => ['webhook_endpoints', 'headers'],
+    'signing secret' => ['webhook_endpoint_secrets', 'secret'],
+])->with(['switch on' => true, 'switch off' => false]);
+
+it('retires every legacy value, and nothing else, with the code of the upgrade guide', function (): void {
+    $healthyEndpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'healthy']]);
+    [$healthyDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_healthy'))->all();
+    $endpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive', 'headers' => ['X-Fixture' => 'a']], eventTypes: ['other']);
+    $deletedEndpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']], eventTypes: ['other']);
+    $deletedEndpoint->delete();
+    $legacyDelivery = $healthyDelivery->replicate()->forceFill(['public_id' => (string) Str::uuid(), 'event_id' => 'msg_legacy']);
+    $legacyDelivery->save();
+    $legacySecrets = DB::table('webhook_endpoint_secrets')->whereIn('endpoint_id', [$endpoint->id, $deletedEndpoint->id])->orderBy('id')->pluck('id')->all();
+    // Ids of one table that name healthy rows of another: a mixed-up list would delete these.
+    DB::table('webhook_deliveries')->where('id', $legacyDelivery->id)->update(['id' => 1_000_000]);
+    DB::table('webhook_deliveries')->where('id', $healthyDelivery->id)->update(['id' => $legacySecrets[0]]);
+
+    DB::table('webhook_endpoint_secrets')->whereIn('id', $legacySecrets)->update(['secret' => Crypt::encryptString('stored later')]);
+    DB::table('webhook_endpoints')->whereIn('id', [$endpoint->id, $deletedEndpoint->id])->update(['headers' => Crypt::encryptString('stored later')]);
+    DB::table('webhook_deliveries')->where('id', 1_000_000)->update(['payload' => Crypt::encryptString('stored later')]);
+    $healthyRows = fn (): array => [
+        DB::table('webhook_endpoints')->find($healthyEndpoint->id),
+        DB::table('webhook_endpoint_secrets')->where('endpoint_id', $healthyEndpoint->id)->get()->all(),
+        DB::table('webhook_deliveries')->where('event_id', 'msg_healthy')->get()->all(),
+    ];
+    $healthyBefore = $healthyRows();
+    $this->artisan('outbound:check')->assertFailed()->run();
+
+    $guide = (string) file_get_contents(__DIR__.'/../../../../UPGRADING.md');
+    $section = Str::before(Str::after($guide, "### Retire legacy values\n"), "\n### ");
+    preg_match_all('/^```php\n(.*?)^```$/ms', $section, $codeBlocks);
+    expect($codeBlocks[1])->toHaveCount(3);
+
+    foreach ($codeBlocks[1] as $code) {
+        $scriptPath = (string) tempnam(sys_get_temp_dir(), 'outbound-guide-');
+
+        try {
+            file_put_contents($scriptPath, "<?php\n".$code);
+            // A scope of its own, as each block is run on its own.
+            (static function () use ($scriptPath): void {
+                require $scriptPath;
+            })();
+        } finally {
+            unlink($scriptPath);
+        }
+    }
+
+    $this->artisan('outbound:check')->assertSuccessful()->run();
+    expect($healthyRows())->toEqual($healthyBefore)
+        ->and(WebhookDelivery::query()->pluck('event_id')->all())->toBe(['msg_healthy'])
+        ->and(DB::table('webhook_endpoint_secrets')->whereIn('id', $legacySecrets)->exists())->toBeFalse()
+        ->and($endpoint->secrets()->sole()->is_primary)->toBeTrue()
+        ->and($deletedEndpoint->secrets()->exists())->toBeFalse()
+        ->and(DB::table('webhook_encryption_conversions')->count())->toBe(1);
+});
+
 it('never sends a value that was encrypted for another place', function (string $source, bool $isLegacyAccepted): void {
+    reopenLegacyConversion();
     config()->set('outbound.encryption.should_accept_legacy', $isLegacyAccepted);
     $otherEndpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive', 'headers' => ['Authorization' => 'Bearer OTHER']], eventTypes: ['other']);
     deliveryEndpoint();

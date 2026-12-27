@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Database\Connection;
+use Illuminate\Database\MySqlConnection;
+use Illuminate\Database\PostgresConnection;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\DB;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
+use Qiick\Outbound\Export\OutboundExporter;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Models\WebhookEndpointSecret;
@@ -101,6 +105,7 @@ it('writes every encrypted column in the v2 envelope naming cipher and key', fun
 
 it('reads legacy bare Laravel payloads side by side with the current envelope while the upgrade switch is on', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     $legacyEncrypter = new Encrypter($this->oldKey, 'aes-256-cbc');
     DB::table('webhook_endpoints')->update(['headers' => $legacyEncrypter->encryptString('{"Authorization":"Bearer TOKEN123"}')]);
@@ -144,6 +149,7 @@ it('fails closed on an unknown envelope version, cipher or a tampered payload', 
 
 it('re-encrypts legacy and previous-key rows with outbound:reencrypt, after a dry run that changes nothing', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     DB::table('webhook_deliveries')->update(['payload' => (new Encrypter($this->oldKey, 'aes-256-cbc'))->encryptString('{"type":"invoice.paid"}')]);
     useEncryptionKeys($this->newKey, [$this->oldKey]);
@@ -308,6 +314,7 @@ it('derives the key of a value from its table, column, public id and endpoint', 
 })->with(['aes-256-cbc', 'aes-256-gcm']);
 
 it('does not read a value in another row or column, or relabelled as an older format', function (bool $isLegacyAccepted): void {
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => $isLegacyAccepted]);
     encryptedOutboundRows();
     $stored = storedCiphertexts();
@@ -338,6 +345,7 @@ it('does not read a value in another row or column, or relabelled as an older fo
 
 it('refuses rows in a legacy format until the upgrade switch lets outbound:reencrypt rewrite them in place', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     storeUnboundRows($this->oldKey);
     DB::table('webhook_deliveries')->update(['payload' => (new Encrypter($this->oldKey, 'aes-256-cbc'))->encryptString('{"type":"invoice.paid"}')]);
     $before = storedCiphertexts();
@@ -403,6 +411,7 @@ it('keeps rewriting after a refused legacy row, a mismatched body and an unreada
 
 it('fails the re-encryption on a legacy body that is not the one its row was stored with', function (): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     DB::table('webhook_deliveries')->update(['payload' => $moved = unboundEnvelope($this->oldKey, 'another value')]);
 
@@ -506,6 +515,7 @@ it('keeps a body readable when its endpoint is set or changed after it', functio
 
 it('leaves a legacy secret or header value its column cannot hold unchanged', function (string $table, string $column, string $plaintext, ?string $reason): void {
     encryptedOutboundRows();
+    reopenLegacyConversion();
     config(['outbound.encryption.should_accept_legacy' => true]);
     DB::table($table)->update([$column => $stored = unboundEnvelope($this->oldKey, $plaintext)]);
 
@@ -568,3 +578,379 @@ it('verifies a body against tagged and legacy digests, and refuses an unknown al
     expect(fn () => $delivery->payloadMatches('{"type":"invoice.paid"}'))
         ->toThrow(UnexpectedValueException::class, 'Unknown payload digest algorithm.');
 });
+
+it('refuses a legacy row stored after the conversion completed, whatever the switch says', function (bool $isSwitchOn): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    config(['outbound.encryption.should_accept_legacy' => true]);
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('The legacy conversion is complete and recorded: legacy rows are refused from now on.')
+        ->doesntExpectOutputToContain('should_accept_legacy: ')
+        ->assertSuccessful();
+    expect(config('outbound.encryption.should_accept_legacy'))->toBeTrue()
+        ->and(DB::table('webhook_encryption_conversions')->sole()->format)->toBe('v2');
+    expectDecryptedRows();
+
+    storeUnboundRows($this->oldKey);
+    $planted = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => $isSwitchOn]);
+
+    foreach ([['--dry-run' => true], []] as $options) {
+        $this->artisan('outbound:reencrypt', $options)
+            ->expectsOutput('1 rows of webhook_endpoint_secrets.secret use a legacy encryption format, refused because this database already completed its conversion; they were left unchanged. See UPGRADING.md#encrypted-columns.')
+            ->expectsOutputToContain('1 rows of webhook_endpoints.headers use a legacy')
+            ->expectsOutputToContain('1 rows of webhook_deliveries.payload use a legacy')
+            ->doesntExpectOutputToContain('could not be decrypted')
+            ->assertFailed();
+    }
+
+    expect(storedCiphertexts())->toBe($planted)
+        ->and(fn () => WebhookEndpointSecret::query()->sole()->secret)->toThrow(DecryptException::class, $isSwitchOn ? 'completed its conversion' : 'should_accept_legacy');
+})->with(['switch on' => true, 'switch off' => false]);
+
+it('rolls back every converted row and the record when a row or the deploy check fails', function (string $failure): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    $stored = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $transactionLevel = DB::transactionLevel();
+
+    if ($failure === 'row') {
+        DB::table('webhook_deliveries')->update(['payload' => $stored['payload'] = 'unreadable']);
+    } else {
+        config(['outbound.webhooks.scope_column' => 'missing_scope']);
+    }
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('Re-encrypted 1 rows of webhook_endpoint_secrets.secret.')
+        ->expectsOutput('The legacy conversion did not complete, so every change of this run was rolled back. Fix the problems above and run outbound:reencrypt again.')
+        ->doesntExpectOutputToContain('complete and recorded')
+        ->assertFailed();
+
+    expect(storedCiphertexts())->toBe($stored)
+        ->and(DB::table('webhook_encryption_conversions')->exists())->toBeFalse()
+        ->and(DB::transactionLevel())->toBe($transactionLevel)
+        ->and(config('outbound.encryption.should_accept_legacy'))->toBeTrue();
+})->with(['row', 'deploy check']);
+
+it('does not record a dry run, and undoes the conversion with the transaction of its caller', function (): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    $stored = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+
+    $this->artisan('outbound:reencrypt', ['--dry-run' => true])
+        ->expectsOutput('Would re-encrypt 1 rows of webhook_endpoint_secrets.secret.')
+        ->assertSuccessful();
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeFalse();
+
+    DB::beginTransaction();
+    $this->artisan('outbound:reencrypt')->assertSuccessful();
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeTrue();
+    DB::rollBack();
+
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeFalse()
+        ->and(storedCiphertexts())->toBe($stored);
+});
+
+it('refuses legacy rows when a parallel run records the conversion first', function (): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    storeUnboundRows($this->oldKey);
+    $stored = storedCiphertexts();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $hasRecorded = false;
+    DB::connection()->beforeExecuting(function (string $statement) use (&$hasRecorded): void {
+        if (! $hasRecorded && preg_match('/^insert .*webhook_encryption_conversions/', $statement) === 1) {
+            $hasRecorded = true;
+            DB::table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+        }
+    });
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutputToContain('refused because this database already completed its conversion')
+        ->assertFailed();
+    expect($hasRecorded)->toBeTrue()->and(storedCiphertexts())->toBe($stored);
+});
+
+it('keeps its own rewrites when a parallel run records the conversion first', function (): void {
+    encryptedOutboundRows();
+    reopenLegacyConversion();
+    useEncryptionKeys($this->newKey, [$this->oldKey]);
+    $transactionLevel = DB::transactionLevel();
+    $hasRecorded = false;
+    DB::connection()->beforeExecuting(function (string $statement) use (&$hasRecorded): void {
+        if (! $hasRecorded && preg_match('/^insert .*webhook_encryption_conversions/', $statement) === 1) {
+            $hasRecorded = true;
+            DB::table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+        }
+    });
+
+    $this->artisan('outbound:reencrypt')
+        ->expectsOutput('Re-encrypted 1 rows of webhook_endpoint_secrets.secret.')
+        ->doesntExpectOutputToContain('complete and recorded')
+        ->assertSuccessful();
+    expect($hasRecorded)->toBeTrue()
+        ->and(VersionedEncryptedCast::isCurrent(storedCiphertexts()['secret']))->toBeTrue()
+        ->and(DB::transactionLevel())->toBe($transactionLevel);
+});
+
+it('keeps the rows a key rotation could rewrite once the conversion is recorded, even if another row fails', function (): void {
+    encryptedOutboundRows();
+    DB::table('webhook_deliveries')->update(['payload' => 'v2:corrupted']);
+    useEncryptionKeys($this->newKey, [$this->oldKey]);
+
+    $this->artisan('outbound:reencrypt')->doesntExpectOutputToContain('rolled back')->assertFailed();
+    expect(VersionedEncryptedCast::isCurrent(storedCiphertexts()['secret']))->toBeTrue();
+});
+
+it('records the conversion in the migration only when there is nothing to convert, and keeps it on rollback', function (): void {
+    $migration = require __DIR__.'/../../../../database/migrations/2026_12_26_000001_create_webhook_encryption_conversions_table.php';
+    $isRecorded = static fn (): bool => DB::table('webhook_encryption_conversions')->where('format', VersionedEncryptedCast::FORMAT_VERSION)->exists();
+    expect($isRecorded())->toBeTrue();
+
+    encryptedOutboundRows();
+    $current = storedCiphertexts();
+    reopenLegacyConversion();
+    $migration->up();
+    expect($isRecorded())->toBeTrue();
+
+    storeUnboundRows($this->oldKey);
+    $legacy = storedCiphertexts();
+    $migration->down();
+    $migration->up();
+    expect($isRecorded())->toBeTrue();
+
+    foreach (['headers' => 'webhook_endpoints', 'secret' => 'webhook_endpoint_secrets', 'payload' => 'webhook_deliveries'] as $legacyColumn => $legacyTable) {
+        foreach (['headers' => 'webhook_endpoints', 'secret' => 'webhook_endpoint_secrets', 'payload' => 'webhook_deliveries'] as $column => $table) {
+            DB::table($table)->update([$column => ($column === $legacyColumn ? $legacy : $current)[$column]]);
+        }
+
+        reopenLegacyConversion();
+        $migration->up();
+        expect($isRecorded())->toBeFalse();
+    }
+});
+
+it('refuses legacy rows and does not run while the record table is missing', function (): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    config()->set('database.connections.outbound_unmigrated', ['driver' => 'sqlite', 'database' => ':memory:']);
+
+    try {
+        expect(fn () => VersionedEncryptedCast::decrypt(unboundEnvelope($this->oldKey, 'x'), 'row', DB::connection('outbound_unmigrated')))
+            ->toThrow(DecryptException::class, 'has not run the package migrations');
+
+        DB::usingConnection('outbound_unmigrated', fn () => $this->artisan('outbound:reencrypt')
+            ->expectsOutput('database: table webhook_encryption_conversions is missing (run the migrations).')
+            ->doesntExpectOutputToContain('Re-encrypted')
+            ->assertFailed()
+            ->run());
+    } finally {
+        DB::purge('outbound_unmigrated');
+    }
+});
+
+it('refuses a legacy value when the caller does not say which database it came from', function (): void {
+    reopenLegacyConversion();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $stored = unboundEnvelope($this->oldKey, 'x');
+
+    expect(fn () => VersionedEncryptedCast::decrypt($stored, 'row'))->toThrow(DecryptException::class, 'completed its conversion')
+        ->and(VersionedEncryptedCast::decrypt($stored, 'row', DB::connection()))->toBe('x');
+});
+
+it('decides by the record in the database a row was read from, not the default one', function (bool $isDefaultOpen): void {
+    encryptedOutboundRows();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    config()->set('database.connections.outbound_other', ['driver' => 'sqlite', 'database' => ':memory:']);
+
+    try {
+        DB::usingConnection('outbound_other', function (): void {
+            foreach (glob(__DIR__.'/../../../../database/migrations/*.php') ?: [] as $migrationPath) {
+                (require $migrationPath)->up();
+            }
+
+            encryptedOutboundRows();
+        });
+
+        foreach (['outbound_other' => ! $isDefaultOpen, DB::getDefaultConnection() => $isDefaultOpen] as $connectionName => $isOpen) {
+            DB::usingConnection($connectionName, function () use ($isOpen): void {
+                storeUnboundRows($this->oldKey);
+                $isOpen && reopenLegacyConversion();
+            });
+        }
+
+        $other = WebhookEndpoint::on('outbound_other')->sole();
+        $read = [
+            [fn () => WebhookEndpoint::query()->sole()->headers, $isDefaultOpen],
+            [fn () => $other->headers, ! $isDefaultOpen],
+            [fn () => $other->secrets()->sole()->secret, ! $isDefaultOpen],
+            [fn () => $other->deliveries()->sole()->payload, ! $isDefaultOpen],
+        ];
+
+        foreach ($read as [$readValue, $isReadable]) {
+            $isReadable ? expect($readValue())->not->toBeEmpty() : expect($readValue)->toThrow(DecryptException::class, 'completed its conversion');
+        }
+
+        DB::usingConnection('outbound_other', fn () => $this->artisan('outbound:check')
+            ->{$isDefaultOpen ? 'expectsOutputToContain' : 'doesntExpectOutputToContain'}('should_accept_legacy: has no effect')
+            ->run());
+    } finally {
+        DB::purge('outbound_other');
+    }
+})->with(['default open, other closed' => true, 'default closed, other open' => false]);
+
+/**
+ * Two sessions of one SQLite database in WAL mode with the package tables. A
+ * lock that is not free fails at once.
+ *
+ * @param  Closure(Connection $reader, Connection $writer): void  $test
+ */
+function withSqliteWalSessions(Closure $test): void
+{
+    $databasePath = (string) tempnam(sys_get_temp_dir(), 'outbound-wal-');
+    $configuration = ['driver' => 'sqlite', 'database' => $databasePath, 'prefix' => 'app_', 'busy_timeout' => 0, 'journal_mode' => 'wal'];
+    config()->set('database.connections.outbound_reader', $configuration);
+    config()->set('database.connections.outbound_writer', $configuration);
+
+    try {
+        DB::usingConnection('outbound_writer', function (): void {
+            foreach (glob(__DIR__.'/../../../../database/migrations/*.php') ?: [] as $migrationPath) {
+                (require $migrationPath)->up();
+            }
+
+            reopenLegacyConversion();
+        });
+        $test(DB::connection('outbound_reader'), DB::connection('outbound_writer'));
+    } finally {
+        DB::purge('outbound_reader');
+        DB::purge('outbound_writer');
+        array_map(unlink(...), glob($databasePath.'*') ?: []);
+    }
+}
+
+it('refuses a legacy value while an SQLite session still reads a snapshot older than the record', function (string $snapshotHolder): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $stored = unboundEnvelope($this->oldKey, 'x');
+
+    withSqliteWalSessions(function (Connection $reader, Connection $writer) use ($stored, $snapshotHolder): void {
+        if ($snapshotHolder === 'transaction') {
+            $reader->beginTransaction();
+        } else {
+            $openCursor = $reader->cursor('select name from sqlite_master');
+            $openCursor->current();
+        }
+
+        expect(VersionedEncryptedCast::decrypt($stored, 'row', $reader))->toBe('x');
+        $writer->table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+
+        expect($reader->table('webhook_encryption_conversions')->exists())->toBeFalse()
+            ->and(fn () => VersionedEncryptedCast::decrypt($stored, 'row', $reader))->toThrow(DecryptException::class, 'completed its conversion');
+    });
+})->with(['transaction', 'open cursor']);
+
+it('refuses a legacy value when no new SQLite session can be opened', function (): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $stored = unboundEnvelope($this->oldKey, 'x');
+
+    withSqliteWalSessions(function (Connection $reader) use ($stored): void {
+        $databasePath = (string) $reader->getConfig('database');
+        expect($reader->table('webhook_encryption_conversions')->exists())->toBeFalse();
+        rename($databasePath, $databasePath.'-moved');
+
+        expect(fn () => VersionedEncryptedCast::decrypt($stored, 'row', $reader))->toThrow(DecryptException::class, 'completed its conversion')
+            // A session that may write would have created an empty database here.
+            ->and(file_exists($databasePath))->toBeFalse();
+    });
+});
+
+it('asks the write connection about the record when SQLite reads and writes use different files', function (string $readJournalMode): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $stored = unboundEnvelope($this->oldKey, 'x');
+
+    withSqliteWalSessions(function (Connection $reader, Connection $writer) use ($stored, $readJournalMode): void {
+        $writePath = (string) $writer->getConfig('database');
+        $readPath = $writePath.'-read';
+        touch($readPath);
+        config()->set('database.connections.outbound_split', [
+            'driver' => 'sqlite', 'prefix' => 'app_', 'busy_timeout' => 0,
+            'read' => ['database' => $readPath, 'journal_mode' => $readJournalMode],
+            'write' => ['database' => $writePath, 'journal_mode' => 'wal'],
+        ]);
+        $split = DB::connection('outbound_split');
+
+        try {
+            // The file for reads has the table and will never have the record.
+            $split->getReadPdo()->exec('create table app_webhook_encryption_conversions (format varchar primary key, completed_at datetime)');
+            expect($split->scalar('pragma journal_mode'))->toBe($readJournalMode)
+                ->and($split->scalar('pragma journal_mode', useReadPdo: false))->toBe('wal');
+
+            // An unfinished read keeps the write connection on its snapshot, without a transaction that would route every read there.
+            $openRead = $split->getPdo()->query('select name from sqlite_master');
+            $openRead->fetch();
+            expect(VersionedEncryptedCast::decrypt($stored, 'row', $split))->toBe('x');
+
+            $writer->table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+            expect($split->table('webhook_encryption_conversions')->useWritePdo()->exists())->toBeFalse()
+                ->and(fn () => VersionedEncryptedCast::decrypt($stored, 'row', $split))->toThrow(DecryptException::class, 'completed its conversion');
+        } finally {
+            $openRead = null;
+            DB::purge('outbound_split');
+        }
+    });
+})->with(['other journal mode' => 'delete', 'other file' => 'wal']);
+
+it('exports legacy bodies without a write or a write lock on SQLite, up to the conversion', function (): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $personId = '019ab0c4-9f3e-7d11-8a2b-3c4d5e6f7a8b';
+
+    withSqliteWalSessions(function (Connection $reader, Connection $writer) use ($personId): void {
+        DB::usingConnection('outbound_writer', function () use ($personId): void {
+            $delivery = encryptedOutboundRows()['delivery']->forceFill(['subject_public_id' => $personId]);
+            $delivery->save();
+            $delivery->replicate()->forceFill(['public_id' => '019ab0c4-9f3e-7d11-8a2b-3c4d5e6f7a8c', 'event_id' => 'msg_2'])->save();
+            storeUnboundRows($this->oldKey);
+        });
+        $writer->statement('create table unrelated (id integer)');
+        // SQLite itself refuses any write of the export.
+        $reader->statement('pragma query_only = on');
+        $reader->beginTransaction();
+
+        DB::usingConnection('outbound_reader', function () use ($personId, $writer): void {
+            $rows = app(OutboundExporter::class)->stream('1', $personId)['webhook_deliveries']['rows'];
+            expect($rows->current()['payload'])->toBe('{"type":"invoice.paid"}');
+
+            // The export and its transaction are still open.
+            $writer->insert('insert into unrelated values (1)');
+            $writer->table('webhook_encryption_conversions')->insert(['format' => 'v2', 'completed_at' => now()]);
+
+            expect(fn () => $rows->next())->toThrow(RuntimeException::class, 'Outbound export could not decrypt a delivery payload.');
+        });
+    });
+});
+
+it('reads the record of a server database outside the snapshot, or refuses', function (string $driver, ?string $isolationLevel, bool $isRecorded, bool $isAccepted): void {
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $connection = Mockery::mock(($driver === 'pgsql' ? PostgresConnection::class : MySqlConnection::class).'[getSchemaBuilder,scalar,select]', [static fn () => null, '', '', ['driver' => $driver]]);
+    $connection->shouldReceive('getSchemaBuilder->hasTable')->andReturnTrue();
+    $connection->shouldReceive('scalar')->with('show transaction_isolation', [], false)->andReturn($isolationLevel);
+    // The snapshot has no record; only the last read may see it.
+    $connection->shouldReceive('select')->andReturnUsing(static fn (string $query): array => match (true) {
+        str_contains($query, 'exists') => [['exists' => 0]],
+        $driver === 'pgsql' ? ! str_contains($query, ' for ') : str_ends_with($query, 'lock in share mode') => $isRecorded ? [(object) ['format' => 'v2']] : [],
+        default => throw new LogicException("Unexpected read: {$query}"),
+    });
+    $read = fn (): string => VersionedEncryptedCast::decrypt(unboundEnvelope($this->oldKey, 'x'), 'row', $connection);
+
+    $isAccepted ? expect($read())->toBe('x') : expect($read)->toThrow(DecryptException::class, 'completed its conversion');
+})->with([
+    'mysql, recorded since' => ['mysql', null, true, false],
+    'mysql, still open' => ['mysql', null, false, true],
+    'postgres read committed, recorded since' => ['pgsql', 'read committed', true, false],
+    'postgres read committed, still open' => ['pgsql', 'read committed', false, true],
+    'postgres repeatable read' => ['pgsql', 'repeatable read', false, false],
+]);
