@@ -7,6 +7,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
@@ -31,6 +32,7 @@ use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Events\WebhookDeliveredEvent;
 use Qiick\Outbound\Events\WebhookDeliveryFailedEvent;
 use Qiick\Outbound\Events\WebhookSignedEvent;
+use Qiick\Outbound\Http\OutboundHttpException;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -117,6 +119,18 @@ function coordinator(): WebhookDeliveryCoordinator
 function onlyDelivery(): WebhookDelivery
 {
     return WebhookDelivery::query()->sole();
+}
+
+/** The product's own scope column, of the given Blueprint type. */
+function useScopeColumn(string $columnType): void
+{
+    Schema::table('webhook_endpoints', function (Blueprint $table) use ($columnType): void {
+        $table->{$columnType}('project_id')->nullable();
+    });
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+    // Boot built the store already (to check the payload retention).
+    app()->forgetInstance(DatabaseDeliveryStore::class);
+    app()->forgetInstance(WebhookDeliveryCoordinator::class);
 }
 
 it('checks the encoded webhook byte limit before persisting a delivery', function (bool $isOversized): void {
@@ -295,7 +309,11 @@ it('preserves pending beta.5 deliveries after a product-owned schema upgrade', f
     $tableNames = ['webhook_endpoints', 'webhook_endpoint_secrets', 'webhook_subscriptions', 'webhook_deliveries', 'webhook_delivery_attempts'];
     $betaRows = array_map($readRows, $tableNames);
 
+    // A database that never ran the migration of the conversion record.
+    Schema::drop('webhook_encryption_conversions');
+    DB::table('migrations')->where('migration', 'like', '%webhook_encryption_conversions%')->delete();
     $this->artisan('migrate')->assertSuccessful();
+    expect(DB::table('webhook_encryption_conversions')->exists())->toBeFalse();
     $check = $this->artisan('outbound:check')->assertFailed();
     $check->expectsOutputToContain('webhook_endpoints.organisation_id');
 
@@ -320,12 +338,20 @@ it('preserves pending beta.5 deliveries after a product-owned schema upgrade', f
         });
     }
 
+    $this->artisan('outbound:check')
+        ->expectsOutputToContain('webhook_deliveries.payload holds rows in a legacy encryption format')
+        ->assertFailed();
+    config()->set('outbound.encryption.should_accept_legacy', true);
     $this->artisan('outbound:check')->assertSuccessful();
 
     expect(array_map($readRows, $tableNames))->toEqual($betaRows)
         ->and($delivery->refresh()->organisation_id)->toBeNull()
         ->and($endpoint->refresh()->organisation_id)->toBeNull()
         ->and($legacyEndpoint->refresh()->getRawOriginal('legacy_profile'))->toBe('product-legacy');
+
+    $this->artisan('outbound:reencrypt')->assertSuccessful();
+    config()->set('outbound.encryption.should_accept_legacy', false);
+    $this->artisan('outbound:check')->assertSuccessful();
 
     expect(coordinator()->work(1))->toBe(1)
         ->and($delivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
@@ -357,6 +383,71 @@ it('fans out only to the given scope when the product names a scope column', fun
 
     expect(coordinator()->dispatch(invoicePaidMessage('msg_a'), 'p1')->pluck('endpoint_id')->all())->toBe([$inScope->id])
         ->and(coordinator()->dispatch(invoicePaidMessage('msg_b'))->pluck('endpoint_id')->all())->toBe([$instanceLevel->id]);
+});
+
+/*
+ * MySQL and MariaDB read a string compared with a number by its leading
+ * digits: the UUID 019b… would reach the endpoints of project 19.
+ */
+it('refuses a scope that is not an integer when the scope column is numeric', function (string $columnType, string $scope): void {
+    useScopeColumn($columnType);
+    deliveryEndpoint(['project_id' => 19]);
+    deliveryEndpoint(['project_id' => 1]);
+    $refusal = null;
+
+    try {
+        coordinator()->dispatch(invoicePaidMessage(), scope: $scope);
+    } catch (InvalidArgumentException $exception) {
+        $refusal = $exception->getMessage();
+    }
+
+    expect($refusal)->toBe('The webhook scope must be an integer: webhook_endpoints.project_id is a numeric column. Pass the value that column stores.')
+        ->and(WebhookDelivery::query()->count())->toBe(0);
+})->with(['unsignedBigInteger', 'integer', 'decimal'])->with([
+    'a UUID' => '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e5f',
+    'digits then text' => '19abc',
+    'a leading zero' => '019',
+    'a leading space' => ' 19',
+    'an exponent' => '1.9e1',
+    'nothing' => '',
+]);
+
+it('reaches only the endpoints of an integer scope', function (): void {
+    useScopeColumn('unsignedBigInteger');
+    $inScope = deliveryEndpoint(['project_id' => 19]);
+    deliveryEndpoint(['project_id' => 1]);
+    $instanceLevel = deliveryEndpoint();
+
+    expect(coordinator()->dispatch(invoicePaidMessage('msg_a'), scope: '19')->pluck('endpoint_id')->all())->toBe([$inScope->id])
+        ->and(coordinator()->dispatch(invoicePaidMessage('msg_b'))->pluck('endpoint_id')->all())->toBe([$instanceLevel->id]);
+});
+
+it('compares a text or UUID scope column with the whole scope', function (string $columnType, string $scope, string $otherScope): void {
+    useScopeColumn($columnType);
+    $inScope = deliveryEndpoint(['project_id' => $scope]);
+    deliveryEndpoint(['project_id' => $otherScope]);
+
+    expect(coordinator()->dispatch(invoicePaidMessage(), scope: $scope)->pluck('endpoint_id')->all())->toBe([$inScope->id]);
+})->with([
+    'digits in a string column' => ['string', '019', '19'],
+    'a UUID column' => ['uuid', '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e5f', '019b3f2e-7c1a-7d55-9e0a-3b6f0c2d4e60'],
+]);
+
+it('redelivers a delivery taken from a listing under strict models', function (): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage('msg_a'));
+    coordinator()->dispatch(invoicePaidMessage('msg_b'));
+    coordinator()->work(50);
+    Model::shouldBeStrict();
+
+    try {
+        // Only a listing of several models refuses to load a relation lazily.
+        $listed = WebhookDelivery::query()->orderBy('id')->get();
+
+        expect(coordinator()->redeliver($listed->firstOrFail()))->toBeTrue();
+    } finally {
+        Model::shouldBeStrict(false);
+    }
 });
 
 it('refuses a scope when no scope column is configured, so a product never believes it scoped', function (): void {
@@ -671,12 +762,31 @@ it('posts with a 15 s timeout, an endpoint override, and never above the configu
     coordinator()->work(50);
 
     expect($this->transfer->transportOptions[0]['timeout'])->toBe($expectedTimeout)
-        ->and($this->transfer->transportOptions[0]['connect_timeout'])->toBe(3);
+        ->and($this->transfer->transportOptions[0]['connect_timeout'])->toBe(min(3, $expectedTimeout));
 })->with([
     'webhook default' => [null, 15],
     'endpoint override' => [20, 20],
+    'the shortest endpoint override' => [1, 1],
     'endpoint above the 60 s maximum, then bounded by the 30 s chain deadline' => [120, 30],
     'endpoint at 45 s, bounded by the 30 s chain deadline' => [45, 30],
+]);
+
+it('falls back to the webhook timeout when a stored endpoint timeout is below 1 second', function (int $storedTimeout): void {
+    $endpoint = deliveryEndpoint();
+    // Around the model, which refuses the value.
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['timeout_seconds' => $storedTimeout]);
+    coordinator()->dispatch(invoicePaidMessage());
+
+    coordinator()->work(50);
+
+    expect($this->transfer->transportOptions[0]['timeout'])->toBe(15)
+        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
+})->with([
+    'zero' => [0],
+    'negative' => [
+        // Only SQLite stores a negative value in every mode.
+        fn (): int => DB::connection()->getDriverName() === 'sqlite' ? -5 : 0,
+    ],
 ]);
 
 it('applies the endpoint https override to the guard', function (): void {
@@ -1330,6 +1440,159 @@ it('refuses and reports a delivery whose stored body no longer decrypts, and sen
         ->and($reported[0])->toBeInstanceOf(DecryptException::class);
 });
 
+it('never sends a queued delivery that uses a legacy value once the conversion is recorded', function (string $table, string $column, bool $isSwitchOn): void {
+    config()->set('outbound.encryption.should_accept_legacy', $isSwitchOn);
+    $endpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']]);
+    [$delivery] = coordinator()->dispatch(invoicePaidMessage())->all();
+    $plaintext = match ($column) {
+        'headers' => '{"X-Fixture":"a"}',
+        'secret' => $endpoint->secrets()->sole()->secret,
+        'payload' => $delivery->payload,
+    };
+    // The value itself is right: only its format and the record can refuse it.
+    DB::table($table)->update([$column => Crypt::encryptString($plaintext)]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and($delivery->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused);
+
+    // While the conversion is open, the switch alone decides.
+    reopenLegacyConversion();
+    $this->travel(1)->hours();
+    CarbonImmutable::setTestNow(CarbonImmutable::now());
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toHaveCount($isSwitchOn ? 1 : 0);
+})->with([
+    'body' => ['webhook_deliveries', 'payload'],
+    'headers' => ['webhook_endpoints', 'headers'],
+    'signing secret' => ['webhook_endpoint_secrets', 'secret'],
+])->with(['switch on' => true, 'switch off' => false]);
+
+it('retires every legacy value, and nothing else, with the code of the upgrade guide', function (): void {
+    $healthyEndpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'healthy']]);
+    [$healthyDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_healthy'))->all();
+    $endpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive', 'headers' => ['X-Fixture' => 'a']], eventTypes: ['other']);
+    $deletedEndpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']], eventTypes: ['other']);
+    $deletedEndpoint->delete();
+    $legacyDelivery = $healthyDelivery->replicate()->forceFill(['public_id' => (string) Str::uuid(), 'event_id' => 'msg_legacy']);
+    $legacyDelivery->save();
+    $legacySecrets = DB::table('webhook_endpoint_secrets')->whereIn('endpoint_id', [$endpoint->id, $deletedEndpoint->id])->orderBy('id')->pluck('id')->all();
+    // Ids of one table that name healthy rows of another: a mixed-up list would delete these.
+    DB::table('webhook_deliveries')->where('id', $legacyDelivery->id)->update(['id' => 1_000_000]);
+    DB::table('webhook_deliveries')->where('id', $healthyDelivery->id)->update(['id' => $legacySecrets[0]]);
+
+    DB::table('webhook_endpoint_secrets')->whereIn('id', $legacySecrets)->update(['secret' => Crypt::encryptString('stored later')]);
+    DB::table('webhook_endpoints')->whereIn('id', [$endpoint->id, $deletedEndpoint->id])->update(['headers' => Crypt::encryptString('stored later')]);
+    DB::table('webhook_deliveries')->where('id', 1_000_000)->update(['payload' => Crypt::encryptString('stored later')]);
+    $healthyRows = fn (): array => [
+        DB::table('webhook_endpoints')->find($healthyEndpoint->id),
+        DB::table('webhook_endpoint_secrets')->where('endpoint_id', $healthyEndpoint->id)->get()->all(),
+        DB::table('webhook_deliveries')->where('event_id', 'msg_healthy')->get()->all(),
+    ];
+    $healthyBefore = $healthyRows();
+    $this->artisan('outbound:check')->assertFailed()->run();
+
+    $guide = (string) file_get_contents(__DIR__.'/../../../../UPGRADING.md');
+    $section = Str::before(Str::after($guide, "### Retire legacy values\n"), "\n### ");
+    preg_match_all('/^```php\n(.*?)^```$/ms', $section, $codeBlocks);
+    expect($codeBlocks[1])->toHaveCount(3);
+
+    foreach ($codeBlocks[1] as $code) {
+        $scriptPath = (string) tempnam(sys_get_temp_dir(), 'outbound-guide-');
+
+        try {
+            file_put_contents($scriptPath, "<?php\n".$code);
+            // A scope of its own, as each block is run on its own.
+            (static function () use ($scriptPath): void {
+                require $scriptPath;
+            })();
+        } finally {
+            unlink($scriptPath);
+        }
+    }
+
+    $this->artisan('outbound:check')->assertSuccessful()->run();
+    expect($healthyRows())->toEqual($healthyBefore)
+        ->and(WebhookDelivery::query()->pluck('event_id')->all())->toBe(['msg_healthy'])
+        ->and(DB::table('webhook_endpoint_secrets')->whereIn('id', $legacySecrets)->exists())->toBeFalse()
+        ->and($endpoint->secrets()->sole()->is_primary)->toBeTrue()
+        ->and($deletedEndpoint->secrets()->exists())->toBeFalse()
+        ->and(DB::table('webhook_encryption_conversions')->count())->toBe(1);
+});
+
+it('never sends a value that was encrypted for another place', function (string $source, bool $isLegacyAccepted): void {
+    reopenLegacyConversion();
+    config()->set('outbound.encryption.should_accept_legacy', $isLegacyAccepted);
+    $otherEndpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive', 'headers' => ['Authorization' => 'Bearer OTHER']], eventTypes: ['other']);
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    $movedValue = match ($source) {
+        'signing secret of another endpoint' => DB::table('webhook_endpoint_secrets')->where('endpoint_id', $otherEndpoint->id)->value('secret'),
+        'headers of another endpoint' => DB::table('webhook_endpoints')->where('id', $otherEndpoint->id)->value('headers'),
+        'value of the application' => Crypt::encryptString('application secret'),
+    };
+    expect($movedValue)->toBeString();
+    DB::table('webhook_deliveries')->update(['payload' => $movedValue]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and(onlyDelivery()->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused);
+})->with(['signing secret of another endpoint', 'headers of another endpoint', 'value of the application'])->with(['legacy refused' => false, 'legacy accepted' => true]);
+
+it('never sends the headers or the body of another row', function (): void {
+    $otherEndpoint = deliveryEndpoint(['headers' => ['Authorization' => 'Bearer OTHER']], eventTypes: ['other']);
+    $endpoint = deliveryEndpoint();
+    [$delivery] = coordinator()->dispatch(invoicePaidMessage('msg_1'))->all();
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['headers' => DB::table('webhook_endpoints')->where('id', $otherEndpoint->id)->value('headers')]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and($delivery->attempts()->sole()->error_code)->toBe('internal_error');
+
+    DB::table('webhook_endpoints')->where('id', $endpoint->id)->update(['headers' => null]);
+    [$otherDelivery] = coordinator()->dispatch(invoicePaidMessage('msg_2'))->all();
+    // The digest is moved along with the body, so only the row binding can refuse it.
+    DB::table('webhook_deliveries')->where('id', $otherDelivery->id)
+        ->update((array) DB::table('webhook_deliveries')->where('id', $delivery->id)->first(['payload', 'payload_hash']));
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and($otherDelivery->attempts()->sole()->error_code)->toBe('internal_error');
+});
+
+it('neither signs with a secret nor sends a delivery that was handed to another endpoint', function (string $table): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    // Subscribed to nothing and without a secret, so the moved secret is its only one.
+    $otherEndpoint = deliveryEndpoint(['url' => 'https://other.example.com/receive'], eventTypes: ['other'], hasSecret: $table === 'webhook_deliveries');
+
+    if ($table === 'webhook_endpoint_secrets') {
+        WebhookDelivery::query()->delete();
+        coordinator()->dispatch(new WebhookMessage('msg_other', 'other', new DateTimeImmutable, ['a' => 1]));
+    }
+
+    DB::table($table)->update(['endpoint_id' => $otherEndpoint->id]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([]);
+    $attempt = onlyDelivery()->attempts()->sole();
+    expect($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
+        ->and($attempt->error_code)->toBe('internal_error');
+})->with(['webhook_endpoint_secrets', 'webhook_deliveries']);
+
+it('refuses a body without its own digest', function (?string $storedDigest): void {
+    deliveryEndpoint();
+    coordinator()->dispatch(invoicePaidMessage());
+    DB::table('webhook_deliveries')->update(['payload_hash' => $storedDigest]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([]);
+    $attempt = onlyDelivery()->attempts()->sole();
+    expect($attempt->status)->toBe(WebhookAttemptStatusEnum::Refused)
+        ->and($attempt->error_code)->toBe('signing')
+        ->and($attempt->error_message)->toBe('Webhook delivery body does not match its stored digest.');
+})->with(['missing' => null, 'another body' => 'sha256:'.hash('sha256', 'another body')]);
+
 it('never sends a delivery twice when a second worker starts while the first is still sending', function (): void {
     $endpointNames = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     $resolverAnswers = [];
@@ -1594,6 +1857,23 @@ it('keeps "transport" for a client refusal that has no transport kind', function
 
     expect(WebhookDeliveryAttempt::query()->sole()->error_code)->toBe('transport')
         ->and(WebhookDeliveryAttempt::query()->sole()->error_message)->toBe('Response exceeds max_response_bytes.');
+});
+
+it('counts an error response over the size limit as a failure of the receiver', function (): void {
+    $spy = reportingSpy();
+    $this->app->instance(ExceptionHandler::class, $spy);
+    $endpoint = deliveryEndpoint();
+    $this->transfer->failAfterResponse(500, 'receiver-secret', 'Transfer aborted.', new OutboundHttpException('Response exceeds max_response_bytes.'));
+    coordinator()->dispatch(invoicePaidMessage());
+
+    coordinator()->work(50);
+
+    $attempt = WebhookDeliveryAttempt::query()->sole();
+    expect($attempt->status)->toBe(WebhookAttemptStatusEnum::Failed)
+        ->and($attempt->error_code)->toBe('transport')
+        ->and($attempt->error_message)->toBe('Response exceeds max_response_bytes.')
+        ->and($endpoint->refresh()->consecutive_failures)->toBe(1)
+        ->and($spy->reported)->toBe([]);
 });
 
 /*

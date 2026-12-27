@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Tests\Export;
 
 use DateTimeImmutable;
+use Generator;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -260,6 +261,24 @@ it('includes soft-deleted endpoints and deliveries about the person', function (
         ->and($result['webhook_deliveries']['rows'][0]['payload'])->toBe('{}');
 });
 
+it('refuses to export a body moved from another place or without its own digest', function (string $change, string $message): void {
+    $person = exportMakePerson();
+    $endpoint = exportSeedEndpoint($person);
+    $delivery = exportSeedDelivery($endpoint, $person, '{}');
+    $otherDelivery = exportSeedDelivery($endpoint, exportMakePerson(), '{"name":"Somebody else"}');
+    DB::table('webhook_deliveries')->where('id', $delivery->id)->update(match ($change) {
+        'body and digest of another row' => (array) DB::table('webhook_deliveries')->where('id', $otherDelivery->id)->first(['payload', 'payload_hash']),
+        'missing digest' => ['payload_hash' => null],
+        'digest of another body' => ['payload_hash' => hash('sha256', 'x')],
+    });
+
+    expect(fn () => $this->exporter->export($person->userId, $person->userPublicId))->toThrow(RuntimeException::class, $message);
+})->with([
+    ['body and digest of another row', 'Outbound export could not decrypt a delivery payload.'],
+    ['missing digest', 'Outbound export found a delivery payload that does not match its digest.'],
+    ['digest of another body', 'Outbound export found a delivery payload that does not match its digest.'],
+]);
+
 it('keeps a nested payload body as JSON text', function (): void {
     $person = exportMakePerson();
     $endpoint = exportSeedEndpoint($person);
@@ -512,6 +531,7 @@ it('falls back to creation time and keeps scanning reference rows', function ():
         (int) $person->userId,
         [strtolower($person->userPublicId)],
         $definitions['webhook_deliveries'],
+        DB::connection(),
     ]);
 
     expect($deliveryRows)->toBe([[
@@ -610,6 +630,38 @@ it('refuses malformed stored ids and timestamps without echoing them', function 
     ['instant', ['not-a-date']],
 ]);
 
+it('streams the same rows as the array export, one block of deliveries at a time', function (): void {
+    $person = exportMakePerson();
+    $endpoint = exportSeedEndpoint($person);
+    exportSeedSecret($endpoint, (string) Str::uuid(), 'whsec_secret-value');
+
+    for ($index = 0; $index < 26; $index++) {
+        exportSeedAttempt(exportSeedDelivery($endpoint, $person, "{\"index\":{$index}}"));
+    }
+
+    $stream = $this->exporter->stream($person->userId, $person->userPublicId);
+    DB::enableQueryLog();
+    $firstRow = $stream['webhook_deliveries']['rows']->current();
+
+    expect(DB::getQueryLog())->toHaveCount(1)
+        ->and($firstRow['payload'])->toBe('{"index":0}');
+
+    $collected = array_map(
+        static fn (array $store): array => ['basis' => $store['basis'], 'rows' => iterator_to_array($store['rows'])],
+        $stream,
+    );
+
+    // The default call of iterator_to_array() keeps the keys: a repeated one would lose a row.
+    expect($collected)->toBe($this->exporter->export($person->userId, $person->userPublicId))
+        ->and(array_column($collected['webhook_endpoints']['rows'], 'type'))->toContain('webhook_endpoint', 'webhook_endpoint_secret')
+        ->and($collected['webhook_deliveries']['rows'])->toHaveCount(26)
+        ->and($collected['webhook_delivery_attempts']['rows'])->toHaveCount(26);
+});
+
+it('refuses a malformed id before it streams a row', function (): void {
+    $this->exporter->stream('123', 'not-a-uuid');
+})->throws(InvalidArgumentException::class, 'Outbound export public ids must be UUIDs.');
+
 it('writes nothing and dispatches no event', function (): void {
     $person = exportMakePerson();
     $endpoint = exportSeedEndpoint($person);
@@ -671,10 +723,10 @@ it('refuses an organisation that is not a UUID without echoing it', function ():
 });
 
 it('marks every argument sensitive', function (): void {
-    $reflection = new ReflectionMethod(OutboundExporter::class, 'export');
-
-    foreach ($reflection->getParameters() as $parameter) {
-        expect($parameter->getAttributes(SensitiveParameter::class))->toHaveCount(1);
+    foreach (['export', 'stream'] as $method) {
+        foreach ((new ReflectionMethod(OutboundExporter::class, $method))->getParameters() as $parameter) {
+            expect($parameter->getAttributes(SensitiveParameter::class))->toHaveCount(1);
+        }
     }
 });
 
@@ -746,7 +798,10 @@ function exportDecodedJson(mixed $value): mixed
  */
 function exportInvokePrivate(string $method, array $arguments): mixed
 {
-    return (new ReflectionMethod(OutboundExporter::class, $method))->invokeArgs(app(OutboundExporter::class), $arguments);
+    $result = (new ReflectionMethod(OutboundExporter::class, $method))->invokeArgs(app(OutboundExporter::class), $arguments);
+
+    // The row readers are generators.
+    return $result instanceof Generator ? iterator_to_array($result, preserve_keys: false) : $result;
 }
 
 /**

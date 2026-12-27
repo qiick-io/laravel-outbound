@@ -57,6 +57,8 @@ status=0
 position=0
 files_run=0
 
+bash scripts/pest-mutate.sh --baseline tests/Arch tests/Unit tests/Feature tests/Erasure tests/Export
+
 while IFS= read -r path; do
   # A class removed by the PR has no code left to mutate.
   [[ -f "$path" ]] || continue
@@ -89,7 +91,7 @@ while IFS= read -r path; do
   echo "==> mutate ${path} (min=${min})"
   # Interfaces, enums and payload-only classes still go through Pest, which
   # records "No mutations created" for files with no generated mutants.
-  if ! vendor/bin/pest --mutate --path="$path" --min="$min" --ignore-min-score-on-zero-mutations \
+  if ! bash scripts/pest-mutate.sh --mutate --path="$path" --min="$min" --ignore-min-score-on-zero-mutations \
       --fail-on-empty-test-suite "${test_paths[@]}" "$@"; then
     status=1
   fi

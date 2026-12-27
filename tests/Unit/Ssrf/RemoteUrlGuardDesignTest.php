@@ -145,6 +145,27 @@ it('checks browser urls for credentials, empty and overlong', function (): void 
         ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL is too long.'));
 });
 
+it('refuses a browser url whose host a browser would read differently', function (string $url): void {
+    // PHP reads `evil.example\.good.example` as one host; a browser stops at the backslash.
+    expect(fn () => ssrfGuardResolving()->assertBrowserUrlIsSafe($url))
+        ->toThrow(fn (UnsafeUrlException $e) => expect($e->reason())->toBe('URL is invalid.'));
+})->with([
+    'backslash' => ['https://evil.example\\.good.example/callback'],
+    'space' => ['https://login example.com/authorize'],
+    'not dotted decimal' => ['https://0x7f.1/authorize'],
+]);
+
+it('keeps accepting the browser hosts a product redirects to', function (string $url): void {
+    ssrfGuardResolving()->assertBrowserUrlIsSafe($url);
+    expect(true)->toBeTrue();
+})->with([
+    'name' => ['https://login.example.com/authorize'],
+    'idn' => ['https://bücher.example/authorize'],
+    'localhost with a port' => ['https://localhost:8443/authorize'],
+    'ipv4' => ['https://127.0.0.1/authorize'],
+    'ipv6' => ['https://[::1]/authorize'],
+]);
+
 it('allows http and https browser targets when httpsOnly is off', function (): void {
     $guard = ssrfGuardResolving(httpsOnly: false);
 

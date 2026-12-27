@@ -13,6 +13,9 @@ $body = file_get_contents('php://input') ?: '';
 $host = $_SERVER['HTTP_HOST'] ?? '';
 
 $query = $_SERVER['QUERY_STRING'] ?? '';
+// A test may ask for an error status with an otherwise unchanged body.
+http_response_code((int) ($_GET['status'] ?? 200));
+
 $record = static function (string $name) use ($captureDir, $method, $path, $body, $host, $query): void {
     // Atomic publish BEFORE any response bytes leave the process: write a temp
     // file then rename so readers never see a partial JSON capture.
@@ -72,6 +75,14 @@ if ($path === '/big') {
     header('Content-Type: application/octet-stream');
     header('Content-Length: '.$size);
     echo str_repeat('x', $size);
+
+    return true;
+}
+
+if ($path === '/truncated') {
+    // Announces more than it sends: curl fails after the status line and part of the body.
+    header('Content-Length: 1000');
+    echo 'receiver-secret';
 
     return true;
 }

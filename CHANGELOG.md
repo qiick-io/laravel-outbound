@@ -7,10 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.6] - 2026-12-26
+
+### Changed
+
+- **Browser URL check.** `RemoteUrlGuard::assertBrowserUrlIsSafe()` now refuses a host that is not a host name or an IP literal, as `authorize()` already did: for example a host with a backslash or a space, which PHP and a browser read as two different hosts. The host allowlist and the port policy of `UrlGuardOptions` still apply to `authorize()` only.
+
+- **HTTP request options.** A timeout or response size that `HttpRequestOptions` does not name now uses the configured `outbound.http` value instead of a fixed 5 s, 3 s and 1 MiB. `outbound.http.max_response_bytes` is also a ceiling: a call that asks for more throws `InvalidArgumentException` before anything is sent.
+
+- **Support policy.** `SECURITY.md` says how long a major version is supported. The current major version gets every fix. The previous one gets security fixes for 6 months after the next one ships, and never past the end of security support of the newest Laravel version it supports. New Laravel versions are added in minor releases.
+
+### Security
+
+- **Encryption at rest.** Endpoint secrets, endpoint headers and delivery bodies are now encrypted for the row, column and endpoint they belong to, and a body is sent or exported only when it matches the digest stored at dispatch. Values in the earlier formats are refused until they are re-encrypted. `outbound:check` fails while any are left.
+
+### Upgrade notes
+
+- **Every installation must do this.** Stop the queue workers, deploy, run `php artisan outbound:reencrypt` once with `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true`, remove the variable and restart the workers. Workers still on `1.0.0-rc.5` cannot read the new rows, and without the command pending deliveries are refused. Follow [UPGRADING](UPGRADING.md#encrypted-columns).
+
+- Raise `OUTBOUND_MAX_RESPONSE_BYTES` if one of your calls needs more than its value (1 MiB by default). `maxResponseBytes: null` no longer removes the limit. See [UPGRADING](UPGRADING.md#http-request-options).
+
+## [1.0.0-rc.5] - 2026-12-25
+
+### Added
+
+- **Streaming export.** `OutboundExporter::stream()` returns the same stores as `export()` with the rows as generators, so a product can write an export of any size without holding it in memory. `export()` keeps its result and still needs memory for every row.
+
+- **Delete an endpoint for good.** `WebhookDeliveryCoordinator::purgeEndpoint()` removes an endpoint with its deliveries, attempts, secrets and subscriptions. Until now a soft-deleted endpoint kept its URL, headers and secrets, and `forceDelete()` failed on their foreign keys. Call it before you delete a project or organisation that owns endpoints.
+
+- **Deploy check.** `outbound:check` fails when the configured webhook scope column is missing, and says when the column is numeric, so that `dispatch()` takes an integer scope.
+
+- **Deploy check.** `outbound:check` warns when `outbound:work-deliveries` is not on the schedule, because stored deliveries are then never sent. It stays a warning: a product may run the worker from a job of its own.
+
 ### Changed
 
 - README and install docs no longer pin the current release candidate. Install with `qiick/laravel-outbound:^1.0@rc` until `1.0.0`. The Packagist badge includes prereleases.
 - `conventions.adopted` drops F38 until `SECURITY.md` records the 2028-03-17 support date at the 1.0.0 tag. The F38 divergence stays for the historical 0.1.x line.
+
+- **Contributing:** a pull request now records its changes in its own file in `changelog.d/` instead of `CHANGELOG.md`. The release pull request folds the files into the new version section. CI fails when a pull request adds lines under `[Unreleased]`.
+
+- **Deploy check.** `outbound:check` warns when the configured users table has no `public_id` column and the product binds no `UserPublicIdResolverContract`. Redelivery events then carry a null `triggeredBy`. The command still exits `0`.
+- **Install docs.** The install steps in the README now include `php artisan migrate`.
+
+### Fixed
+
+- **Redelivery under strict models.** `redeliver()` accepts a delivery taken from a listing when `Model::shouldBeStrict()` is on, instead of throwing `LazyLoadingViolationException`.
+
+- **Webhook endpoint timeout.** `WebhookEndpoint` refuses a `timeout_seconds` below 1 with an `InvalidArgumentException`. Before, the value was stored and every send to the endpoint was refused. An endpoint that already stores such a value now uses `outbound.webhooks.timeout_seconds`.
+
+### Security
+
+- **Webhook scope.** `dispatch()` refuses a scope that is not an integer when the configured scope column is numeric. MySQL and MariaDB compared only the leading digits, so an event dispatched with a UUID scope, as the README showed, could be delivered to the endpoints of another project. Applications without a scope column are not affected (GHSA-r3pv-xv7j-p946).
+- **Oversized error responses.** A 4xx or 5xx response over `max_response_bytes`, or one that breaks off, now throws `OutboundHttpException` like any other response. It used to surface as Laravel's `RequestException`, which carried the response and put the start of its body, line breaks included, into the application log. Such a webhook attempt now counts towards disabling the endpoint (GHSA-47xv-f877-7fwf).
+
+### Upgrade notes
+
+- If `outbound.webhooks.scope_column` names an integer column, pass that integer as the dispatch scope. If you passed a UUID, delete the deliveries stored for the wrong project before you restart the workers, and dispatch the missed events again. No schema migration is required. See [UPGRADING](UPGRADING.md#to-100-rc5).
+
+- Run one delivery worker with a higher `--limit` instead of several in parallel until after 1.0.
+- The daily prune does not remove soft-deleted endpoints. Call `purgeEndpoint()` to remove one for good.
 
 ## [1.0.0-rc.4] - 2026-12-22
 
@@ -728,7 +783,9 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.6...develop
+[1.0.0-rc.6]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.5...v1.0.0-rc.6
+[1.0.0-rc.5]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.1...v1.0.0-rc.2

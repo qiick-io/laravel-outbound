@@ -101,6 +101,7 @@ final class OutboundServiceProvider extends ServiceProvider
                 maxTimeoutSeconds: $this->configInt($config, 'outbound.http.max_timeout_seconds'),
                 maxConnectTimeoutSeconds: $this->configInt($config, 'outbound.http.max_connect_timeout_seconds'),
                 totalDeadlineSeconds: $this->configInt($config, 'outbound.http.total_deadline_seconds'),
+                maxResponseBytes: $this->configInt($config, 'outbound.http.max_response_bytes'),
             );
         });
 
@@ -325,6 +326,7 @@ final class OutboundServiceProvider extends ServiceProvider
     {
         yield 'outbound.migrations.load' => 'bool';
         yield 'outbound.encryption.previous_keys' => '?string';
+        yield 'outbound.encryption.should_accept_legacy' => 'bool';
         yield 'outbound.ssrf.allow_private_hosts' => 'bool';
         yield 'outbound.ssrf.https_only' => 'bool';
         yield 'outbound.http.timeout_seconds' => 'int';

@@ -109,7 +109,8 @@ final class WebhookDeliveryCoordinator
      * the same message again creates nothing: `webhook-id` is unique per
      * endpoint.
      *
-     * @param  string|null  $scope  the value of the product's scope column;
+     * @param  string|null  $scope  the value the product's scope column stores
+     *                              (the integer key of an integer column);
      *                              null for instance-level endpoints
      * @param  string|null  $subjectPublicId  the public id of the person the
      *                                        event is about, if any: the
@@ -122,7 +123,8 @@ final class WebhookDeliveryCoordinator
      * @return Collection<int, WebhookDelivery> the deliveries created
      *
      * @throws InvalidArgumentException when a scope is given without a scope
-     *                                  column, or the subject or the
+     *                                  column or is not an integer for a
+     *                                  numeric one, or the subject or the
      *                                  organisation is not a UUID
      * @throws WebhookException when the message cannot be encoded or exceeds the payload limit
      * @throws WebhookDeliveryStorageException when a row cannot be written
@@ -376,6 +378,9 @@ final class WebhookDeliveryCoordinator
      */
     public function redeliver(WebhookDelivery $delivery, ?int $triggeredBy = null): bool
     {
+        // A delivery taken from a listing may come without its endpoint, and
+        // strict Eloquent models refuse to load it lazily.
+        $delivery->loadMissing('endpoint');
         $this->assertCanRedeliverTo($delivery->endpoint);
 
         if ($delivery->status === WebhookDeliveryStatusEnum::Cancelled) {
@@ -543,6 +548,20 @@ final class WebhookDeliveryCoordinator
     }
 
     /**
+     * Delete an endpoint for good, soft-deleted or not, with its deliveries,
+     * attempts, secrets and subscriptions. Call it before you delete the
+     * organisation or project the endpoint belongs to. It cannot be undone,
+     * and pending deliveries are never sent; `$endpoint->delete()` keeps the
+     * history instead.
+     *
+     * @return bool false when the endpoint no longer exists
+     */
+    public function purgeEndpoint(WebhookEndpoint $endpoint): bool
+    {
+        return $this->store->purgeEndpoint($endpoint->id);
+    }
+
+    /**
      * @param  array{minConsecutiveFailures: int, failingSinceAtLatest: CarbonImmutable|null}|null  $streakStillRequired
      */
     private function disable(WebhookEndpoint $endpoint, WebhookEndpointDisabledReasonEnum $reason, CarbonImmutable $disabledAt, ?array $streakStillRequired = null): bool
@@ -626,15 +645,22 @@ final class WebhookDeliveryCoordinator
     }
 
     /**
-     * @throws WebhookException when the body is gone or the signer refuses
+     * @throws WebhookException when the body is gone, is not the one stored at
+     *                          dispatch, or the signer refuses
      */
     private function sign(WebhookDelivery $delivery, WebhookSigningSet $signingSet, int $webhookTimestamp): SignedWebhook
     {
-        if ($delivery->payload === null) {
+        $rawBody = $delivery->payload;
+
+        if ($rawBody === null) {
             throw new WebhookException('Webhook delivery body has been pruned.');
         }
 
-        return $this->signer->sign($delivery->event_id, $webhookTimestamp, $delivery->payload, $signingSet->secrets());
+        if (! $delivery->payloadMatches($rawBody)) {
+            throw new WebhookException('Webhook delivery body does not match its stored digest.');
+        }
+
+        return $this->signer->sign($delivery->event_id, $webhookTimestamp, $rawBody, $signingSet->secrets());
     }
 
     /**
@@ -685,9 +711,14 @@ final class WebhookDeliveryCoordinator
 
     private function requestOptionsFor(WebhookEndpoint $endpoint): HttpRequestOptions
     {
+        // A row written before the model refused it, or around the model, can
+        // hold a timeout below 1 second: it falls back like null.
+        $endpointTimeoutSeconds = $endpoint->timeout_seconds ?? 0;
+        $timeoutSeconds = $endpointTimeoutSeconds < 1 ? $this->timeoutSeconds : $endpointTimeoutSeconds;
+
         return new HttpRequestOptions(
             // An endpoint may raise its timeout, never past the configured maximum.
-            timeoutSeconds: min($endpoint->timeout_seconds ?? $this->timeoutSeconds, $this->limits->maxTimeoutSeconds),
+            timeoutSeconds: min($timeoutSeconds, $this->limits->maxTimeoutSeconds),
             connectTimeoutSeconds: $this->connectTimeoutSeconds,
             maxResponseBytes: $this->maxResponseBytes,
             urlOptions: new UrlGuardOptions(

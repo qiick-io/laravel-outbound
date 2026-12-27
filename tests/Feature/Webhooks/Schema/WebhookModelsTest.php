@@ -138,6 +138,19 @@ it('reads a fresh endpoint like a stored row and casts every endpoint attribute'
         ->and(WebhookEndpoint::query()->find($endpoint->id))->toBeNull();
 });
 
+it('refuses an endpoint timeout that is not a whole number of at least 1 second', function (mixed $timeoutSeconds): void {
+    expect(fn () => createEndpointModel(['timeout_seconds' => $timeoutSeconds]))
+        ->toThrow(InvalidArgumentException::class, 'at least 1 second')
+        ->and(WebhookEndpoint::query()->count())->toBe(0);
+})->with(['zero' => [0], 'negative' => [-5], 'zero as text' => ['0'], 'fraction' => ['1.5'], 'text' => ['ten']]);
+
+it('stores an endpoint timeout of 1 second or more, and null', function (int|string|null $timeoutSeconds, ?int $storedTimeout): void {
+    $endpoint = createEndpointModel(['timeout_seconds' => $timeoutSeconds]);
+
+    expect($endpoint->timeout_seconds)->toBe($storedTimeout)
+        ->and($endpoint->refresh()->timeout_seconds)->toBe($storedTimeout);
+})->with(['minimum' => [1, 1], 'text' => ['20', 20], 'above the default maximum' => [120, 120], 'null' => [null, null]]);
+
 it('stores named timezones and reads UTC wall time across an app daylight-saving change', function (): void {
     $previousTimezone = date_default_timezone_get();
     config()->set('app.timezone', 'Europe/Rome');
@@ -218,8 +231,8 @@ it('encrypts the secret at rest and casts every secret attribute', function (): 
     $storedSecret = (string) DB::table('webhook_endpoint_secrets')->value('secret');
 
     expect($storedSecret)->not->toContain('whsec_')
-        ->and($storedSecret)->toStartWith('v1:aes-256-cbc:')
-        ->and(VersionedEncryptedCast::decrypt($storedSecret))->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
+        ->and($storedSecret)->toStartWith('v2:aes-256-cbc:')
+        ->and(VersionedEncryptedCast::decrypt($storedSecret, VersionedEncryptedCast::rowContext('webhook_endpoint_secrets', 'secret', $secret->getAttributes())))->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
         ->and($secret->secret)->toBe('whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw')
         ->and($secret->endpoint_id)->toBe($endpoint->id)
         ->and($secret->scheme)->toBe(WebhookSignatureSchemeEnum::V1)
@@ -279,8 +292,8 @@ it('encrypts the body at rest and casts every delivery attempt', function (): vo
     $storedPayload = (string) DB::table('webhook_deliveries')->value('payload');
 
     expect($storedPayload)->not->toContain('invoice.paid')
-        ->and($storedPayload)->toStartWith('v1:aes-256-cbc:')
-        ->and(VersionedEncryptedCast::decrypt($storedPayload))->toBe('{"type":"invoice.paid"}')
+        ->and($storedPayload)->toStartWith('v2:aes-256-cbc:')
+        ->and(VersionedEncryptedCast::decrypt($storedPayload, VersionedEncryptedCast::rowContext('webhook_deliveries', 'payload', $delivery->getAttributes())))->toBe('{"type":"invoice.paid"}')
         ->and($delivery->payload)->toBe('{"type":"invoice.paid"}')
         ->and($delivery->endpoint_id)->toBe($endpoint->id)
         ->and($delivery->occurred_at)->toBeInstanceOf(CarbonImmutable::class)

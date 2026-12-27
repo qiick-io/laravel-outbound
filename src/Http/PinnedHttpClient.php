@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Http;
 
 use Closure;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\GuzzleException;
+use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Handler\CurlHandler;
+use GuzzleHttp\Promise\Create as PromiseCreate;
+use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Uri;
 use GuzzleHttp\Psr7\UriResolver;
 use Illuminate\Contracts\Events\Dispatcher;
@@ -106,7 +110,10 @@ final class PinnedHttpClient
         ?Closure $beforeTransport = null,
     ): Response {
         $options ??= $this->defaultOptions;
-        $this->assertTimeoutBounds($options);
+        $timeoutSeconds = $options->timeoutSeconds ?? $this->defaultOptions->timeoutSeconds ?? self::fallbackLimits()['timeoutSeconds'];
+        $connectTimeoutSeconds = $options->connectTimeoutSeconds ?? $this->defaultOptions->connectTimeoutSeconds ?? self::fallbackLimits()['connectTimeoutSeconds'];
+        $this->assertTimeoutBounds($timeoutSeconds, $connectTimeoutSeconds);
+        $maxResponseBytes = $this->maxResponseBytesFor($options);
 
         $builder = new OutboundRequest;
         $builder->withHeaders($options->headers);
@@ -139,8 +146,8 @@ final class PinnedHttpClient
                 $beforeTransport();
             }
 
-            $hopTimeout = min($options->timeoutSeconds, max(1, (int) floor($remaining)));
-            $hopConnect = min($options->connectTimeoutSeconds, $hopTimeout);
+            $hopTimeout = min($timeoutSeconds, max(1, (int) floor($remaining)));
+            $hopConnect = min($connectTimeoutSeconds, $hopTimeout);
 
             $response = $this->dispatch(
                 $currentMethod,
@@ -149,13 +156,13 @@ final class PinnedHttpClient
                 $includeBody,
                 $hopTimeout,
                 $hopConnect,
-                $options,
+                $maxResponseBytes,
             );
             // Caller query values apply to the first hop only — never rewrite
             // subsequent redirect Locations / authorised URLs.
             $snapshot['query'] = [];
 
-            $this->assertWithinSizeLimit($response, $options);
+            $this->assertWithinSizeLimit($response, $maxResponseBytes);
 
             if (! $this->shouldFollowRedirect($response, $options)) {
                 return $response;
@@ -193,7 +200,7 @@ final class PinnedHttpClient
         string $currentMethod,
         #[\SensitiveParameter] array $snapshot,
         bool $includeBody,
-        Response $response,
+        #[\SensitiveParameter] Response $response,
         #[\SensitiveParameter] HttpRequestOptions $options,
     ): array {
         $status = $response->status();
@@ -248,7 +255,7 @@ final class PinnedHttpClient
         bool $includeBody,
         int $timeoutSeconds,
         int $connectTimeoutSeconds,
-        #[\SensitiveParameter] HttpRequestOptions $options,
+        int $maxResponseBytes,
     ): Response {
         $authorisedUrl = $this->urlWithQuery($destination->normalizedUrl, $snapshot['query']);
 
@@ -265,7 +272,7 @@ final class PinnedHttpClient
         $pending->setHandler($this->enforcingHandler(
             $authorisedUrl,
             $destination,
-            $options,
+            $maxResponseBytes,
             $timeoutSeconds,
             $connectTimeoutSeconds,
         ));
@@ -458,7 +465,7 @@ final class PinnedHttpClient
     private function enforcingHandler(
         #[\SensitiveParameter] string $authorisedUrl,
         #[\SensitiveParameter] AuthorizedDestination $destination,
-        #[\SensitiveParameter] HttpRequestOptions $options,
+        int $maxResponseBytes,
         int $timeoutSeconds,
         int $connectTimeoutSeconds,
     ): callable {
@@ -468,7 +475,7 @@ final class PinnedHttpClient
             $inner,
             $authorisedUrl,
             $destination,
-            $options,
+            $maxResponseBytes,
             $timeoutSeconds,
             $connectTimeoutSeconds,
         ) {
@@ -501,15 +508,25 @@ final class PinnedHttpClient
 
             $request = $request->withHeader('Accept-Encoding', 'identity');
 
-            if ($options->maxResponseBytes !== null) {
-                $requestOptions = [...$requestOptions, ...$this->sizeLimitOptions($options->maxResponseBytes)];
-            }
-
-            return $inner($request, $requestOptions);
+            return PromiseCreate::promiseFor($inner($request, [...$requestOptions, ...$this->sizeLimitOptions($maxResponseBytes)]))->otherwise(
+                static fn (#[\SensitiveParameter] mixed $reason): PromiseInterface => PromiseCreate::rejectionFor(self::withoutResponse($reason, $request)),
+            );
         };
     }
 
-    private function shouldFollowRedirect(Response $response, HttpRequestOptions $options): bool
+    /**
+     * A transfer that fails after a 4xx/5xx status line carries that response,
+     * and Laravel would throw it on as a RequestException that quotes the
+     * body. Keep only the transport message and the cause.
+     */
+    private static function withoutResponse(#[\SensitiveParameter] mixed $reason, #[\SensitiveParameter] RequestInterface $request): mixed
+    {
+        return $reason instanceof TransferException
+            ? new ConnectException($reason->getMessage(), $request, previous: $reason->getPrevious())
+            : $reason;
+    }
+
+    private function shouldFollowRedirect(#[\SensitiveParameter] Response $response, HttpRequestOptions $options): bool
     {
         if (! $options->followRedirects || $options->maxRedirects < 1) {
             return false;
@@ -521,7 +538,7 @@ final class PinnedHttpClient
     /**
      * @throws OutboundHttpException
      */
-    private function nextRedirectUri(#[\SensitiveParameter] UriInterface $currentUri, Response $response): UriInterface
+    private function nextRedirectUri(#[\SensitiveParameter] UriInterface $currentUri, #[\SensitiveParameter] Response $response): UriInterface
     {
         $location = trim($response->header('Location'));
 
@@ -615,13 +632,9 @@ final class PinnedHttpClient
     /**
      * @throws OutboundHttpException
      */
-    private function assertWithinSizeLimit(Response $response, #[\SensitiveParameter] HttpRequestOptions $options): void
+    private function assertWithinSizeLimit(#[\SensitiveParameter] Response $response, int $maxResponseBytes): void
     {
-        if ($options->maxResponseBytes === null) {
-            return;
-        }
-
-        if (strlen($response->body()) > $options->maxResponseBytes) {
+        if (strlen($response->body()) > $maxResponseBytes) {
             throw new OutboundHttpException('Response exceeds max_response_bytes.');
         }
     }
@@ -629,9 +642,23 @@ final class PinnedHttpClient
     /**
      * @throws InvalidArgumentException
      */
-    private function assertTimeoutBounds(#[\SensitiveParameter] HttpRequestOptions $options): void
+    private function maxResponseBytesFor(#[\SensitiveParameter] HttpRequestOptions $options): int
     {
-        if ($options->timeoutSeconds < 1 || $options->connectTimeoutSeconds < 1) {
+        $ceiling = $this->limits->maxResponseBytes ?? PHP_INT_MAX;
+
+        if ($options->maxResponseBytes > $ceiling) {
+            throw new InvalidArgumentException('Outbound response limit exceeds configured max_response_bytes.');
+        }
+
+        return $options->maxResponseBytes ?? min($this->defaultOptions->maxResponseBytes ?? self::fallbackLimits()['maxResponseBytes'], $ceiling);
+    }
+
+    /**
+     * @throws InvalidArgumentException
+     */
+    private function assertTimeoutBounds(int $timeoutSeconds, int $connectTimeoutSeconds): void
+    {
+        if ($timeoutSeconds < 1 || $connectTimeoutSeconds < 1) {
             throw new InvalidArgumentException('Outbound timeouts must be at least 1 second.');
         }
 
@@ -639,11 +666,11 @@ final class PinnedHttpClient
             throw new InvalidArgumentException('Outbound total deadline must be at least 1 second.');
         }
 
-        if ($options->timeoutSeconds > $this->limits->maxTimeoutSeconds) {
+        if ($timeoutSeconds > $this->limits->maxTimeoutSeconds) {
             throw new InvalidArgumentException('Outbound timeout exceeds configured max_timeout_seconds.');
         }
 
-        if ($options->connectTimeoutSeconds > $this->limits->maxConnectTimeoutSeconds) {
+        if ($connectTimeoutSeconds > $this->limits->maxConnectTimeoutSeconds) {
             throw new InvalidArgumentException('Outbound connect timeout exceeds configured max_connect_timeout_seconds.');
         }
     }
@@ -651,6 +678,16 @@ final class PinnedHttpClient
     private function now(): float
     {
         return $this->clock === null ? microtime(true) : ($this->clock)();
+    }
+
+    /**
+     * Used when neither the call nor the client's default options name a value.
+     *
+     * @return array{timeoutSeconds: int, connectTimeoutSeconds: int, maxResponseBytes: int}
+     */
+    private static function fallbackLimits(): array
+    {
+        return ['timeoutSeconds' => 5, 'connectTimeoutSeconds' => 3, 'maxResponseBytes' => 1_048_576];
     }
 
     /**

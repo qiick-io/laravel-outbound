@@ -13,6 +13,9 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Models\WebhookDelivery;
+use Qiick\Outbound\Models\WebhookEndpoint;
 
 /*
  * Fleet convention F2: `outbound:check` validates what the boot cannot (the
@@ -51,6 +54,71 @@ it('warns about active outbound trust exceptions without blocking deployment', f
         'WARNING OUTBOUND_ALLOW_PRIVATE_HOSTS=true', 'WARNING OUTBOUND_HTTPS_ONLY=false',
     ],
 ]);
+
+it('fails on rows in a legacy encryption format, and only warns while the upgrade switch is on', function (): void {
+    $endpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']]);
+    $endpoint->save();
+    $this->artisan('outbound:check')->doesntExpectOutputToContain('LEGACY')->assertSuccessful();
+    $endpoint->secrets()->make()->forceFill(['secret' => 'whsec_x'])->save();
+    (new WebhookDelivery)->usePayload('{}')->forceFill([
+        'endpoint_id' => $endpoint->id, 'event_id' => 'msg_1', 'event_type' => 'a', 'occurred_at' => now(),
+        'payload_version' => '1', 'max_attempts' => 1, 'payload_expires_at' => now(),
+    ])->save();
+
+    reopenLegacyConversion();
+
+    foreach (['webhook_endpoints' => 'headers', 'webhook_endpoint_secrets' => 'secret', 'webhook_deliveries' => 'payload'] as $table => $column) {
+        $current = DB::table($table)->value($column);
+        DB::table($table)->update([$column => 'v1'.substr((string) $current, 2)]);
+        config()->set('outbound.encryption.should_accept_legacy', false);
+        $this->artisan('outbound:check')
+            ->expectsOutput("database: {$table}.{$column} holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.")
+            ->assertFailed();
+
+        config()->set('outbound.encryption.should_accept_legacy', true);
+        $this->artisan('outbound:check')
+            ->expectsOutput("WARNING OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true accepts encrypted values that are not tied to their row ({$table}.{$column}). Run outbound:reencrypt, then remove it.")
+            ->assertSuccessful();
+        DB::table($table)->update([$column => $current]);
+    }
+});
+
+it('fails when the legacy encryption switch is still on with no legacy rows left', function (bool $hasCurrentRow): void {
+    if ($hasCurrentRow) {
+        (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']])->save();
+    }
+
+    config()->set('outbound.encryption.should_accept_legacy', true);
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('outbound.encryption.should_accept_legacy: no legacy rows are left; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.')
+        ->assertFailed();
+})->with(['no rows' => false, 'current rows' => true]);
+
+it('fails on a legacy row and on the switch once the conversion is recorded', function (): void {
+    $endpoint = (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']]);
+    $endpoint->save();
+    DB::table('webhook_endpoints')->update(['headers' => 'v1'.substr((string) DB::table('webhook_endpoints')->value('headers'), 2)]);
+    config()->set('outbound.encryption.should_accept_legacy', true);
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('database: webhook_endpoints.headers holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.')
+        ->expectsOutput('outbound.encryption.should_accept_legacy: has no effect once webhook_encryption_conversions records the conversion; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.')
+        ->doesntExpectOutputToContain('Run outbound:reencrypt, then remove it.')
+        ->assertFailed();
+});
+
+it('warns when no legacy rows are left and the conversion is not recorded', function (): void {
+    $warning = 'WARNING database: no legacy encrypted rows are left, but the conversion is not recorded as complete. Run outbound:reencrypt once.';
+    $this->artisan('outbound:check')->doesntExpectOutput($warning)->assertSuccessful();
+
+    reopenLegacyConversion();
+    $this->artisan('outbound:check')->expectsOutput($warning)->assertSuccessful();
+
+    (new WebhookEndpoint)->forceFill(['url' => 'https://hooks.example.com', 'headers' => ['a' => 'b']])->save();
+    DB::table('webhook_endpoints')->update(['headers' => 'v1:legacy']);
+    $this->artisan('outbound:check')->doesntExpectOutput($warning)->assertFailed();
+});
 
 it('flags former signing column types even after the tables are migrated', function (): void {
     Schema::table('webhook_endpoint_secrets', function (Blueprint $table): void {
@@ -165,9 +233,11 @@ it('requires the delivery organisation index to lead with the organisation', fun
 
 it('fails on a missing webhook table, naming it', function (): void {
     Schema::drop('webhook_delivery_attempts');
+    Schema::drop('webhook_encryption_conversions');
 
     $this->artisan('outbound:check')
         ->expectsOutput('database: table webhook_delivery_attempts is missing (run the migrations).')
+        ->expectsOutput('database: table webhook_encryption_conversions is missing (run the migrations).')
         ->assertFailed();
 })->group('schema-validation');
 
@@ -211,8 +281,42 @@ it('fails on a users table that does not exist, naming the key', function (): vo
 
     $this->artisan('outbound:check')
         ->expectsOutput('outbound.webhooks.users_table: table accounts is missing.')
+        ->doesntExpectOutputToContain('has no public_id column')
         ->assertFailed();
 });
+
+it('warns without failing when the default resolver finds no public id on the users table', function (): void {
+    $warning = 'WARNING outbound.webhooks.users_table: table users has no public_id column';
+
+    $this->artisan('outbound:check')->expectsOutputToContain($warning)->assertSuccessful();
+
+    Schema::table('users', function (Blueprint $table): void {
+        $table->uuid('public_id')->nullable();
+    });
+
+    try {
+        $this->artisan('outbound:check')->doesntExpectOutputToContain($warning)->assertSuccessful();
+    } finally {
+        // MySQL commits a schema change, so the test transaction cannot undo it.
+        Schema::dropColumns('users', 'public_id');
+    }
+});
+
+it('does not warn about the users public id when the product resolves it or has no users table', function (?string $usersTable, bool $hasOwnResolver): void {
+    config()->set('outbound.webhooks.users_table', $usersTable);
+
+    if ($hasOwnResolver) {
+        $this->app->instance(UserPublicIdResolverContract::class, new class implements UserPublicIdResolverContract
+        {
+            public function publicId(int $userId): ?string
+            {
+                return null;
+            }
+        });
+    }
+
+    $this->artisan('outbound:check')->doesntExpectOutputToContain('has no public_id column')->assertSuccessful();
+})->with(['own resolver' => ['users', true], 'empty table' => ['', false], 'null table' => [null, false]]);
 
 it('fails on a database cache missing a required table', function (string $configKey): void {
     config()->set('cache.default', 'database');
@@ -284,3 +388,52 @@ it('reports a cache resolution exception without printing its message', function
         ->doesntExpectOutputToContain('fixture cache error')
         ->assertFailed();
 });
+
+it('fails when the configured scope column is missing', function (): void {
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('outbound.webhooks.scope_column: column webhook_endpoints.project_id is missing.')
+        ->assertFailed();
+});
+
+it('says that a numeric scope column takes an integer', function (string $columnType, bool $isNumeric): void {
+    Schema::table('webhook_endpoints', function (Blueprint $table) use ($columnType): void {
+        $table->{$columnType}('project_id')->nullable();
+    });
+    config()->set('outbound.webhooks.scope_column', 'project_id');
+
+    $check = $this->artisan('outbound:check');
+    $message = 'outbound.webhooks.scope_column: webhook_endpoints.project_id is numeric, so dispatch() takes an integer scope, never a public id.';
+    $isNumeric ? $check->expectsOutput($message) : $check->doesntExpectOutput($message);
+    $check->assertSuccessful();
+})->with(['integer' => ['unsignedBigInteger', true], 'UUID' => ['uuid', false]]);
+
+it('checks no scope column when none is configured or the table is missing', function (?string $scopeColumn, bool $hasTable): void {
+    config()->set('outbound.webhooks.scope_column', $scopeColumn);
+
+    if (! $hasTable) {
+        Schema::rename('webhook_endpoints', 'webhook_endpoints_moved');
+    }
+
+    try {
+        $this->artisan('outbound:check')
+            ->doesntExpectOutputToContain('outbound.webhooks.scope_column')
+            ->assertExitCode($hasTable ? 0 : 1);
+    } finally {
+        if (! $hasTable) {
+            Schema::rename('webhook_endpoints_moved', 'webhook_endpoints');
+        }
+    }
+})->with(['null' => [null, true], 'empty' => ['', true], 'no table' => ['project_id', false]]);
+
+it('warns when nothing on the schedule sends the deliveries', function (bool $isScheduled): void {
+    if ($isScheduled) {
+        app(Schedule::class)->command('outbound:work-deliveries --limit=100')->everyFiveSeconds();
+    }
+
+    $check = $this->artisan('outbound:check');
+    $warning = 'WARNING schedule: outbound:work-deliveries is not scheduled';
+    $isScheduled ? $check->doesntExpectOutputToContain($warning) : $check->expectsOutputToContain($warning);
+    $check->assertSuccessful();
+})->with(['unscheduled' => false, 'scheduled' => true]);

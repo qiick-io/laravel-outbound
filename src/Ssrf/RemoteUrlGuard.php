@@ -211,9 +211,11 @@ final class RemoteUrlGuard
     }
 
     /**
-     * Browser target the server never connects to. Check URL syntax and scheme:
-     * stops a hostile document from redirecting to javascript: or plain http
-     * when httpsOnly is on.
+     * Browser target the server never connects to. Check URL syntax, host
+     * syntax and scheme: stops a hostile document from redirecting to
+     * javascript: or plain http when httpsOnly is on, or to a host a browser
+     * reads differently from PHP. The host allowlist and port policy of the
+     * options apply to {@see authorize()} only.
      *
      * @throws UnsafeUrlException
      */
@@ -222,7 +224,11 @@ final class RemoteUrlGuard
         // A browser never connects through this guard; only the shape and the
         // scheme matter, so a hostile document cannot redirect to javascript:
         // or to plain http when httpsOnly is on.
-        $this->parsedUrl($url, $options->httpsOnly || $this->httpsOnly);
+        $parsed = $this->parsedUrl($url, $options->httpsOnly || $this->httpsOnly);
+
+        // PHP reads `evil.example\.good.example` as one host, a browser stops at the backslash: only a
+        // host both read alike is safe to compare or to show.
+        $this->normalizeHost($parsed['host']);
     }
 
     /**

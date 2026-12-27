@@ -10,6 +10,10 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\Schema\Builder;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
+use Qiick\Outbound\Crypto\VersionedEncryptedCast;
+use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
+use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
@@ -49,9 +53,12 @@ final class CheckOutboundCommand extends Command
             $this->warn('WARNING OUTBOUND_ALLOW_PRIVATE_HOSTS=true allows requests to private-network destinations.');
         }
 
+        $this->warnAboutMissingUserPublicId();
+        $this->warnAboutUnscheduledWorker($schedule);
+
         // A failed database-backed cache query can abort the current
         // transaction on PostgreSQL. Inspect the schema before the probe.
-        $problems = [...$this->tableProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
+        $problems = [...$this->tableProblems(), ...$this->scopeColumnProblems(), ...$this->legacyEncryptionProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
 
         foreach ($problems as $problem) {
             $this->error($problem);
@@ -64,6 +71,42 @@ final class CheckOutboundCommand extends Command
         $this->info('outbound: configuration and environment are ready.');
 
         return self::SUCCESS;
+    }
+
+    /**
+     * A warning, not a problem: Laravel's own users table has no public id,
+     * and only the redelivery event's user depends on it. A product with its
+     * own resolver answers for itself.
+     */
+    private function warnAboutMissingUserPublicId(): void
+    {
+        $usersTable = config('outbound.webhooks.users_table');
+
+        if (! is_string($usersTable) || $usersTable === ''
+            || ! $this->laravel->make(UserPublicIdResolverContract::class) instanceof DatabaseUserPublicIdResolver) {
+            return;
+        }
+
+        $schema = Schema::connection((new WebhookDelivery)->getConnectionName());
+
+        if ($schema->hasTable($usersTable) && ! $schema->hasColumn($usersTable, 'public_id')) {
+            $this->warn("WARNING outbound.webhooks.users_table: table {$usersTable} has no public_id column, so redelivery events carry no user (triggeredBy is null). Add the column or bind UserPublicIdResolverContract.");
+        }
+    }
+
+    /**
+     * A warning, not a problem: a product may call the coordinator's work()
+     * from a job of its own, which the schedule does not show.
+     */
+    private function warnAboutUnscheduledWorker(Schedule $schedule): void
+    {
+        foreach ($schedule->events() as $event) {
+            if (str_contains((string) $event->command, 'outbound:work-deliveries')) {
+                return;
+            }
+        }
+
+        $this->warn('WARNING schedule: outbound:work-deliveries is not scheduled, so stored webhook deliveries are never sent. Schedule it, or ignore this if a job of your own calls WebhookDeliveryCoordinator::work().');
     }
 
     /** @return list<string> */
@@ -164,6 +207,10 @@ final class CheckOutboundCommand extends Command
             array_push($problems, ...$this->schemaDriftProblems($model->getTable(), $schema));
         }
 
+        if (! Schema::connection($endpoint->getConnectionName())->hasTable(VersionedEncryptedCast::CONVERSIONS_TABLE)) {
+            $problems[] = 'database: table '.VersionedEncryptedCast::CONVERSIONS_TABLE.' is missing (run the migrations).';
+        }
+
         $usersTable = $this->laravel->make('config')->get('outbound.webhooks.users_table');
 
         // Null or empty: the migrations create no users foreign keys.
@@ -172,6 +219,80 @@ final class CheckOutboundCommand extends Command
         }
 
         return $problems;
+    }
+
+    /**
+     * A wrong scope column would otherwise show only at the first scoped
+     * dispatch. The check cannot see which scope the product passes, so for a
+     * numeric column it says what dispatch() accepts.
+     *
+     * @return list<string>
+     */
+    private function scopeColumnProblems(): array
+    {
+        $scopeColumn = config('outbound.webhooks.scope_column');
+        $endpoint = new WebhookEndpoint;
+        $schema = Schema::connection($endpoint->getConnectionName());
+
+        if (! is_string($scopeColumn) || $scopeColumn === '' || ! $schema->hasTable($endpoint->getTable())) {
+            return [];
+        }
+
+        if (! $schema->hasColumn($endpoint->getTable(), $scopeColumn)) {
+            return ["outbound.webhooks.scope_column: column {$endpoint->getTable()}.{$scopeColumn} is missing."];
+        }
+
+        if (DatabaseDeliveryStore::isNumericEndpointColumn($scopeColumn)) {
+            $this->info("outbound.webhooks.scope_column: {$endpoint->getTable()}.{$scopeColumn} is numeric, so dispatch() takes an integer scope, never a public id.");
+        }
+
+        return [];
+    }
+
+    /**
+     * Rows from before the current envelope cannot be read until
+     * `outbound:reencrypt` has run, so their deliveries would fail. The upgrade
+     * switch that lets it read them is a warning only while there are any: left
+     * on after that, it would accept values moved into these columns. Once the
+     * conversion is recorded the switch does nothing and legacy rows are a problem.
+     *
+     * @return list<string>
+     */
+    private function legacyEncryptionProblems(): array
+    {
+        $legacyColumns = [];
+
+        foreach ([[new WebhookEndpointSecret, 'secret'], [new WebhookEndpoint, 'headers'], [new WebhookDelivery, 'payload']] as [$model, $column]) {
+            $table = $model->getTable();
+
+            if (Schema::connection($model->getConnectionName())->hasColumn($table, $column)
+                && $model->getConnection()->table($table)->whereNotNull($column)->where($column, 'not like', VersionedEncryptedCast::FORMAT_VERSION.':%')->exists()) {
+                $legacyColumns[] = "{$table}.{$column}";
+            }
+        }
+
+        $isConversionOpen = VersionedEncryptedCast::isConversionOpen((new WebhookEndpoint)->getConnection());
+        $refusedRowProblems = array_map(static fn (string $column): string => "database: {$column} holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.", $legacyColumns);
+
+        if (config('outbound.encryption.should_accept_legacy') !== true) {
+            if ($isConversionOpen && $legacyColumns === []) {
+                $this->warn('WARNING database: no legacy encrypted rows are left, but the conversion is not recorded as complete. Run outbound:reencrypt once.');
+            }
+
+            return $refusedRowProblems;
+        }
+
+        if ($legacyColumns === []) {
+            return ['outbound.encryption.should_accept_legacy: no legacy rows are left; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.'];
+        }
+
+        if (! $isConversionOpen) {
+            return [...$refusedRowProblems, 'outbound.encryption.should_accept_legacy: has no effect once '.VersionedEncryptedCast::CONVERSIONS_TABLE.' records the conversion; remove OUTBOUND_ACCEPT_LEGACY_ENCRYPTION and rebuild the configuration cache.'];
+        }
+
+        $this->warn('WARNING OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true accepts encrypted values that are not tied to their row ('.implode(', ', $legacyColumns).'). Run outbound:reencrypt, then remove it.');
+
+        return [];
     }
 
     /**

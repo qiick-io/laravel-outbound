@@ -75,8 +75,15 @@ rotating a secret, the product's policy must authorize the action against the
 endpoint's current `organisation_id` and any finer product scope.
 
 Encrypted columns protect confidentiality and integrity under the application
-key. The database is trusted to keep each encrypted value associated with its
-row. Endpoint URLs are stored in plaintext. Put credentials in encrypted
+key. A value is bound to its table, its column, the `public_id` of its row and,
+for a signing secret or a delivery body, the `endpoint_id`: it does not decrypt
+once one of them differs. A delivery body is sent or exported only when it
+matches the digest stored at dispatch. Plaintext columns are not authenticated,
+these identifiers included. Whoever can write to `webhook_endpoints` decides
+where an endpoint's deliveries go, with their headers, bodies and signatures,
+and which events it receives. Restrict write access to the database.
+
+Endpoint URLs are stored in plaintext. Put credentials in encrypted
 endpoint headers. DNS resolution uses the deployment's resolver, whose latency
 can exceed the configured HTTP deadline. If resolution outlasts the delivery's
 lease, the worker refuses the send and backs off when it still owns the claim.
@@ -98,9 +105,12 @@ describes the algorithms and key management in use.
 ```bash
 composer require qiick/laravel-outbound:^1.0@rc
 php artisan vendor:publish --tag=outbound-config
+php artisan migrate
 ```
 
-The service provider is auto-discovered.
+The service provider is auto-discovered and loads the package migrations. To
+keep the migration files in your application instead, read
+[Webhook tables](#webhook-tables) before you migrate.
 
 Run `php artisan outbound:check` in the deploy pipeline (fleet convention F2):
 it exits `1`, one line per problem, when the webhook tables or the
@@ -109,8 +119,12 @@ columns of an older beta, or when the cache cannot atomically
 release a webhook id claim by its owner. It also flags schedules
 that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. Active private-network
-and plain-HTTP exceptions appear as warnings. Boot refuses invalid
-config and names the key.
+and plain-HTTP exceptions appear as warnings, and so does a users table
+without the `public_id` that [redelivery events](#redelivery) name the user by.
+A missing `outbound:work-deliveries` schedule is a warning too: without it, or a
+job of your own that calls `work()`, stored deliveries are never sent (see
+[Webhook delivery](#webhook-delivery)).
+Boot refuses invalid config and names the key.
 
 In an application with Laravel Boost, run `php artisan boost:install` and select the package when prompted to install its [guidelines](resources/boost/guidelines/core.blade.php) and [skill](resources/boost/skills/qiick-outbound-dispatch-webhook/SKILL.md).
 
@@ -128,8 +142,10 @@ $destination = $guard->authorize('https://example.test/hook');
 // $destination->guzzleCurlOptions() → CURLOPT_CONNECT_TO pin only
 ```
 
-`assertBrowserUrlIsSafe()` checks URL shape, scheme and credentials for
-browser redirects. Both guard entry points refuse raw ASCII control characters.
+`assertBrowserUrlIsSafe()` checks URL shape, host syntax, scheme and
+credentials for browser redirects. It does not apply the host allowlist or the
+port policy: compare the host yourself when a redirect must stay on known hosts.
+Both guard entry points refuse raw ASCII control characters.
 
 A product adds metadata or control-plane hosts of its own platform to the ones
 the guard always refuses, also with private hosts allowed, by binding a
@@ -173,9 +189,12 @@ Content-Type). It never sees Laravel's `PendingRequest`, so it cannot change
 the URI, timeouts, proxy, pin, redirects, verify, or stream. Transport settings
 are re-applied by wrapping the curl handler.
 
-Omitting request options uses the container's `outbound.http.timeout_seconds`,
-`connect_timeout_seconds` and `max_response_bytes` settings. Pass options to
-choose per-call values within the transport ceilings. Redirects require both
+A timeout or size you do not name in the options, or a call without options,
+uses the container's `outbound.http.timeout_seconds`,
+`connect_timeout_seconds` and `max_response_bytes`. A call may choose other
+values up to `max_timeout_seconds`, `max_connect_timeout_seconds` and
+`max_response_bytes`; a higher one throws `InvalidArgumentException` before
+anything is sent. Redirects require both
 `followRedirects: true` and an explicit, positive `maxRedirects`.
 
 Transport never auto-follows. When redirect following is on, each `Location` is
@@ -186,8 +205,8 @@ Content-Type (when a body is kept) are forwarded. Caller query values apply to
 the first hop only. `OutboundRequest` refuses Host / X-Host / X-Original-Host and routing headers (`X-Forwarded-*`, `Forwarded`, `X-Original-URL`, `X-Rewrite-URL`). The
 client uses a private HTTP factory so shared `Http::globalOptions(['handler'])`
 cannot bypass the pin. Environment proxies are disabled so they cannot bypass
-CONNECT_TO. Timeout caps and the total redirect deadline come from
-`outbound.http.*` config and cannot be raised per call.
+CONNECT_TO. The timeout caps, the response size and the total redirect deadline
+come from `outbound.http.*` config and cannot be raised per call.
 
 A transport failure throws `OutboundHttpException` with a fixed message and
 `transportErrorKind()`: `timeout` (curl or the chain deadline), `tls`, `dns`
@@ -234,6 +253,9 @@ poisoned factory cannot bypass CONNECT_TO on Guzzle 7. In tests, pass
 `Qiick\Outbound\Testing\FakeOutboundHttpFactory::fake([...])` as the
 `httpFactory` argument to `OutboundHttpStackData::make()`.
 
+A new test database is recorded as converted. A test that needs a legacy
+encrypted row to be accepted deletes the row in
+`webhook_encryption_conversions` first. Do this only in tests.
 
 ### Standard Webhooks
 
@@ -356,12 +378,15 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 
 app(WebhookDeliveryCoordinator::class)->dispatch(
     new WebhookMessage('msg_'.Str::ulid(), 'invoice.paid', now()->toDateTimeImmutable(), ['invoice' => $invoice->public_id]),
-    scope: $project->public_id, // the product's scope column value; omit for instance scope
+    scope: (string) $project->id, // exactly what the product's scope column stores; omit for instance scope
     subjectPublicId: $customer->public_id, // the person the event is about, if any (see Erasure)
 );
 
 // routes/console.php
-Schedule::command('outbound:work-deliveries')->everyFiveSeconds();
+Schedule::command('outbound:work-deliveries --limit=200 --max-seconds=60')
+    ->everyFiveSeconds()
+    ->withoutOverlapping(5)
+    ->runInBackground();
 ```
 
 `dispatch()` stores one pending delivery per active endpoint subscribed to the
@@ -377,9 +402,20 @@ only: SSRF guard, pinned address, no proxy, never a redirect. Retries are
 driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
 
+**Run one delivery worker.** Until after 1.0, raise `--limit` instead of
+running several workers in parallel. Parallel workers are safe, but each picks
+the oldest due deliveries first, so they compete for the same ones.
+`withoutOverlapping()` above keeps it to one worker, also across servers when
+the scheduler hosts share a cache. One run takes at most `max_concurrency`
+deliveries per endpoint, so a higher `--limit` helps when many endpoints have
+due deliveries. For the backlog of a single endpoint, raise its
+`max_concurrency`.
+
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts"); an endpoint's `timeout_seconds` overrides it, never
   above `http.max_timeout_seconds`, and the 30 s chain deadline still applies.
+  The model refuses an endpoint timeout below 1 with an
+  `InvalidArgumentException`; a stored one falls back to the webhook timeout.
   Other outbound calls keep `http.timeout_seconds` (5 s).
 - **Failures:** every non-2xx answer (3xx included: redirects are never
   followed), timeout and connection error is retried on the schedule: the
@@ -465,7 +501,9 @@ endpoint's `created_by` user, loaded with `auth.providers.users.model`
 To choose recipients, bind a
 `Contracts\WebhookEndpointNoticeRecipientsContract` whose `recipientsFor()`
 returns the notifiables, users or `Notification::route('mail', ...)`; an
-empty list sends nothing. The mail
+empty list sends nothing. The mail is in English only: to send it in another
+language, return an empty list and send your own notification from the event.
+The mail
 carries no text a tenant wrote: a free-form name could hold a bare URL that
 mail clients turn into a link. It names the endpoint by its host (a valid
 host name or IP literal, else "an unknown host"; `WebhookEndpoint::displayHost()`
@@ -524,8 +562,9 @@ $coordinator->redeliverRange($endpoint, $from, $until, [WebhookDeliveryStatusEnu
 The methods still take the user's internal id for the delivery and attempt
 columns; the event publishes their public id instead. The package reads
 `public_id` from `outbound.webhooks.users_table`, checking for the column once
-per process; bind `UserPublicIdResolverContract` when a product keeps public
-ids somewhere else.
+per process. Laravel's default users table has no such column: the event's
+`triggeredBy` is then null and `outbound:check` warns. Add the column, or bind
+`UserPublicIdResolverContract` when a product keeps public ids somewhere else.
 
 A redelivery is sent by the next `outbound:work-deliveries` run with the **same
 `webhook-id`** (the delivery's event id), a fresh `webhook-timestamp` and fresh
@@ -583,6 +622,10 @@ honoured. Prune exhausts a pending delivery at body expiry (`payload_expired`).
 deletes settled deliveries created `outbound.webhooks.delivery_retention_days`
 ago (90, at least the payload retention), with their attempts, once their
 body has expired too; pending ones are kept. It works in blocks of 500, each in its own short transaction.
+
+The prune never removes an endpoint. A soft-deleted one keeps its URL, headers
+and signing secrets however long ago it was deleted, until you call
+`purgeEndpoint()` (see "Deleting an endpoint" under [Webhook tables](#webhook-tables)).
 
 - A body that has expired, pruned or not, cannot be redelivered.
 - A pending delivery whose body expires (an endpoint disabled for weeks) is
@@ -670,6 +713,21 @@ receiver response headers are omitted, and no secret value is exported. The
 export reads no cache and has no cleanup side effects. A product calls it from
 its export orchestrator next to the eraser.
 
+`export()` holds every row in memory, about 3 KB per delivery with a small
+body. For a person with tens of thousands of deliveries, use `stream()`: it
+takes the same arguments and returns the same stores, but each `rows` is a
+generator that reads the database in blocks. Write each row out as it comes. A
+failed read throws after earlier rows were handed out, so discard the partial
+file.
+
+```php
+foreach (app(OutboundExporter::class)->stream((string) $user->id, $user->public_id) as $storeName => $store) {
+    foreach ($store['rows'] as $row) {
+        fwrite($file, json_encode(['store' => $storeName, 'basis' => $store['basis'], ...$row], JSON_THROW_ON_ERROR)."\n");
+    }
+}
+```
+
 ### Retry schedule and delivery records
 
 ```php
@@ -697,7 +755,7 @@ to read its `WebhookDeliveryAttempt` rows.
 
 ## Webhook tables
 
-The package owns five tables with fixed, standard names (the names are not
+The package owns six tables with fixed, standard names (the names are not
 configurable):
 
 | Table | One row per |
@@ -707,6 +765,7 @@ configurable):
 | `webhook_subscriptions` | endpoint and event type (`*` for every type) |
 | `webhook_deliveries` | endpoint and event, with the retry state and the encrypted body |
 | `webhook_delivery_attempts` | HTTP attempt, append-only |
+| `webhook_encryption_conversions` | encryption format this database has finished converting to |
 
 They are mandatory, so the service provider loads the migrations itself:
 `php artisan migrate` creates them. A product that wants the files in its own
@@ -763,16 +822,46 @@ migration, indexed with `is_active`, and names it in
 
 ```php
 Schema::table('webhook_endpoints', function (Blueprint $table): void {
-    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->cascadeOnDelete();
+    $table->foreignId('project_id')->nullable()->after('public_id')->constrained()->restrictOnDelete();
     $table->index(['project_id', 'is_active']);
 });
 // .env: OUTBOUND_WEBHOOK_SCOPE_COLUMN=project_id
 ```
 
+`dispatch(scope: ...)` takes the value this column stores: the integer key for
+the `foreignId` above, the public id for a `foreignUuid`. A numeric column
+with a scope that is not an integer throws `InvalidArgumentException` on every
+database, because MySQL and MariaDB would compare only the leading digits of
+the text and reach another project's endpoints. `outbound:check` says when the
+column is numeric. In a text column, MySQL and MariaDB ignore case with their
+default collations: use a binary collation if two of your scopes can differ by
+case alone.
+
+Keep `restrictOnDelete()`. An endpoint's secrets and deliveries block its
+deletion, so `cascadeOnDelete()` would fail as soon as one exists.
+`nullOnDelete()` would turn a project's endpoints into instance-level ones.
+
 The scope column is never mass-assignable, since it decides the tenant: set
 it in the product's own code (`$endpoint->forceFill(['project_id' => $project->id])`),
 never from request input. Null (the default) means one instance-wide scope. A product may add other
 columns the same way; the package reads only the scope column.
+
+**Deleting an endpoint.** `$endpoint->delete()` is a soft delete: it stops the
+deliveries and keeps the history, the URL, the encrypted headers and the
+signing secrets, with no end date. To remove all of it, call
+`app(WebhookDeliveryCoordinator::class)->purgeEndpoint($endpoint)`. It deletes
+the endpoint with its deliveries, attempts, secrets and subscriptions, and
+cannot be undone. `$endpoint->forceDelete()` fails while a secret or a delivery
+exists.
+
+Before you delete a parent that endpoints reference through a column of your
+own, purge its endpoints, soft-deleted ones included:
+
+```php
+WebhookEndpoint::withTrashed()->where('project_id', $project->id)
+    ->eachById(fn (WebhookEndpoint $endpoint) => $coordinator->purgeEndpoint($endpoint));
+$project->delete();
+```
 
 The tables have no generic `schema_version` column: `payload_version` on
 endpoints and deliveries, and `scheme` on secrets, are the version fields, and
@@ -789,16 +878,32 @@ change needs no table migration and old rows keep reading during the move:
 
 | Column | Stored as |
 | --- | --- |
-| `webhook_endpoint_secrets.secret`, `webhook_endpoints.headers`, `webhook_deliveries.payload` | `v1:<cipher>:<key id>:<Laravel payload>` |
+| `webhook_endpoint_secrets.secret`, `webhook_endpoints.headers`, `webhook_deliveries.payload` | `v2:<cipher>:<key id>:<Laravel payload>` |
 | `webhook_deliveries.payload_hash` | `sha256:<hex>` (`VARCHAR(160)`) |
 
-`v1` is the envelope version, `<cipher>` the `app.cipher` the row was written
+`v2` is the envelope version, `<cipher>` the `app.cipher` the row was written
 with, and `<key id>` a 16-hex one-way fingerprint of the `APP_KEY` that wrote
 it. Reads pick the key from `APP_KEY` and `APP_PREVIOUS_KEYS` by that id and
 the cipher from the row, so both a key rotation and an `app.cipher` change
-leave old rows readable. A value without the envelope is a bare Laravel
-payload from before it, read with `app.cipher`, `APP_KEY` and
-`APP_PREVIOUS_KEYS`; a bare 64-hex `payload_hash` is a SHA-256. An unknown
+leave old rows readable. The payload is encrypted under a key derived from that
+`APP_KEY` with HKDF for the table, the column, the row's `public_id` and, in
+`webhook_endpoint_secrets` and `webhook_deliveries`, its `endpoint_id`. Load
+these columns whenever you select an encrypted one, and write encrypted columns
+through the models: a ciphertext copied to a row with another `public_id` or
+endpoint does not decrypt there.
+
+The `v1` envelope of `1.0.0-rc.1` to `rc.5` and the bare Laravel payload before
+it are not tied to a row. They are refused (`DecryptException`) unless
+`outbound.encryption.should_accept_legacy` is on, which is meant only for the
+[upgrade](UPGRADING.md#encrypted-columns). The first `outbound:reencrypt` that
+leaves no such row and passes `outbound:check` records that in
+`webhook_encryption_conversions`, in the same transaction. From then on they are
+refused whatever the switch says. A new database is recorded as complete by the
+migration. `outbound:check` fails while such rows are stored and refused, and
+also when the switch is still on with no such row left. In between, while the
+upgrade runs, it warns.
+
+A bare 64-hex `payload_hash` is a SHA-256. An unknown
 envelope version, cipher or digest algorithm, or a key id that no configured
 key matches, fails closed (`DecryptException` / `UnexpectedValueException`).
 
@@ -807,20 +912,20 @@ key matches, fails closed (`DecryptException` / `UnexpectedValueException`).
 1. Move the old key into `APP_PREVIOUS_KEYS` and set the new `APP_KEY`;
    deploy. New writes use the new key, old rows still read.
 2. `php artisan outbound:reencrypt --dry-run` counts the rows still under an
-   old key, cipher or the bare legacy format; `php artisan outbound:reencrypt`
+   old key or cipher; `php artisan outbound:reencrypt`
    rewrites them (only a row still holding the value it read, so a concurrent
    write is never overwritten). It decrypts every row, current ones included,
    and exits `1` and names the table and column, never a value, when a row
-   cannot be decrypted. A delivery whose body no longer decrypts is refused
-   and reported to the exception handler, never sent.
+   cannot be decrypted, is in a refused legacy format, holds a body that does
+   not match its `payload_hash`, or holds a legacy value that is no valid
+   secret or header map. A delivery whose body no longer decrypts
+   is refused and reported to the exception handler, never sent.
 3. Once a second dry run reports `0` everywhere, drop the old key from
    `APP_PREVIOUS_KEYS`. A database backup taken before step 2 still needs the
    old key to be restored: keep it with the backup.
 
-**Changing `app.cipher`:** run `outbound:reencrypt` first so no bare legacy
-payload is left (a bare payload names no cipher and is read with the current
-`app.cipher`), then change the cipher (with a key of the length it needs) and run
-`outbound:reencrypt` again. When the key changes too, keep the old key in
+**Changing `app.cipher`:** change the cipher (with a key of the length it needs)
+and run `outbound:reencrypt`. When the key changes too, keep the old key in
 `APP_PREVIOUS_KEYS` if it has the length the new cipher needs; for a change of
 key size (AES-256 to AES-128 or back), Laravel refuses it there, so put it in
 `OUTBOUND_PREVIOUS_KEYS` (comma-separated, `base64:` as in `APP_KEY`) instead,
@@ -846,6 +951,7 @@ first release candidate.
 | --- | --- | --- |
 | `outbound.migrations.load` | `OUTBOUND_MIGRATIONS_LOAD` | `true` |
 | `outbound.encryption.previous_keys` | `OUTBOUND_PREVIOUS_KEYS` | `null` |
+| `outbound.encryption.should_accept_legacy` | `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` | `false` (upgrade only) |
 | `outbound.ssrf.allow_private_hosts` | `OUTBOUND_ALLOW_PRIVATE_HOSTS` | `false` |
 | `outbound.ssrf.https_only` | `OUTBOUND_HTTPS_ONLY` | `true` |
 | `outbound.http.timeout_seconds` | `OUTBOUND_TIMEOUT_SECONDS` | `5` |

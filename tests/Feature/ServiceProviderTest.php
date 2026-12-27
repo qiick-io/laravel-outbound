@@ -17,8 +17,11 @@ use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
 use Qiick\Outbound\Events\WebhookEndpointDisabledEvent;
 use Qiick\Outbound\Http\HttpRequestOptions;
+use Qiick\Outbound\Http\OutboundHttpException;
+use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
+use Qiick\Outbound\Laravel\OutboundServiceProvider;
 use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
@@ -54,6 +57,10 @@ it('merges the package defaults into the outbound config', function (): void {
     expect(config('outbound'))->toMatchArray([
         'migrations' => [
             'load' => true,
+        ],
+        'encryption' => [
+            'previous_keys' => null,
+            'should_accept_legacy' => false,
         ],
         'ssrf' => [
             'allow_private_hosts' => false,
@@ -112,6 +119,23 @@ it('uses the configured timeouts when the container client sends without explici
         ->and(config()->has('outbound.http.max_redirects'))->toBeFalse();
 });
 
+it('applies the configured response size to a call with options of its own', function (): void {
+    config()->set('outbound.http.max_response_bytes', 10);
+    $this->app->instance(HostResolverContract::class, new FakeHostResolver(answers: ['example.com' => ['93.184.216.34']]));
+    $this->app->forgetInstance(RemoteUrlGuard::class);
+    $this->app->forgetInstance(OutboundHttpLimits::class);
+    $this->app->forgetInstance(PinnedHttpClient::class);
+    $client = $this->app->make(PinnedHttpClient::class);
+    $transfer = (new RecordingTransferHandler)->respond(200, [], str_repeat('a', 11));
+    (new ReflectionProperty(PinnedHttpClient::class, 'transferHandler'))->setValue($client, $transfer(...));
+    $configure = static fn (OutboundRequest $request) => $request->accept('application/json');
+
+    expect(fn () => $client->send('GET', 'https://example.com', $configure, new HttpRequestOptions(followRedirects: true, maxRedirects: 3)))
+        ->toThrow(OutboundHttpException::class, 'Response exceeds max_response_bytes.')
+        ->and(fn () => $client->send('GET', 'https://example.com', $configure, new HttpRequestOptions(maxResponseBytes: 11)))
+        ->toThrow(InvalidArgumentException::class, 'Outbound response limit exceeds configured max_response_bytes.');
+});
+
 it('requires HTTPS for webhook deliveries using the container defaults', function (?bool $httpsOnly): void {
     $endpoint = WebhookEndpoint::query()->create(['url' => 'http://example.com/receive', 'https_only' => $httpsOnly]);
     $endpoint->subscriptions()->create(['event_type' => 'invoice.paid']);
@@ -155,12 +179,19 @@ it('applies deployment trust exceptions without lifting per-call restrictions or
 });
 
 it('lets an app publish the config file', function (): void {
-    $this->artisan('vendor:publish', ['--tag' => 'outbound-config', '--force' => true])
-        ->assertSuccessful();
+    // A directory of its own: a file left in the shared Testbench app would break every later test process.
+    $configPath = sys_get_temp_dir().'/outbound-config-'.bin2hex(random_bytes(4));
+    $this->app->useConfigPath($configPath);
+    $this->app->register(OutboundServiceProvider::class, force: true);
 
-    expect(config_path('outbound.php'))->toBeFile();
+    try {
+        $this->artisan('vendor:publish', ['--tag' => 'outbound-config', '--force' => true])->assertSuccessful()->run();
 
-    unlink(config_path('outbound.php'));
+        expect("{$configPath}/outbound.php")->toBeFile()
+            ->and(file_get_contents("{$configPath}/outbound.php"))->toBe(file_get_contents(dirname(__DIR__, 2).'/config/outbound.php'));
+    } finally {
+        $this->app->make('files')->deleteDirectory($configPath);
+    }
 });
 
 it('binds HostResolverContract, RemoteUrlGuard, PinnedHttpClient and webhook signer/verifier as singletons', function (): void {
@@ -503,6 +534,7 @@ it('refuses a malformed boolean or integer variable instead of casting it', func
 })->with([
     // A cast would read this typo as true and open private hosts.
     'a boolean typo' => ['OUTBOUND_ALLOW_PRIVATE_HOSTS', 'flase', 'outbound.ssrf.allow_private_hosts must be true or false.'],
+    'the legacy encryption switch' => ['OUTBOUND_ACCEPT_LEGACY_ENCRYPTION', 'flase', 'outbound.encryption.should_accept_legacy must be true or false.'],
     'an integer in words' => ['OUTBOUND_TIMEOUT_SECONDS', 'ten', 'outbound.http.timeout_seconds must be an integer.'],
     'a boolean as an integer' => ['OUTBOUND_TIMEOUT_SECONDS', 'true', 'outbound.http.timeout_seconds must be an integer.'],
     'null as a boolean' => ['OUTBOUND_HTTPS_ONLY', 'null', 'outbound.ssrf.https_only must be true or false.'],
@@ -547,3 +579,28 @@ it('validates the webhook replay tolerance at boot', function (int $seconds, boo
     'maximum' => [3600, true],
     'above the maximum' => [3601, false],
 ]);
+
+it('accepts the smallest limits and a timeout equal to its ceiling', function (): void {
+    $this->configBeforeBoot = [
+        'outbound.http' => [
+            'max_timeout_seconds' => 1, 'max_connect_timeout_seconds' => 1, 'total_deadline_seconds' => 1,
+            'timeout_seconds' => 1, 'connect_timeout_seconds' => 1,
+        ],
+        'outbound.webhooks' => ['timeout_seconds' => 1, 'max_payload_bytes' => 1, 'max_signatures' => 1],
+    ];
+    $this->refreshApplication();
+    $limits = $this->app->make(OutboundHttpLimits::class);
+
+    expect($limits->maxTimeoutSeconds)->toBe(1)
+        ->and($limits->maxConnectTimeoutSeconds)->toBe(1)
+        ->and($limits->totalDeadlineSeconds)->toBe(1)
+        ->and($this->app->make(OutboundHttpLimits::class))->toBe($limits);
+});
+
+it('offers its config to other providers before any provider boots', function (): void {
+    config()->set('outbound', []);
+
+    (new OutboundServiceProvider($this->app))->register();
+
+    expect(config('outbound'))->toBe(require dirname(__DIR__, 2).'/config/outbound.php');
+});

@@ -129,6 +129,32 @@ class WebhookEndpoint extends Model
     }
 
     /**
+     * The client refuses a timeout below 1 second, so storing one would make
+     * every send of the endpoint fail. A value above the configured maximum
+     * stays allowed: the send caps it.
+     *
+     * @return Attribute<int|null, mixed>
+     *
+     * @throws InvalidArgumentException when the value is not an integer of at least 1
+     */
+    protected function timeoutSeconds(): Attribute
+    {
+        return Attribute::make(set: static function (mixed $timeoutSeconds): ?int {
+            if ($timeoutSeconds === null) {
+                return null;
+            }
+
+            $validTimeoutSeconds = filter_var($timeoutSeconds, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+
+            if ($validTimeoutSeconds === false) {
+                throw new InvalidArgumentException('A webhook endpoint timeout must be an integer of at least 1 second, or null for the configured timeout.');
+            }
+
+            return $validTimeoutSeconds;
+        });
+    }
+
+    /**
      * What a product edits. The state the package manages (`is_active`, the
      * disable reason and the failure streak) is not mass-assignable. Nor are
      * the columns a request must never choose, which the product sets in its

@@ -4,12 +4,21 @@
 
 | Version | Security fixes | Supported until |
 | --- | --- | --- |
-| `1.x` (first stable line, from `1.0.0`) | Yes, as a patch release. | Set at the 1.0.0 release. |
+| `1.x` (first stable line, from `1.0.0`) | Yes, as a patch release. | 6 months after the next major version ships. |
 | Latest pre-release and `develop` | Fixed in the next candidate or stable release. | None: not a supported line. |
 | `0.x` | No: upgrade to the latest release. | Ended. |
 
-The end date of a major line is published here as a calendar date when the
-line ships and is never shortened (Cyber Resilience Act Art. 13(8)).
+One major line supports several Laravel versions for as long as that is easy:
+today Laravel 12 and 13. Laravel 14 is added in a minor release when it ships.
+When keeping the oldest Laravel version becomes a burden, a new major version
+requires a newer one. There are never two full lines.
+
+The current major version gets every fix. When the next one ships, the
+previous major version gets security fixes only, for 6 months and never past
+the end of
+[security support](https://laravel.com/docs/releases#support-policy) of the
+newest Laravel version it supports. The table then gives that end as a
+calendar date, which is never moved to an earlier day.
 
 ## Reporting a vulnerability
 

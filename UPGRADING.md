@@ -97,6 +97,270 @@ upgrading. The existing schema supports these changes.
   attempts. Export still returns the complete document as an array, so it
   needs memory proportional to the exported content.
 
+## To 1.0.0-rc.5
+
+From `1.0.0-rc.4`, run `composer update qiick/laravel-outbound`.
+No database migration is required.
+
+**Webhook scope.** This applies only if `outbound.webhooks.scope_column` names
+a numeric column, such as the `foreignId('project_id')` of the README.
+
+- `dispatch()` now throws `InvalidArgumentException` for a scope that is not
+  an integer. Pass the key the column stores,
+  `scope: (string) $project->id`, not the project's public id.
+- `outbound:check` now fails when the scope column is missing and says when it
+  takes an integer.
+- If you passed a UUID scope until now, repair the stored data:
+  1. Stop the workers before you upgrade.
+  2. On MySQL and MariaDB, find the deliveries stored for the wrong project.
+     The package does not store the dispatched scope, so compare the
+     `event_id` of the scoped endpoints' deliveries with your own event
+     records. Look at every status: a delivery that was already sent went to
+     the other project's receiver, so treat it as a disclosure. Note what you
+     need from its attempts first.
+  3. Delete those rows, pending and sent:
+     `WebhookDelivery::query()->whereKey($misroutedIds)->delete()`. Their
+     attempts go with them. Do not only cancel them: a cancelled delivery
+     keeps the other project's event body until its retention ends, and shows
+     it wherever you list the deliveries. To keep a sent row as evidence,
+     clear its body instead: `->update(['payload' => null])`.
+  4. The right endpoints got nothing. SQLite stored no delivery, PostgreSQL
+     threw, and MySQL and MariaDB reached the right project only when the
+     leading digits happened to match its key. Once the scope is correct,
+     dispatch the events they still need again. The same message id works,
+     because it is unique per endpoint.
+  5. Start the workers.
+- If your scope migration followed the README, its `cascadeOnDelete()` cannot
+  delete a project whose endpoint has a secret or a delivery. Use
+  `restrictOnDelete()` in new migrations.
+
+**Endpoints.**
+
+- Setting an endpoint's `timeout_seconds` below 1 now throws
+  `InvalidArgumentException`. Validate the value in your endpoint form. An
+  endpoint that already stores such a value now uses
+  `outbound.webhooks.timeout_seconds`, so its deliveries start going out.
+- The daily prune does not remove endpoints. One you soft-deleted long ago
+  still has its URL, headers, signing secrets and subscriptions. To remove an
+  endpoint for good, call `WebhookDeliveryCoordinator::purgeEndpoint()`. It
+  also deletes the endpoint's deliveries and attempts and cannot be undone.
+  Call it for every endpoint of a project or organisation, soft-deleted ones
+  included, before you delete that project or organisation.
+
+**Delivery worker.** Until after 1.0, run one delivery worker with a higher
+`--limit` instead of several in parallel. Parallel workers stay safe, but they
+compete for the same oldest deliveries. The README shows the
+[schedule](README.md#webhook-delivery), with `withoutOverlapping()`.
+
+**Deploy check.** `outbound:check` has two new warnings, which do not fail the
+deploy: `outbound:work-deliveries` is not on the schedule, and the users table
+has no `public_id` while the product binds no `UserPublicIdResolverContract`.
+
+**Large exports.** `OutboundExporter::stream()` returns the rows as generators.
+Use it instead of `export()` for a person with tens of thousands of deliveries.
+If a generator throws, discard the partial file.
+
+**HTTP client.** Code that caught `Illuminate\Http\Client\RequestException`
+around `PinnedHttpClient::send()` can drop it: an error response over
+`max_response_bytes`, or one that breaks off, now throws
+`OutboundHttpException`. An endpoint that answers this way can now be disabled
+automatically.
+
+## To 1.0.0-rc.7
+
+Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. One
+new table, `webhook_encryption_conversions`, records that the conversion of
+the [encrypted columns](#encrypted-columns) is complete. If you publish the
+package migrations (`OUTBOUND_MIGRATIONS_LOAD=false`), copy
+`2026_12_26_000001_create_webhook_encryption_conversions_table.php` from the
+package first. Until the table exists, `outbound:check` and
+`outbound:reencrypt` fail and legacy values are refused.
+
+A new installation, or one already converted on `1.0.0-rc.6`, has nothing else
+to do: the migration finds no legacy value and records the conversion as
+complete.
+
+Once the conversion is recorded, values in a legacy format are refused for
+good. `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION` and another `outbound:reencrypt` no
+longer change that, and no option opens the conversion again. Key and cipher
+rotation with `outbound:reencrypt` works as before. If you use the package on
+several databases, each one has its own record.
+
+A model or export that reads a legacy value looks up the committed record, also
+inside a transaction that started before the conversion ended. Where the
+database cannot show it, such as a PostgreSQL transaction above read committed,
+the value is refused.
+
+### From 1.0.0-rc.5 or earlier
+
+Follow the steps under [Encrypted columns](#encrypted-columns), with these
+differences:
+
+- In step 3, run `php artisan migrate` after the deploy.
+- In step 4, `outbound:reencrypt` is all or nothing. It runs in one
+  transaction, together with `outbound:check`. If a row cannot be converted or
+  the check fails, it names the problem, rolls back every change and exits
+  `1`: fix the problem and run it again. When it succeeds, the conversion is
+  recorded.
+- After that, restoring the backup from before the upgrade is the only way to
+  convert old values again.
+
+### Retire legacy values
+
+If `outbound:check` reports legacy rows after the conversion was recorded, they
+were stored later. Keep the row in `webhook_encryption_conversions`, and first
+find out how the values got there. If they are your own data from before the
+upgrade, restore the whole database from the backup taken before it and upgrade
+again.
+
+Otherwise replace the values and remove the old ones. The check fails until no
+legacy value is stored, whether or not it is still in use. Back up the database
+first. Each table has its own ids: never use the ids of one for another.
+
+**Secrets.** Rotation only revokes the old row, so delete it afterwards. Then
+give each new secret to its receiver.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookEndpointSecret;
+use Qiick\Outbound\Webhooks\SecretRotator;
+
+$legacySecretIds = DB::table('webhook_endpoint_secrets')
+    ->whereNotNull('secret')->where('secret', 'not like', 'v2:%')->pluck('id');
+
+$legacyPrimarySecrets = WebhookEndpointSecret::query()->with('endpoint')
+    ->whereKey($legacySecretIds)->where('is_primary', true)->get();
+
+foreach ($legacyPrimarySecrets as $secret) {
+    // Null when the endpoint is soft-deleted: it needs no new secret.
+    if ($secret->endpoint !== null) {
+        app(SecretRotator::class)->rotate($secret->endpoint, 0);
+    }
+}
+
+WebhookEndpointSecret::query()->whereKey($legacySecretIds)->delete();
+```
+
+**Headers.** Clear them, then enter the right ones again where the endpoint
+needs them.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookEndpoint;
+
+$legacyEndpointIds = DB::table('webhook_endpoints')
+    ->whereNotNull('headers')->where('headers', 'not like', 'v2:%')->pluck('id');
+
+WebhookEndpoint::withTrashed()->whereKey($legacyEndpointIds)->update(['headers' => null]);
+```
+
+**Deliveries.** Note what you need from their attempts first: the attempts are
+deleted with them.
+
+```php
+use Illuminate\Support\Facades\DB;
+use Qiick\Outbound\Models\WebhookDelivery;
+
+$legacyDeliveryIds = DB::table('webhook_deliveries')
+    ->whereNotNull('payload')->where('payload', 'not like', 'v2:%')->pluck('id');
+
+WebhookDelivery::query()->whereKey($legacyDeliveryIds)->delete();
+```
+
+Then dispatch the events that are still needed. The same event id works only
+after the old row is gone, because it is unique per endpoint. To keep a
+delivery that is already settled, leave its id out and clear only its body with
+`update(['payload' => null])`.
+
+Run `php artisan outbound:check` again. The record protects against values
+added to these columns, not against someone who can write to every table, so
+limit who can write to the database.
+
+### Product markers
+
+If your product keeps its own marker for this conversion, it still works. It
+can run `outbound:reencrypt` inside its own transaction, and a rollback there
+also undoes the package's record. Make the marker or the command the first
+query of that transaction: on MySQL, an earlier query fixes the snapshot that
+your own later checks read. You can remove the marker after this upgrade.
+
+## To 1.0.0-rc.6
+
+**Every installation must stop its queue workers, deploy, run
+`php artisan outbound:reencrypt`, then restart the workers.** Workers still on
+`1.0.0-rc.5` cannot read the new rows. The command needs a temporary
+environment variable: follow the steps below in order.
+
+### Encrypted columns
+
+No database migration is required, but the rows you already have must be
+re-encrypted once.
+
+If you install `1.0.0-rc.7` or later, read
+[the differences](#from-100-rc5-or-earlier) first.
+
+Endpoint secrets, endpoint headers and delivery bodies are now encrypted for
+the row they are stored in. Values written by `1.0.0-rc.5` or earlier are
+refused until `outbound:reencrypt` has rewritten them, in place.
+
+1. Back up the database and keep `APP_KEY` with the backup. Earlier versions
+   cannot read the new format, so a rollback after this point needs the backup.
+2. Stop the queue workers and the delivery workers, and put the application in
+   maintenance mode (`php artisan down` also stops the scheduled worker). Web
+   and worker processes must not run different versions of the package.
+3. Run `composer update qiick/laravel-outbound`, deploy, set
+   `OUTBOUND_ACCEPT_LEGACY_ENCRYPTION=true` and rebuild the configuration
+   cache.
+4. Run `php artisan outbound:reencrypt --dry-run`, then
+   `php artisan outbound:reencrypt`. It can be repeated, and it leaves a row
+   it cannot process unchanged, names its table and column and exits `1`.
+   A body that does not match its `payload_hash`, a secret without a valid
+   `whsec_` value and headers that are not a map of strings are never rewritten
+   or sent: find out how they got there, then replace or clear the value.
+5. Remove the variable, rebuild the configuration cache and run
+   `php artisan outbound:check`. It fails while a legacy row is left, and
+   while the variable is still set after the last one is gone.
+6. Restart the workers and leave maintenance mode.
+
+Beyond these checks, the command cannot tell whether an old value belongs
+to its row. If someone else may have written to the database, do not
+re-encrypt: replace each secret with `SecretRotator::rotate()` and a grace
+period of 0, enter the headers again and dispatch the pending events again.
+The old values stay in the database: [retire them](#retire-legacy-values) too.
+
+If you upgraded without these steps, no body is lost. Attempts are refused and
+count towards the retry limit. Follow the steps from 2, then send exhausted
+deliveries again with `redeliverRange()`, within the payload retention.
+
+Restoring a backup from before the upgrade needs steps 2 to 6 again.
+
+In your code:
+
+- Select `public_id` with `headers`, and `public_id` and `endpoint_id` with
+  `secret` or `payload`. Without them, reading the column throws
+  `DecryptException`.
+- Write these columns through the models. A ciphertext copied to another row
+  with a raw query or a seeder does not decrypt there. `replicate()` works.
+- A delivery is refused, and an export throws, when `payload_hash` does not
+  match the body. `usePayload()` sets both.
+
+### HTTP request options
+
+- `timeoutSeconds`, `connectTimeoutSeconds` and `maxResponseBytes` of
+  `HttpRequestOptions` now default to null, which means the client's
+  configured value. A call that passed only other options, such as
+  `new HttpRequestOptions(followRedirects: true, maxRedirects: 3)`, used 5 s,
+  3 s and 1 MiB whatever `outbound.http` said. If you changed those settings,
+  they now apply to these calls as well.
+- `outbound.http.max_response_bytes` is the most a call can ask for. If a call
+  needs a larger response, raise the setting and pass a lower
+  `maxResponseBytes` in the other calls.
+- `maxResponseBytes: null` used to remove the limit and now means the
+  configured one.
+- Code that reads these three properties must accept null.
+- A client you build yourself has no size ceiling unless you pass
+  `maxResponseBytes` to `OutboundHttpLimits`.
+
 ## Product adoption checks
 
 - Update the tagged Outbound dependency and the product's Composer lockfile.
