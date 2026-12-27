@@ -6,10 +6,9 @@ namespace Qiick\Outbound\Crypto;
 
 use Illuminate\Contracts\Database\Eloquent\CastsAttributes;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Encryption\Encrypter;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use JsonException;
 
@@ -69,7 +68,7 @@ final class VersionedEncryptedCast implements CastsAttributes
             return null;
         }
 
-        $plaintext = self::decrypt(self::storedString($value), self::modelContext($model, $key, $attributes));
+        $plaintext = self::decrypt(self::storedString($value), self::modelContext($model, $key, $attributes), $model->getConnection());
 
         if ($this->type !== 'array') {
             return $plaintext;
@@ -179,21 +178,22 @@ final class VersionedEncryptedCast implements CastsAttributes
      * switch allows it and the conversion of this database is not recorded.
      *
      * @param  string  $rowContext  from {@see rowContext()}
-     * @param  bool|null  $isConversionOpen  the {@see isConversionOpen()} a caller that reads many rows already knows
+     * @param  bool|Connection  $conversion  the connection the value was read from, whose record decides, or
+     *                                       the {@see isConversionOpen()} a caller that reads many rows already knows
      *
      * @throws DecryptException on a refused legacy format, an unknown format
      *                          version or cipher, a key id no configured key
      *                          matches, or a payload that does not authenticate
      *                          for this row; the message carries no value
      */
-    public static function decrypt(string $stored, string $rowContext, ?bool $isConversionOpen = null): string
+    public static function decrypt(string $stored, string $rowContext, bool|Connection $conversion = false): string
     {
         if (self::isLegacy($stored)) {
             if (config('outbound.encryption.should_accept_legacy') !== true) {
                 throw new DecryptException('The stored value uses a legacy encryption format, which outbound.encryption.should_accept_legacy does not allow.');
             }
 
-            if (! ($isConversionOpen ?? self::isConversionOpen())) {
+            if (! ($conversion instanceof Connection ? self::isConversionOpen($conversion) : $conversion)) {
                 throw new DecryptException('The stored value uses a legacy encryption format, refused because this database completed its conversion (or has not run the package migrations).');
             }
         }
@@ -231,13 +231,14 @@ final class VersionedEncryptedCast implements CastsAttributes
     }
 
     /**
-     * Whether this database may still convert legacy values. Without the
-     * table nothing can record the conversion, so they are refused as well.
+     * Whether the database of this connection may still convert legacy values.
+     * Without the table nothing can record the conversion, so they are refused
+     * as well.
      */
-    public static function isConversionOpen(): bool
+    public static function isConversionOpen(Connection $connection): bool
     {
-        return Schema::hasTable(self::CONVERSIONS_TABLE)
-            && ! DB::table(self::CONVERSIONS_TABLE)->useWritePdo()->where('format', self::FORMAT_VERSION)->exists();
+        return $connection->getSchemaBuilder()->hasTable(self::CONVERSIONS_TABLE)
+            && ! $connection->table(self::CONVERSIONS_TABLE)->useWritePdo()->where('format', self::FORMAT_VERSION)->exists();
     }
 
     /** Whether a stored value is in a format that is not tied to its row. */

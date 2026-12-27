@@ -207,7 +207,7 @@ final class CheckOutboundCommand extends Command
             array_push($problems, ...$this->schemaDriftProblems($model->getTable(), $schema));
         }
 
-        if (! Schema::hasTable(VersionedEncryptedCast::CONVERSIONS_TABLE)) {
+        if (! Schema::connection($endpoint->getConnectionName())->hasTable(VersionedEncryptedCast::CONVERSIONS_TABLE)) {
             $problems[] = 'database: table '.VersionedEncryptedCast::CONVERSIONS_TABLE.' is missing (run the migrations).';
         }
 
@@ -271,7 +271,7 @@ final class CheckOutboundCommand extends Command
             }
         }
 
-        $isConversionOpen = VersionedEncryptedCast::isConversionOpen();
+        $isConversionOpen = VersionedEncryptedCast::isConversionOpen((new WebhookEndpoint)->getConnection());
         $refusedRowProblems = array_map(static fn (string $column): string => "database: {$column} holds rows in a legacy encryption format, which are refused; see UPGRADING.md#encrypted-columns.", $legacyColumns);
 
         if (config('outbound.encryption.should_accept_legacy') !== true) {

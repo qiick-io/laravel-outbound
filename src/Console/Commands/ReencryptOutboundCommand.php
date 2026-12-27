@@ -6,8 +6,8 @@ namespace Qiick\Outbound\Console\Commands;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
-use Illuminate\Database\ConnectionInterface;
-use Illuminate\Support\Facades\Schema;
+use Illuminate\Database\Connection;
+use Illuminate\Database\Query\Builder;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Webhooks\WebhookException;
@@ -28,6 +28,8 @@ use UnexpectedValueException;
  * and no later run accepts a legacy row, whatever the switch says. The rows,
  * the record and `outbound:check` belong to one transaction: if anything fails,
  * nothing changes. Later runs, such as a key rotation, commit row by row.
+ * A run that finds the conversion recorded by a parallel one checks the rows
+ * as they are now, not as an older snapshot of its caller's transaction has them.
  *
  * Reads and writes the raw column, never the decrypted value, through the
  * query builder: no model event or log line carries a secret. Each row is
@@ -50,23 +52,23 @@ final class ReencryptOutboundCommand extends Command
     /** @var string */
     protected $description = 'Re-encrypt webhook secrets, headers and bodies with the current APP_KEY and cipher';
 
-    public function handle(ConnectionInterface $connection): int
+    public function handle(Connection $connection): int
     {
-        if (! Schema::hasTable(VersionedEncryptedCast::CONVERSIONS_TABLE)) {
+        if (! $connection->getSchemaBuilder()->hasTable(VersionedEncryptedCast::CONVERSIONS_TABLE)) {
             $this->error('database: table '.VersionedEncryptedCast::CONVERSIONS_TABLE.' is missing (run the migrations).');
 
             return self::FAILURE;
         }
 
         $isDryRun = $this->option('dry-run') === true;
-        $isConversionOpen = VersionedEncryptedCast::isConversionOpen();
+        $isConversionOpen = VersionedEncryptedCast::isConversionOpen($connection);
 
         return $isDryRun || ! $isConversionOpen
             ? $this->rewriteRows($connection, $isDryRun, $isConversionOpen)
             : $this->completeConversion($connection);
     }
 
-    private function completeConversion(ConnectionInterface $connection): int
+    private function completeConversion(Connection $connection): int
     {
         $startingTransactionLevel = $connection->transactionLevel();
         $connection->beginTransaction();
@@ -77,8 +79,16 @@ final class ReencryptOutboundCommand extends Command
                 'format' => VersionedEncryptedCast::FORMAT_VERSION,
                 'completed_at' => CarbonImmutable::now('UTC'),
             ]) === 1;
+            $exitCode = $this->rewriteRows($connection, false, $isConversionOpen, isLocking: true);
 
-            if ($this->rewriteRows($connection, false, $isConversionOpen) === self::SUCCESS && $this->passesStrictCheck()) {
+            if (! $isConversionOpen) {
+                // The run that recorded it passed the strict check, which here could read an old snapshot.
+                $connection->commit();
+
+                return $exitCode;
+            }
+
+            if ($exitCode === self::SUCCESS && $this->passesStrictCheck()) {
                 $connection->commit();
                 $this->info('The legacy conversion is complete and recorded: legacy rows are refused from now on.');
 
@@ -108,7 +118,10 @@ final class ReencryptOutboundCommand extends Command
         }
     }
 
-    private function rewriteRows(ConnectionInterface $connection, bool $isDryRun, bool $isConversionOpen): int
+    /**
+     * @param  bool  $isLocking  read the latest committed rows, also under MySQL's repeatable read
+     */
+    private function rewriteRows(Connection $connection, bool $isDryRun, bool $isConversionOpen, bool $isLocking = false): int
     {
         $isLegacyAccepted = $isConversionOpen && config('outbound.encryption.should_accept_legacy') === true;
         $hasUnreadableRows = false;
@@ -124,7 +137,8 @@ final class ReencryptOutboundCommand extends Command
             $refusedLegacyRowCount = 0;
             $invalidRowCount = 0;
             $selectedColumns = ['id', ...VersionedEncryptedCast::contextColumns($table), $column, ...($column === 'payload' ? ['payload_hash'] : [])];
-            $rows = $connection->table($table)->select($selectedColumns)->whereNotNull($column)->lazyById(self::BATCH_SIZE);
+            $rows = $connection->table($table)->select($selectedColumns)->whereNotNull($column)
+                ->when($isLocking, static fn (Builder $query): Builder => $query->lockForUpdate())->lazyById(self::BATCH_SIZE);
 
             /** @var stdClass $row */
             foreach ($rows as $row) {

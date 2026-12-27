@@ -38,6 +38,7 @@ use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
+use Qiick\Outbound\Models\WebhookEndpointSecret;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Retry\RetrySchedule;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
@@ -1438,6 +1439,60 @@ it('refuses and reports a delivery whose stored body no longer decrypts, and sen
         ->and(onlyDelivery()->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused)
         ->and($reported)->toHaveCount(1)
         ->and($reported[0])->toBeInstanceOf(DecryptException::class);
+});
+
+it('never sends a queued delivery that uses a legacy value once the conversion is recorded', function (string $table, string $column, bool $isSwitchOn): void {
+    config()->set('outbound.encryption.should_accept_legacy', $isSwitchOn);
+    $endpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']]);
+    [$delivery] = coordinator()->dispatch(invoicePaidMessage())->all();
+    $plaintext = match ($column) {
+        'headers' => '{"X-Fixture":"a"}',
+        'secret' => $endpoint->secrets()->sole()->secret,
+        'payload' => $delivery->payload,
+    };
+    // The value itself is right: only its format and the record can refuse it.
+    DB::table($table)->update([$column => Crypt::encryptString($plaintext)]);
+
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toBe([])
+        ->and($delivery->attempts()->sole()->status)->toBe(WebhookAttemptStatusEnum::Refused);
+
+    // While the conversion is open, the switch alone decides.
+    reopenLegacyConversion();
+    $this->travel(1)->hours();
+    CarbonImmutable::setTestNow(CarbonImmutable::now());
+    expect(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toHaveCount($isSwitchOn ? 1 : 0);
+})->with([
+    'body' => ['webhook_deliveries', 'payload'],
+    'headers' => ['webhook_endpoints', 'headers'],
+    'signing secret' => ['webhook_endpoint_secrets', 'secret'],
+])->with(['switch on' => true, 'switch off' => false]);
+
+it('passes the deploy check again after the documented steps to retire legacy values', function (): void {
+    $endpoint = deliveryEndpoint(['headers' => ['X-Fixture' => 'a']]);
+    [$delivery] = coordinator()->dispatch(invoicePaidMessage('msg_1'))->all();
+    coordinator()->dispatch(invoicePaidMessage('msg_settled'));
+    $columns = ['webhook_endpoint_secrets' => 'secret', 'webhook_endpoints' => 'headers', 'webhook_deliveries' => 'payload'];
+    $legacyIds = [];
+
+    foreach ($columns as $table => $column) {
+        DB::table($table)->update([$column => Crypt::encryptString('stored later')]);
+        $legacyIds[$table] = DB::table($table)->whereNotNull($column)->where($column, 'not like', 'v2:%')->pluck('id');
+        $this->artisan('outbound:check')->expectsOutputToContain("{$table}.{$column} holds rows in a legacy")->assertFailed()->run();
+    }
+
+    app(SecretRotator::class)->rotate($endpoint, 0);
+    WebhookEndpointSecret::query()->whereKey($legacyIds['webhook_endpoint_secrets'])->delete();
+    WebhookEndpoint::query()->findOrFail($endpoint->id)->forceFill(['headers' => ['X-Fixture' => 'b']])->save();
+    WebhookDelivery::query()->whereKey($delivery->id)->delete();
+    WebhookDelivery::query()->where('event_id', 'msg_settled')->update(['payload' => null, 'status' => WebhookDeliveryStatusEnum::Delivered, 'next_attempt_at' => null]);
+
+    $this->artisan('outbound:check')->assertSuccessful()->run();
+    expect(DB::table('webhook_encryption_conversions')->count())->toBe(1)
+        ->and(coordinator()->dispatch(invoicePaidMessage('msg_1')))->toHaveCount(1)
+        ->and(coordinator()->work(50))->toBe(1)
+        ->and($this->transfer->requests)->toHaveCount(1);
 });
 
 it('never sends a value that was encrypted for another place', function (string $source, bool $isLegacyAccepted): void {

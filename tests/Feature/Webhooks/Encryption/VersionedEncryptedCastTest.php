@@ -6,7 +6,6 @@ use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
@@ -712,14 +711,69 @@ it('records the conversion in the migration only when there is nothing to conver
 });
 
 it('refuses legacy rows and does not run while the record table is missing', function (): void {
-    encryptedOutboundRows();
-    storeUnboundRows($this->oldKey);
     config(['outbound.encryption.should_accept_legacy' => true]);
-    Schema::shouldReceive('hasTable')->with('webhook_encryption_conversions')->andReturnFalse();
+    config()->set('database.connections.outbound_unmigrated', ['driver' => 'sqlite', 'database' => ':memory:']);
 
-    expect(fn () => WebhookEndpointSecret::query()->sole()->secret)->toThrow(DecryptException::class, 'has not run the package migrations');
-    $this->artisan('outbound:reencrypt')
-        ->expectsOutput('database: table webhook_encryption_conversions is missing (run the migrations).')
-        ->doesntExpectOutputToContain('Re-encrypted')
-        ->assertFailed();
+    try {
+        expect(fn () => VersionedEncryptedCast::decrypt(unboundEnvelope($this->oldKey, 'x'), 'row', DB::connection('outbound_unmigrated')))
+            ->toThrow(DecryptException::class, 'has not run the package migrations');
+
+        DB::usingConnection('outbound_unmigrated', fn () => $this->artisan('outbound:reencrypt')
+            ->expectsOutput('database: table webhook_encryption_conversions is missing (run the migrations).')
+            ->doesntExpectOutputToContain('Re-encrypted')
+            ->assertFailed()
+            ->run());
+    } finally {
+        DB::purge('outbound_unmigrated');
+    }
 });
+
+it('refuses a legacy value when the caller does not say which database it came from', function (): void {
+    reopenLegacyConversion();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    $stored = unboundEnvelope($this->oldKey, 'x');
+
+    expect(fn () => VersionedEncryptedCast::decrypt($stored, 'row'))->toThrow(DecryptException::class, 'completed its conversion')
+        ->and(VersionedEncryptedCast::decrypt($stored, 'row', DB::connection()))->toBe('x');
+});
+
+it('decides by the record in the database a row was read from, not the default one', function (bool $isDefaultOpen): void {
+    encryptedOutboundRows();
+    config(['outbound.encryption.should_accept_legacy' => true]);
+    config()->set('database.connections.outbound_other', ['driver' => 'sqlite', 'database' => ':memory:']);
+
+    try {
+        DB::usingConnection('outbound_other', function (): void {
+            foreach (glob(__DIR__.'/../../../../database/migrations/*.php') ?: [] as $migrationPath) {
+                (require $migrationPath)->up();
+            }
+
+            encryptedOutboundRows();
+        });
+
+        foreach (['outbound_other' => ! $isDefaultOpen, DB::getDefaultConnection() => $isDefaultOpen] as $connectionName => $isOpen) {
+            DB::usingConnection($connectionName, function () use ($isOpen): void {
+                storeUnboundRows($this->oldKey);
+                $isOpen && reopenLegacyConversion();
+            });
+        }
+
+        $other = WebhookEndpoint::on('outbound_other')->sole();
+        $read = [
+            [fn () => WebhookEndpoint::query()->sole()->headers, $isDefaultOpen],
+            [fn () => $other->headers, ! $isDefaultOpen],
+            [fn () => $other->secrets()->sole()->secret, ! $isDefaultOpen],
+            [fn () => $other->deliveries()->sole()->payload, ! $isDefaultOpen],
+        ];
+
+        foreach ($read as [$readValue, $isReadable]) {
+            $isReadable ? expect($readValue())->not->toBeEmpty() : expect($readValue)->toThrow(DecryptException::class, 'completed its conversion');
+        }
+
+        DB::usingConnection('outbound_other', fn () => $this->artisan('outbound:check')
+            ->{$isDefaultOpen ? 'expectsOutputToContain' : 'doesntExpectOutputToContain'}('should_accept_legacy: has no effect')
+            ->run());
+    } finally {
+        DB::purge('outbound_other');
+    }
+})->with(['default open, other closed' => true, 'default closed, other open' => false]);

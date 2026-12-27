@@ -253,6 +253,9 @@ poisoned factory cannot bypass CONNECT_TO on Guzzle 7. In tests, pass
 `Qiick\Outbound\Testing\FakeOutboundHttpFactory::fake([...])` as the
 `httpFactory` argument to `OutboundHttpStackData::make()`.
 
+A new test database is recorded as converted. A test that needs a legacy
+encrypted row to be accepted deletes the row in
+`webhook_encryption_conversions` first. Do this only in tests.
 
 ### Standard Webhooks
 
