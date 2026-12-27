@@ -508,6 +508,39 @@ it('rejects a redirect with an empty Location when following', function (): void
     ))->toThrow(OutboundHttpException::class, 'Redirect response is missing a Location header.');
 });
 
+it('treats a whitespace-only Location from a transport handler as missing', function (): void {
+    $handler = static fn () => PromiseCreate::promiseFor(new class(302) extends Psr7Response
+    {
+        public function getHeaderLine($name): string
+        {
+            return strcasecmp($name, 'Location') === 0 ? '   ' : parent::getHeaderLine($name);
+        }
+    });
+
+    expect(fn () => pinnedClient(
+        new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]),
+        transferHandler: $handler,
+    )->send(
+        'GET',
+        'https://example.test/start',
+        noopConfigure(),
+        new HttpRequestOptions(followRedirects: true, maxRedirects: 2),
+    ))->toThrow(OutboundHttpException::class, 'Redirect response is missing a Location header.');
+});
+
+it('rejects a redirect with a scheme and no host before re-authorisation', function (): void {
+    Http::fake([
+        'https://example.test/start' => Http::response('', 302, ['Location' => 'https:/next']),
+    ]);
+
+    expect(fn () => pinnedClient(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]))->send(
+        'GET',
+        'https://example.test/start',
+        noopConfigure(),
+        new HttpRequestOptions(followRedirects: true, maxRedirects: 2),
+    ))->toThrow(OutboundHttpException::class, 'Redirect Location is not an absolute http(s) URL.');
+});
+
 it('trims whitespace around a Location header before resolving', function (): void {
     Http::fake([
         'https://example.test/a' => Http::response('', 302, ['Location' => ' https://example.test/b ']),
@@ -763,8 +796,9 @@ it('re-applies pin, proxy, verify and timeouts in the transfer handler', functio
         return PromiseCreate::promiseFor(new Psr7Response(200, ['Content-Length' => '2'], 'ok'));
     };
 
-    $response = pinnedClient(
-        new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']]),
+    $response = PinnedHttpClient::forTesting(
+        (new HttpFactory)->globalOptions(['curl' => [CURLOPT_TCP_NODELAY => true]]),
+        new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']])),
         transferHandler: $handler,
     )->send(
         'GET',
@@ -783,6 +817,7 @@ it('re-applies pin, proxy, verify and timeouts in the transfer handler', functio
         ->and($seenOptions['timeout'])->toBe(7)
         ->and($seenOptions['connect_timeout'])->toBe(2)
         ->and($seenOptions['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.34:443'])
+        ->and($seenOptions['curl'][CURLOPT_TCP_NODELAY])->toBeTrue()
         ->and($seenOptions['curl'])->not->toHaveKey(CURLOPT_PROXY)
         ->and($seenOptions)->toHaveKey('on_headers')
         ->and($seenOptions)->toHaveKey('progress')
@@ -1154,6 +1189,7 @@ it('ignores non-digit Content-Length and strips a leaked handler option', functi
     $onHeaders = $seenOptions['on_headers'];
     // non-digit Content-Length must not trip the size guard
     $onHeaders(new Psr7Response(200, ['Content-Length' => 'abc'], ''));
+    $onHeaders(new Psr7Response(200, ['Content-Length' => '11 bytes'], ''));
     $onHeaders(new Psr7Response(200, ['Content-Length' => ''], ''));
     expect(fn () => $onHeaders(new Psr7Response(200, ['Content-Length' => '11'], '')))
         ->toThrow(OutboundHttpException::class);

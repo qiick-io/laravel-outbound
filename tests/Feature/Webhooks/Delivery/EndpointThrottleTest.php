@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Http\OutboundHttpLimits;
@@ -145,6 +148,56 @@ it('keeps the oldest due candidates across endpoints within the worker limit', f
         ->and($laterDue->refresh()->attempts_count)->toBe(1);
 });
 
+it('takes a first candidate from each organisation before filling a second turn', function (): void {
+    $firstOrganisation = (string) Str::uuid();
+    $secondOrganisation = (string) Str::uuid();
+    $firstEndpoint = throttledEndpoint(['organisation_id' => $firstOrganisation]);
+    $secondEndpoint = throttledEndpoint(['organisation_id' => $secondOrganisation]);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $coordinator->dispatch(new WebhookMessage('msg_first', 'invoice.paid', new DateTimeImmutable, []), organisationId: $firstOrganisation);
+    $coordinator->dispatch(new WebhookMessage('msg_second', 'invoice.paid', new DateTimeImmutable, []), organisationId: $firstOrganisation);
+    $firstEndpoint->deliveries()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    $coordinator->dispatch(new WebhookMessage('msg_third', 'invoice.paid', new DateTimeImmutable, []), organisationId: $secondOrganisation);
+    [$first, $second] = $firstEndpoint->deliveries()->orderBy('id')->pluck('id')->all();
+    $third = $secondEndpoint->deliveries()->sole()->id;
+
+    expect(array_column(app(DatabaseDeliveryStore::class)->dueCandidates(10, 2), 'deliveryId'))->toBe([$first, $third, $second]);
+});
+
+it('continues selecting candidates after an endpoint runs out of due work during the scan', function (): void {
+    $firstEndpoint = throttledEndpoint([]);
+    $secondEndpoint = throttledEndpoint([]);
+    dispatchInvoices(1);
+    $didReschedule = false;
+
+    DB::listen(static function (QueryExecuted $query) use ($firstEndpoint, &$didReschedule): void {
+        if (! $didReschedule && str_contains($query->sql, 'organisation_turn')) {
+            $didReschedule = true;
+            $firstEndpoint->deliveries()->update(['next_attempt_at' => '2026-11-23 11:00:00']);
+        }
+    });
+
+    expect(array_column(app(DatabaseDeliveryStore::class)->dueCandidates(10, 2), 'deliveryId'))
+        ->toBe([$secondEndpoint->deliveries()->sole()->id]);
+});
+
+it('returns immediately if the candidate is gone before it can be claimed', function (): void {
+    throttledEndpoint([]);
+    dispatchInvoices(1);
+    $delivery = WebhookDelivery::query()->sole();
+    $delivery->delete();
+    $connection = $delivery->getConnection();
+    $connection->enableQueryLog();
+
+    try {
+        expect(app(DatabaseDeliveryStore::class)->claim($delivery->id, 60, 2))->toBeNull()
+            ->and($connection->getQueryLog())->toHaveCount(1);
+    } finally {
+        $connection->disableQueryLog();
+        $connection->flushQueryLog();
+    }
+});
+
 it('throttles an endpoint on 429, 502, 503 and 504, never on another failure, and lifts it on a success', function (int $status, bool $isThrottled): void {
     $endpoint = throttledEndpoint(['max_concurrency' => 10]);
     $this->transfer->respond($status)->respond(200);
@@ -181,6 +234,21 @@ it('throttles on consecutive timeouts and lifts the throttle on success', functi
         ->and($endpoint->refresh()->throttled_at)->not->toBeNull()
         ->and(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
         ->and($endpoint->refresh()->throttled_at)->toBeNull();
+});
+
+it('starts a new timeout streak when an endpoint is re-enabled', function (): void {
+    $endpoint = throttledEndpoint([]);
+    $this->transfer->failWithCurlError(28)->failWithCurlError(28)->failWithCurlError(28);
+    dispatchInvoices(3);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+
+    expect($coordinator->work(1))->toBe(1)
+        ->and($coordinator->disableEndpoint($endpoint))->toBeTrue()
+        ->and($coordinator->enableEndpoint($endpoint))->toBeTrue()
+        ->and($coordinator->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->toBeNull()
+        ->and($coordinator->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->not->toBeNull();
 });
 
 /*

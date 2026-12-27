@@ -3,6 +3,9 @@
 declare(strict_types=1);
 
 use Qiick\Outbound\Ssrf\DnsHostResolver;
+use Qiick\Outbound\Ssrf\DnsProcessFunctionsFake;
+
+require_once __DIR__.'/../../Support/DnsProcessFunctions.php';
 
 /**
  * Exercise the real child lifecycle with deterministic PHP fixtures. The
@@ -80,4 +83,72 @@ it('stops a DNS helper that exceeds the deadline', function (): void {
 
     expect(runDnsLookupFixture('sleep(4); echo "[]";', 0.1))->toBeNull()
         ->and(hrtime(true) - $startedAt)->toBeLessThan(2_000_000_000);
+});
+
+it('closes the configured DNS descriptors and kills the helper at exactly the deadline', function (): void {
+    $output = tmpfile();
+    $input = tmpfile();
+    $process = tmpfile();
+    $times = [5_000_000_000, 5_000_000_000, 6_000_000_000, 6_000_000_001];
+    $pollIntervals = [];
+    $terminationSignals = [];
+
+    DnsProcessFunctionsFake::during([
+        'Qiick\\Outbound\\Ssrf\\tmpfile' => static fn () => $output,
+        'Qiick\\Outbound\\Ssrf\\proc_open' => static function ($command, array $descriptors, &$pipes, array $options) use ($output, $input, $process) {
+            expect($descriptors)->toBe([0 => ['pipe', 'r'], 1 => $output, 2 => $output])
+                ->and($options)->toBe(['bypass_shell' => true]);
+            $pipes = [$input];
+
+            return $process;
+        },
+        'Qiick\\Outbound\\Ssrf\\proc_get_status' => static fn (): array => ['running' => true, 'exitcode' => -1],
+        'Qiick\\Outbound\\Ssrf\\proc_terminate' => static function ($child, int $signal) use ($process, &$terminationSignals): bool {
+            expect($child)->toBe($process);
+            $terminationSignals[] = $signal;
+
+            return true;
+        },
+        'Qiick\\Outbound\\Ssrf\\proc_close' => static function ($child) use ($process): int {
+            expect($child)->toBe($process);
+            fclose($child);
+
+            return 0;
+        },
+        'Qiick\\Outbound\\Ssrf\\hrtime' => static function () use (&$times): int {
+            return array_shift($times) ?? 6_000_000_001;
+        },
+        'Qiick\\Outbound\\Ssrf\\usleep' => static function (int $interval) use (&$pollIntervals): void {
+            $pollIntervals[] = $interval;
+        },
+    ], function (): void {
+        expect(runDnsLookupFixture('echo "[]";', 1.0))->toBeNull();
+    });
+
+    expect($pollIntervals)->toBe([2_000])
+        ->and($terminationSignals)->toBe([9])
+        ->and(is_resource($input))->toBeFalse()
+        ->and(is_resource($output))->toBeFalse()
+        ->and(is_resource($process))->toBeFalse();
+});
+
+it('reports an unavailable DNS output file before starting a process', function (): void {
+    DnsProcessFunctionsFake::during([
+        'Qiick\\Outbound\\Ssrf\\tmpfile' => static fn (): bool => false,
+        'Qiick\\Outbound\\Ssrf\\proc_open' => static fn (): never => throw new LogicException('Unexpected process'),
+    ], function (): void {
+        expect(fn () => runDnsLookupFixture('echo "[]";', 1.0))
+            ->toThrow(RuntimeException::class, 'Could not open temporary output for the DNS lookup helper.');
+    });
+});
+
+it('uses a supplied fallback lookup inside a deadline', function (): void {
+    DnsProcessFunctionsFake::during([
+        'Qiick\\Outbound\\Ssrf\\dns_get_record' => static fn (): bool => false,
+        'Qiick\\Outbound\\Ssrf\\proc_open' => static fn (): never => throw new LogicException('Unexpected process'),
+    ], function (): void {
+        $resolver = new DnsHostResolver(getHostByNameL: static fn (): array => ['93.184.216.34']);
+
+        expect($resolver->resolveWithin('example.test', 1.0))->toBe(['93.184.216.34']);
+    });
 });

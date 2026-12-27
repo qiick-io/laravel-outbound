@@ -246,8 +246,7 @@ final class DatabaseDeliveryStore
             ->fromSub($dueEndpoints, 'webhook_endpoints')
             ->whereRaw("$requiredConcurrency <= ? and (max_concurrency >= $requiredConcurrency or (max_concurrency is null and $requiredConcurrency <= ?))", [$this->maxConcurrency, $defaultMaxConcurrency])
             ->where(static function (Builder $rateQuery) use ($now): void {
-                $rateQuery->whereNull('rate_limit_per_minute')
-                    ->orWhere('rate_limit_per_minute', '<=', 0)
+                $rateQuery->whereRaw('coalesce(rate_limit_per_minute, 0) <= 0')
                     ->orWhereColumn('rate_limit_per_minute', '>', 'rate_window_attempts')
                     ->orWhereNull('rate_window_started_at')
                     ->orWhere('rate_window_started_at', '<=', $now->subMinute());
@@ -289,7 +288,7 @@ final class DatabaseDeliveryStore
                 continue;
             }
 
-            $organisationKey = $endpoint->organisation_id ?? '';
+            $organisationKey = $endpoint->organisation_id ?? 'instance';
             $deliveriesByOrganisation[$organisationKey] ??= [];
             array_push($deliveriesByOrganisation[$organisationKey], ...$deliveries);
 
@@ -313,8 +312,8 @@ final class DatabaseDeliveryStore
             }
         }
 
-        ksort($candidatesByTurn);
-
+        // Every organisation contributes in turn order, so each turn is
+        // inserted after the preceding turn the first time we encounter it.
         return array_merge(...$candidatesByTurn);
     }
 
@@ -478,7 +477,7 @@ final class DatabaseDeliveryStore
         $isRecorded = WebhookDelivery::query()->getConnection()->transaction(function () use ($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome, $shouldRequireLiveDelivery): bool {
             // Claims take the endpoint lock first. Match that order when
             // recording an attempt and updating the endpoint's streak.
-            $endpoint = WebhookEndpoint::withTrashed()->whereKey($delivery->endpoint_id)->lockForUpdate()->first(['id', 'consecutive_failures']);
+            $consecutiveFailures = WebhookEndpoint::withTrashed()->whereKey($delivery->endpoint_id)->lockForUpdate()->value('consecutive_failures');
 
             // A replacement sets a later deadline. Lock only if the lease
             // version still matches, even if its owner finished after expiry.
@@ -522,7 +521,7 @@ final class DatabaseDeliveryStore
                 RetryPolicy::isOverloadStatus(is_int($httpStatus) ? $httpStatus : null)
                 || (
                     ($attemptAttributes['error_code'] ?? null) === OutboundTransportErrorKindEnum::Timeout->value
-                    && ($endpoint->consecutive_failures ?? 0) > 0
+                    && $consecutiveFailures > 0
                     && $this->hasPreviousTimeout($delivery->endpoint_id)
                 )
             );

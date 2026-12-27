@@ -966,7 +966,10 @@ it('measures the attempt duration in whole milliseconds on a monotonic clock', f
     deliveryEndpoint(['url' => 'https://other.example.com/receive']);
     coordinator()->dispatch(invoicePaidMessage());
     // 87.999999 ms and exactly 88 ms: whole milliseconds, rounded down.
-    $readings = [5_000_000_000, 5_087_999_999, 6_000_000_000, 6_088_000_000];
+    $readings = [
+        5_000_000_000, 5_000_000_000, 5_087_999_999, 5_087_999_999,
+        6_000_000_000, 6_000_000_000, 6_088_000_000, 6_088_000_000,
+    ];
     $coordinator = new WebhookDeliveryCoordinator(
         app(DatabaseDeliveryStore::class),
         app(WebhookSecretResolverContract::class),
@@ -1207,15 +1210,17 @@ it('never sends a claimed delivery that is cancelled before its transport starts
         ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
 });
 
-it('never sends a delivery cancelled while its host was being resolved', function (): void {
+it('skips a delivery cancelled during resolution and continues serving its endpoint', function (): void {
     deliveryEndpoint();
-    coordinator()->dispatch(invoicePaidMessage());
+    $cancelled = coordinator()->dispatch(invoicePaidMessage('msg_cancelled'))->sole();
+    $live = coordinator()->dispatch(invoicePaidMessage('msg_live'))->sole();
+    $this->mock(ExceptionHandler::class)->shouldReceive('report')->never();
     $resolver = new class implements HostResolverContract
     {
         public function resolve(string $host): array
         {
             // The eraser commits its cancel while DNS answers.
-            WebhookDelivery::query()->update(['status' => WebhookDeliveryStatusEnum::Cancelled->value, 'payload' => null]);
+            WebhookDelivery::query()->where('event_id', 'msg_cancelled')->update(['status' => WebhookDeliveryStatusEnum::Cancelled->value, 'payload' => null]);
 
             return ['93.184.216.34'];
         }
@@ -1231,9 +1236,10 @@ it('never sends a delivery cancelled while its host was being resolved', functio
 
     coordinator()->work(50);
 
-    expect($this->transfer->requests)->toBe([])
-        ->and(onlyDelivery()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
-        ->and(WebhookDeliveryAttempt::query()->count())->toBe(0);
+    expect($this->transfer->requests)->toHaveCount(1)
+        ->and($cancelled->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Cancelled)
+        ->and($cancelled->attempts()->count())->toBe(0)
+        ->and($live->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 
 it('never claims or sends a delivery whose body has expired, before prune runs', function (): void {
@@ -2304,7 +2310,7 @@ function coordinatorOnAClockThatTicksPerRead(?array $readings = null): WebhookDe
 {
     $seconds = 0;
 
-    // One second per read: the run's start, each budget check, and an attempt's start and end.
+    // One second per read, including the attempt's worker time and send time.
     return coordinatorWithMonotonicClock(function () use (&$seconds, &$readings): int {
         return $readings === null ? $seconds++ * 1_000_000_000 : (int) array_shift($readings);
     });
@@ -2340,8 +2346,9 @@ it('starts an attempt a nanosecond before the budget ends, and none at its end',
         coordinator()->dispatch(invoicePaidMessage("msg_{$number}"));
     }
 
-    // The run's start, the first check, the attempt's start and end, the second check.
-    expect(coordinatorOnAClockThatTicksPerRead([0, 999_999_999, 999_999_999, 999_999_999, 1_000_000_000])->work(50, 1))->toBe(1);
+    // The run's start, the first check, the attempt's start and end, its final charge, the second check.
+    expect(coordinatorOnAClockThatTicksPerRead([0, 999_999_999, 999_999_999, 999_999_999, 999_999_999, 1_000_000_000])->work(50, 1))->toBe(1)
+        ->and($this->transfer->requests)->toHaveCount(1);
 });
 
 it('starts no new attempt once the time budget is spent', function (?int $maxSeconds, int $expectedAttempts): void {
@@ -2355,8 +2362,8 @@ it('starts no new attempt once the time budget is spent', function (?int $maxSec
         ->and($this->transfer->requests)->toHaveCount($expectedAttempts);
 })->with([
     'no budget' => [null, 5],
-    'spent exactly at the fourth check' => [10, 3],
-    'a second more' => [11, 4],
+    'spent exactly at the fourth check' => [13, 3],
+    'a second more' => [14, 4],
 ]);
 
 it('refuses a time budget below one second', function (): void {

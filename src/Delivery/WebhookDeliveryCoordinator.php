@@ -199,7 +199,7 @@ final class WebhookDeliveryCoordinator
         $candidatesByOrganisation = [];
 
         foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency) as $candidate) {
-            $candidatesByOrganisation[$candidate->organisationId ?? ''][] = $candidate;
+            $candidatesByOrganisation[$candidate->organisationId ?? 'instance'][] = $candidate;
         }
 
         // Sorting one head per organisation keeps all its other deliveries
@@ -218,16 +218,18 @@ final class WebhookDeliveryCoordinator
         while (! $turns->isEmpty() && $attemptCount < $limit) {
             [$timeUsed, , , $organisationKey, $position] = $turns->extract();
             $candidate = $candidatesByOrganisation[$organisationKey][$position];
-            $startedAt = ($deadline !== null || $isSharedRun) ? $this->nanoseconds() : 0;
+            $startedAt = $this->nanoseconds();
 
             if ($deadline !== null && $startedAt >= $deadline) {
-                break;
+                return $attemptCount;
             }
 
-            $sendDeadline = $isSharedRun && $deadline !== null ? (int) $deadline : null;
+            $sendDeadline = null;
 
-            if ($sendDeadline !== null && $maxSeconds !== null && ! $turns->isEmpty()) {
-                $sendDeadline = (int) min($sendDeadline, $startedAt + $maxSeconds * self::NANOSECONDS_PER_SECOND / self::SHARED_SEND_BUDGET_DIVISOR);
+            if ($isSharedRun && $maxSeconds !== null) {
+                $sendDeadline = (int) ($turns->isEmpty()
+                    ? $deadline
+                    : min($deadline, $startedAt + $maxSeconds * self::NANOSECONDS_PER_SECOND / self::SHARED_SEND_BUDGET_DIVISOR));
             }
 
             try {
@@ -237,7 +239,7 @@ final class WebhookDeliveryCoordinator
                     $attemptCount++;
 
                     if ($this->attempt($delivery, $sendDeadline)) {
-                        $timedOutEndpoints[$candidate->endpointId] = true;
+                        $timedOutEndpoints[$candidate->endpointId] = $candidate->endpointId;
                     }
                 }
             } catch (Throwable $exception) {
@@ -246,9 +248,7 @@ final class WebhookDeliveryCoordinator
                 $this->exceptionHandler->report($exception);
             }
 
-            if ($isSharedRun) {
-                $timeUsed += $this->nanoseconds() - $startedAt;
-            }
+            $timeUsed += $this->nanoseconds() - $startedAt;
 
             while (($next = $candidatesByOrganisation[$organisationKey][++$position] ?? null) !== null) {
                 if (! isset($timedOutEndpoints[$next->endpointId])) {
@@ -361,7 +361,7 @@ final class WebhookDeliveryCoordinator
         // Receiver-directed waits start with the response. A DNS refusal
         // starts its wait once preparation ends, so slow lookups back off.
         // Round up because the database stores whole seconds.
-        $retryFrom = $hasPreparationTimedOut || (($retryAfterSeconds ?? 0) > 0 && RetryPolicy::isOverloadStatus($httpStatus))
+        $retryFrom = $hasPreparationTimedOut || ($retryAfterSeconds > 0 && RetryPolicy::isOverloadStatus($httpStatus))
             ? $responseReceivedAt->ceilSecond()
             : $attemptedAt;
         $isSuccess = $outcome->status === WebhookAttemptStatusEnum::Delivered;
@@ -764,7 +764,7 @@ final class WebhookDeliveryCoordinator
     {
         // A row written before the model refused it, or around the model, can
         // hold a timeout below 1 second: it falls back like null.
-        $endpointTimeoutSeconds = $endpoint->timeout_seconds ?? 0;
+        $endpointTimeoutSeconds = $endpoint->timeout_seconds;
         $timeoutSeconds = min(
             $endpointTimeoutSeconds < 1 ? $this->timeoutSeconds : $endpointTimeoutSeconds,
             $this->timeoutSeconds,
