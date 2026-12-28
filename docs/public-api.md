@@ -24,7 +24,18 @@ the winning `WebhookIdClaim` after successful verification.
 
 Use `OutboundHttpStackData::make()` for a caller-owned URL policy. It returns
 an immutable pair of `guard` and `client` sharing that policy and the supplied
-transport limits. Its defaults refuse private hosts and require HTTPS.
+transport limits. Use `guard` alone when the integration only needs destination
+authorization. Its defaults refuse private hosts and require HTTPS. Pass the
+integration's `allowPrivateHosts` and `httpsOnly` settings explicitly when
+recreating an existing policy. The optional `metadataPolicy` argument accepts
+a `MetadataPolicyContract` whose hosts and addresses are added to the guard's
+built-in refusals for that stack, even with private hosts allowed.
+
+For HTTP fixtures, pass a `FakeHostResolver` and use the `httpFactory` argument
+with a factory from `FakeOutboundHttpFactory::fake()`. For webhook fixtures,
+resolve `StandardWebhookSigner` from the Laravel container. Bind a
+`SeenWebhookIdStoreContract` fixture before first resolving
+`StandardWebhookVerifier` to use a test replay store.
 
 ## Classes, interfaces and enums
 
