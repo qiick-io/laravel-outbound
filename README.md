@@ -247,6 +247,10 @@ isolated guard and client. The default requires HTTPS and refuses private
 addresses. Set `allowPrivateHosts` and `httpsOnly` explicitly when the
 integration has a different trusted deployment policy.
 
+Pass `metadataPolicy: $metadataPolicy` to add metadata hosts and addresses
+to the package's built-in refusals for this stack. The guard and client
+share the resulting policy.
+
 The isolated client sends directly with package request defaults and the
 supplied limits. Use the container client for deployment HTTP settings and
 blocked-request events. See the [public API](docs/public-api.md#isolated-stacks-and-test-fixtures)

@@ -4,7 +4,7 @@
 
 | Version | Security fixes | Supported until |
 | --- | --- | --- |
-| `1.x` (first stable line, from `1.0.0`) | Yes, as a patch release. | 6 months after the next major version ships. |
+| `1.x` (first stable line, from `1.0.0`) | Yes, as a patch release. | 6 months after the next major version ships, capped by the security support end of the newest Laravel version supported by `1.x`. |
 | Latest pre-release and `develop` | Fixed in the next candidate or stable release. | None: not a supported line. |
 | `0.x` | No: upgrade to the latest release. | Ended. |
 

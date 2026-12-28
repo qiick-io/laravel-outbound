@@ -39,6 +39,22 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
+## To 1.0.0-rc.8
+
+From `1.0.0-rc.7`, run `composer update qiick/laravel-outbound`. This
+upgrade requires no schema migration, configuration publication or
+re-encryption. Existing calls to `OutboundHttpStackData::make()` keep
+their defaults.
+
+For integrations that construct a separate outbound HTTP stack, call
+`OutboundHttpStackData::make($hostResolver, metadataPolicy: $metadataPolicy)`
+with your `MetadataPolicyContract` implementation. The returned guard and
+client share the policy. Its restrictions are added to the package's built-in
+metadata refusals for that stack. When moving off internal constructors,
+carry over the integration's private-host and HTTPS settings and HTTP limits.
+See [isolated stacks and test fixtures](docs/public-api.md#isolated-stacks-and-test-fixtures)
+for the transport defaults and fixture setup.
+
 ## To 1.0.0-rc.3
 
 From `1.0.0-rc.2`, run `composer update qiick/laravel-outbound`.
