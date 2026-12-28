@@ -205,8 +205,9 @@ Content-Type (when a body is kept) are forwarded. Caller query values apply to
 the first hop only. `OutboundRequest` refuses Host / X-Host / X-Original-Host and routing headers (`X-Forwarded-*`, `Forwarded`, `X-Original-URL`, `X-Rewrite-URL`). The
 client uses a private HTTP factory so shared `Http::globalOptions(['handler'])`
 cannot bypass the pin. Environment proxies are disabled so they cannot bypass
-CONNECT_TO. The timeout caps, the response size and the total redirect deadline
-come from `outbound.http.*` config and cannot be raised per call.
+CONNECT_TO. The container client takes its timeout caps, response size limit
+and total redirect deadline from `outbound.http.*` config. Calls can only
+narrow those limits.
 
 A transport failure throws `OutboundHttpException` with a fixed message and
 `transportErrorKind()`: `timeout` (curl or the chain deadline), `tls`, `dns`
@@ -215,10 +216,10 @@ exception chain names the host, the pinned address or the URL. Refusals the
 client makes itself (response size, redirect rules) have no kind.
 
 **Egress proxy.** Set `outbound.http.egress_proxy` (`OUTBOUND_EGRESS_PROXY`,
-for example `http://user:secret@egress.internal:3128`) to send every request
-through a filtering forward proxy, as Standard Webhooks "Server side request
-forgery (SSRF)" recommends. It is deployment config, never set per endpoint
-or per call. Null sends directly. The supported Guzzle releases keep the
+for example `http://user:secret@egress.internal:3128`) to route every request
+from the container client through a filtering forward proxy, as Standard
+Webhooks "Server side request forgery (SSRF)" recommends. This is a deployment
+setting. Null sends directly. The supported Guzzle releases keep the
 `HTTP(S)_PROXY` and `NO_PROXY` environment variables out of both paths. Any
 value other than an HTTP(S) proxy URL, null or an empty string stops the boot.
 
@@ -245,6 +246,15 @@ Use `OutboundHttpStackData::make($hostResolver, limits: $limits)` for an
 isolated guard and client. The default requires HTTPS and refuses private
 addresses. Set `allowPrivateHosts` and `httpsOnly` explicitly when the
 integration has a different trusted deployment policy.
+
+Pass `metadataPolicy: $metadataPolicy` to add metadata hosts and addresses
+to the package's built-in refusals for this stack. The guard and client
+share the resulting policy.
+
+The isolated client sends directly with package request defaults and the
+supplied limits. Use the container client for deployment HTTP settings and
+blocked-request events. See the [public API](docs/public-api.md#isolated-stacks-and-test-fixtures)
+for configuring an isolated metadata policy and installing a test fixture.
 
 `Http::fake()` and `Http::globalOptions()` on the shared facade factory do **not**
 reach `PinnedHttpClient` when the service provider binds a private factory. Each
@@ -315,8 +325,8 @@ Standard Webhooks "Event types").
 Two events carry no secret and no body: `WebhookSignedEvent` (webhook id,
 timestamp, signature count, body length) after each signing, and
 `OutboundRequestBlockedEvent` (host and the guard's reason, never the path
-or query) when `PinnedHttpClient`'s guard refuses a destination, for
-alerting on attempts to reach internal addresses.
+or query) when the container-resolved `PinnedHttpClient` refuses a
+destination, for alerting on attempts to reach internal addresses.
 
 Both are dispatched synchronously, before the refusal is thrown or the
 signature returned, so their listeners must not throw: make them

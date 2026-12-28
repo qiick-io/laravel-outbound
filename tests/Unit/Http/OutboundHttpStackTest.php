@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Qiick\Outbound\Contracts\MetadataPolicyContract;
 use Qiick\Outbound\Http\HttpRequestOptions;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\OutboundHttpStackData;
@@ -35,3 +36,48 @@ it('gives the pinned client the same isolated guard and limits as the caller', f
         ->and(fn () => $privateStack->client->send('GET', $url, $configure, new HttpRequestOptions(timeoutSeconds: 3)))
         ->toThrow(InvalidArgumentException::class, 'max_timeout_seconds');
 });
+
+it('applies the isolated metadata policy to the outbound guard and pinned client', function (): void {
+    $resolver = new FakeHostResolver(answers: [
+        'metadata.example.test' => ['10.0.0.12'],
+        'receiver.example.test' => ['10.0.0.13'],
+        'private.example.test' => ['10.0.0.14'],
+    ]);
+    $policy = new class implements MetadataPolicyContract
+    {
+        public function additionalMetadataHosts(): array
+        {
+            return ['Metadata.Example.Test.', '10.0.0.13'];
+        }
+    };
+    $factory = FakeOutboundHttpFactory::fake();
+    $stack = OutboundHttpStackData::make(
+        $resolver, allowPrivateHosts: true, httpFactory: $factory, metadataPolicy: $policy,
+    );
+    $otherStack = OutboundHttpStackData::make($resolver, allowPrivateHosts: true);
+    $configure = static function (): void {};
+
+    foreach (['https://metadata.example.test/', 'https://receiver.example.test/', 'https://169.254.169.254/'] as $url) {
+        expect(fn () => $stack->guard->authorize($url))->toThrow(UnsafeUrlException::class)
+            ->and(fn () => $stack->client->send('GET', $url, $configure))->toThrow(UnsafeUrlException::class);
+    }
+
+    $factory->assertNothingSent();
+    expect($stack->guard->authorize('https://private.example.test/')->pinnedAddress)->toBe('10.0.0.14')
+        ->and($otherStack->guard->authorize('https://metadata.example.test/')->pinnedAddress)->toBe('10.0.0.12');
+});
+
+it('refuses built-in metadata destinations when the isolated stack allows private HTTP', function (string $url): void {
+    $factory = FakeOutboundHttpFactory::fake();
+    $stack = OutboundHttpStackData::make(
+        new FakeHostResolver, allowPrivateHosts: true, httpsOnly: false, httpFactory: $factory,
+    );
+    $configure = static function (): void {};
+
+    expect(fn () => $stack->guard->authorize($url))->toThrow(UnsafeUrlException::class)
+        ->and(fn () => $stack->client->send('GET', $url, $configure))->toThrow(UnsafeUrlException::class);
+    $factory->assertNothingSent();
+})->with([
+    'IPv4' => 'http://169.254.169.254/',
+    'IPv6' => 'http://[fd00:ec2::254]/',
+]);

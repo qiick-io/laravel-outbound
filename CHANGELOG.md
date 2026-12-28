@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.8] - 2026-12-28
+
+### Added
+
+- `OutboundHttpStackData::make()` accepts an optional `metadataPolicy` argument to add destination refusals for a single integration.
+
+### Upgrade notes
+
+- Update the package as usual. Products with a separate metadata policy can pass it to the public factory. See [UPGRADING](UPGRADING.md#to-100-rc8).
+
 ## [1.0.0-rc.7] - 2026-12-27
 
 ### Changed
@@ -803,7 +813,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.7...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.8...develop
+[1.0.0-rc.8]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.7...v1.0.0-rc.8
 [1.0.0-rc.7]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.4...v1.0.0-rc.5
