@@ -22,19 +22,52 @@ Resolve `PinnedHttpClient`, `RemoteUrlGuard`, `StandardWebhookSigner`,
 are `@internal`. The verifier requires a `SeenWebhookIdStoreContract` and returns
 the winning `WebhookIdClaim` after successful verification.
 
+## Isolated stacks and test fixtures
+
 Use `OutboundHttpStackData::make()` for a caller-owned URL policy. It returns
 an immutable pair of `guard` and `client` sharing that policy and the supplied
 transport limits. Use `guard` alone when the integration only needs destination
-authorization. Its defaults refuse private hosts and require HTTPS. Pass the
-integration's `allowPrivateHosts` and `httpsOnly` settings explicitly when
-recreating an existing policy. The optional `metadataPolicy` argument accepts
-a `MetadataPolicyContract` whose hosts and addresses are added to the guard's
-built-in refusals for that stack, even with private hosts allowed.
+authorization. The factory defaults refuse private hosts and require HTTPS.
+Pass the integration's `allowPrivateHosts` setting and use `httpsOnly: false`
+when preserving a policy that permits plain HTTP.
 
-For HTTP fixtures, pass a `FakeHostResolver` and use the `httpFactory` argument
-with a factory from `FakeOutboundHttpFactory::fake()`. For webhook fixtures,
-resolve `StandardWebhookSigner` from the Laravel container. Bind a
-`SeenWebhookIdStoreContract` fixture before first resolving
+The optional `metadataPolicy` argument accepts a `MetadataPolicyContract`.
+The guard adds its hosts and addresses to the built-in refusals for that stack,
+even with private hosts allowed. Resolve and pass the policy explicitly to
+reuse a container-bound implementation.
+
+The isolated client sends directly and uses package request defaults with the
+supplied `OutboundHttpLimits`. Resolve the container client when requests
+need the configured egress proxy, `OutboundRequestBlockedEvent` dispatch,
+or `outbound.http.*` default timeouts, deadline and byte limits.
+
+In tests that resolve the client from Laravel, bind a stack backed by a fake
+resolver and HTTP factory before resolving dependent services.
+
+```php
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Qiick\Outbound\Http\OutboundHttpStackData;
+use Qiick\Outbound\Http\PinnedHttpClient;
+use Qiick\Outbound\Testing\FakeHostResolver;
+use Qiick\Outbound\Testing\FakeOutboundHttpFactory;
+
+$http = FakeOutboundHttpFactory::fake([
+    'https://receiver.example.test/hook' => HttpFactory::response('', 204),
+])->preventStrayRequests();
+$stack = OutboundHttpStackData::make(
+    new FakeHostResolver(['receiver.example.test' => ['93.184.216.34']]),
+    httpFactory: $http,
+);
+app()->instance(PinnedHttpClient::class, $stack->client);
+```
+
+The replacement uses the isolated settings described above. Pass
+`limits: app(OutboundHttpLimits::class)` to retain the configured ceilings.
+If a singleton already holds the previous client, forget that instance before
+resolving it again.
+
+For webhook fixtures, resolve `StandardWebhookSigner` from the Laravel
+container. Bind a `SeenWebhookIdStoreContract` fixture before first resolving
 `StandardWebhookVerifier` to use a test replay store.
 
 ## Classes, interfaces and enums

@@ -66,3 +66,18 @@ it('applies the isolated metadata policy to the outbound guard and pinned client
     expect($stack->guard->authorize('https://private.example.test/')->pinnedAddress)->toBe('10.0.0.14')
         ->and($otherStack->guard->authorize('https://metadata.example.test/')->pinnedAddress)->toBe('10.0.0.12');
 });
+
+it('refuses built-in metadata destinations when the isolated stack allows private HTTP', function (string $url): void {
+    $factory = FakeOutboundHttpFactory::fake();
+    $stack = OutboundHttpStackData::make(
+        new FakeHostResolver, allowPrivateHosts: true, httpsOnly: false, httpFactory: $factory,
+    );
+    $configure = static function (): void {};
+
+    expect(fn () => $stack->guard->authorize($url))->toThrow(UnsafeUrlException::class)
+        ->and(fn () => $stack->client->send('GET', $url, $configure))->toThrow(UnsafeUrlException::class);
+    $factory->assertNothingSent();
+})->with([
+    'IPv4' => 'http://169.254.169.254/',
+    'IPv6' => 'http://[fd00:ec2::254]/',
+]);

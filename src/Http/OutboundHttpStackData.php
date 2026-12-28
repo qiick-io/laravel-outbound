@@ -26,6 +26,8 @@ final readonly class OutboundHttpStackData
      *
      * The optional metadata policy adds hosts or addresses to the guard's
      * built-in refusals, even when private hosts are allowed.
+     * The client sends directly with package request defaults. Resolve the
+     * container client for deployment HTTP settings and blocked-request events.
      */
     public static function make(
         HostResolverContract $hostResolver,

@@ -1,3 +1,3 @@
 ### Added
 
-- **Isolated outbound HTTP stacks.** Pass a metadata policy to `OutboundHttpStackData::make()` to add destination refusals for a single integration.
+- `OutboundHttpStackData::make()` accepts an optional `metadataPolicy` argument to add destination refusals for a single integration.
