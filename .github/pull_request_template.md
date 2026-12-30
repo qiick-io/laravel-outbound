@@ -1,6 +1,6 @@
 ## Summary
 
-<!-- What does this PR change and why? -->
+_What does this PR change and why?_
 
 ## Type
 
@@ -18,4 +18,4 @@
 
 ## Test notes
 
-<!-- How was this tested? Evidence: commands, mutation score, CI. -->
+_How was this tested? Evidence: commands, mutation score, CI._
