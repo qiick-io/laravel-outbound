@@ -1,5 +1,7 @@
 # Contributor Covenant Code of Conduct
 
+_Contributor Covenant 2.1, copied 2026-11-29 from https://www.contributor-covenant.org/version/2/1/code_of_conduct/ (CC BY 4.0). Only the reporting contact sentence is the fleet's._
+
 ## Our Pledge
 
 We as members, contributors, and leaders pledge to make participation in our community a harassment-free experience for everyone, regardless of age, body size, visible or invisible disability, ethnicity, sex characteristics, gender identity and expression, level of experience, education, socio-economic status, nationality, personal appearance, race, caste, color, religion, or sexual identity and orientation.
