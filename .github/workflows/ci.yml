@@ -329,7 +329,7 @@ jobs:
         with:
           persist-credentials: false
           repository: qiick-io/app-ui
-          ref: 7b508f81e9c12b4b1156dc11901090b7703e8b0f # app-ui #360
+          ref: 191068cc04cd84ad55ebf923dc65f3482724afb6 # app-ui #526 visible agent markers
           path: .app-ui
           sparse-checkout: standards/scripts
       - name: Check F15 workflow references

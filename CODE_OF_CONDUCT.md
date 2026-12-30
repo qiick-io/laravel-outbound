@@ -1,6 +1,6 @@
-<!-- Contributor Covenant 2.1, copied 2026-11-29 from https://www.contributor-covenant.org/version/2/1/code_of_conduct/ (CC BY 4.0). Only the reporting contact sentence is the fleet's. -->
-
 # Contributor Covenant Code of Conduct
+
+_Contributor Covenant 2.1, copied 2026-11-29 from https://www.contributor-covenant.org/version/2/1/code_of_conduct/ (CC BY 4.0). Only the reporting contact sentence is the fleet's._
 
 ## Our Pledge
 
