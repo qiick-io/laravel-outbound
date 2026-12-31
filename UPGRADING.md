@@ -43,22 +43,32 @@ The disposable beta reset ends with the RC.
 
 Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. The
 new migration only creates the `webhook_worker_time` table; no existing table
-or row changes. Run `php artisan outbound:check` and restart the delivery
-workers once it passes. Until the table exists, `outbound:work-deliveries`
-fails.
+or row changes. If you publish the package migrations
+(`OUTBOUND_MIGRATIONS_LOAD=false`), copy
+`2026_12_31_000001_create_webhook_worker_time_table.php` from the package
+first. Run `php artisan outbound:check` and restart the delivery workers once
+it passes. Until the table exists, `outbound:work-deliveries` fails on every
+run.
 
 Webhook delivery ordering changes:
 
 - The worker's time account now carries across runs, so an organisation whose
   sends were slow waits behind the others in later runs as well.
 - Endpoints without an organisation no longer share one account: each scope
-  value of `outbound.webhooks.scope_column` has its own, and an endpoint
-  without either has its own.
-- In a run bounded by `--max-seconds` that several of them share, each send
-  may use a sixth of the budget instead of half, still capped by the webhook
-  timeout, and no send starts with less than that left. A receiver that
-  needs more than 10 seconds under `--max-seconds=60` now times out in such
-  runs; use `--max-seconds=90` or more to keep the 15-second timeout.
+  value of `outbound.webhooks.scope_column` has its own, then each user in
+  `created_by`, and an endpoint with none of them has its own. Set one of
+  them on every endpoint.
+- A unit with a timed-out send waits for the next run with all its
+  endpoints, not only the one that timed out.
+- A run no longer ends after one batch of candidates: it takes the next batch
+  until the budget, `--limit` or the due work runs out. A run without
+  `--max-seconds` can therefore send up to `--limit` attempts to one endpoint.
+- In a run bounded by `--max-seconds` that several units share, each send
+  may use a sixth of the budget instead of half, capped by the webhook
+  timeout and at least the connect timeout (within the budget), and no send
+  starts with less than that left. A receiver that needs more than 10
+  seconds under `--max-seconds=60` now times out in such runs; use
+  `--max-seconds=90` or more to keep the 15-second timeout.
 - `outbound:prune-deliveries` also deletes worker time accounts idle for
   100 minutes (ten half-lives).
 

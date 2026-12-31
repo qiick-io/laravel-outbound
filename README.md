@@ -426,25 +426,34 @@ schedule above, and a retry 24 h away survives a queue loss.
 The schedule above uses `withoutOverlapping()` to run a single delivery
 worker, also across servers when the scheduler hosts share a cache. The
 worker shares its time between units: the organisation of an endpoint, else
-its value of `outbound.webhooks.scope_column`, else the endpoint itself.
-Before each send, it picks the unit that has used the least worker time, with
-ties going to the oldest due delivery. Every attempt counts toward that time,
-which the `webhook_worker_time` table carries from run to run with a
-ten-minute half-life, so a unit whose sends were slow waits behind the others
-in later runs too. A timed-out endpoint waits until the next run. Use
-`--limit` to set the maximum attempts per run.
+its value of `outbound.webhooks.scope_column`, else the user in its
+`created_by`, else the endpoint itself. Before each send, it picks the unit
+that has used the least worker time, with ties going to the oldest due
+delivery. Every attempt counts toward that time, which the
+`webhook_worker_time` table carries from run to run with a ten-minute
+half-life, so a unit whose sends were slow waits behind the others in later
+runs too. A unit with a timed-out send waits until the next run with all its
+endpoints. A run takes due deliveries in batches of one per free slot and
+takes the next batch as soon as a unit that has used less time has run out
+of candidates, until the budget, `--limit` (the maximum attempts per run) or
+the due work runs out.
 
 When several units have due work in a run bounded by `--max-seconds`, each
 send may use a sixth of the budget (10 s of the 60 s above), capped by the
-webhook timeout, and no send starts with less than that left: the run ends a
-little early instead of cutting a send short. A run with one unit lets its
-last send finish, so it can overrun the budget by one send. For the full
-15-second timeout in shared runs, use `--max-seconds=90` or more.
+webhook timeout and at least the connect timeout (within the budget), and no
+send starts with less than that left: the run ends a little early instead of
+cutting a send short. A run with one unit lets its last send finish, so it can
+overrun the budget by one send. For the full 15-second timeout in shared runs,
+use `--max-seconds=90` or more.
 
-A unit that answers slowly still gets turns, only fewer. Deployments where a
-single account can manage many organisations should account for their
-combined delivery load when setting worker capacity, for example by running
-more workers or a shorter `outbound.webhooks.timeout_seconds`.
+A unit that answers slowly still gets turns, only fewer, and every unit gets
+an equal share when all of them have more due work than the worker can send.
+Set `organisation_id`, a scope value or `created_by` on every endpoint: an
+endpoint with none of them is a unit of its own, so whoever can create many
+such endpoints gets many shares. Deployments where a single account can
+manage many organisations should account for their combined delivery load
+when setting worker capacity, for example by running more workers or a
+shorter `outbound.webhooks.timeout_seconds`.
 
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts") covers address resolution and transport. Application

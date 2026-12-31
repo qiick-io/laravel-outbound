@@ -219,3 +219,76 @@ it('prunes worker time accounts idle for ten half-lives, and keeps them in a dry
 
     expect(array_keys($store->workerTimeOf(['organisation:idle', 'organisation:recent'], CarbonImmutable::now())))->toBe(['organisation:recent']);
 });
+
+it('keeps a unit with at least --limit silent endpoints from filling the batch', function (string $unit): void {
+    if ($unit === 'scope') {
+        Schema::table('webhook_endpoints', static function (Blueprint $table): void {
+            $table->string('project_id')->nullable();
+        });
+        config()->set('outbound.webhooks.scope_column', 'project_id');
+        app()->forgetInstance(DatabaseDeliveryStore::class);
+        app()->forgetInstance(WebhookDeliveryCoordinator::class);
+    }
+
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+
+    // Without a scope value, one account created every silent endpoint.
+    $creator = (int) DB::table('users')->insertGetId(['name' => 'Creator', 'email' => 'creator@example.com', 'password' => 'x']);
+
+    foreach (range(1, 20) as $n) {
+        fairnessEndpoint(['url' => "https://silent.example.com/{$n}", ...($unit === 'scope' ? ['project_id' => 'attacker'] : ['created_by' => $creator])], 'invoice.paid');
+    }
+
+    foreach (range(1, 3) as $m) {
+        $coordinator->dispatch(fairnessMessage("msg_{$m}"), scope: $unit === 'scope' ? 'attacker' : null);
+    }
+
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    fairnessEndpoint(['url' => 'https://healthy.example.com/hook', ...($unit === 'scope' ? ['project_id' => 'victim'] : [])], 'invoice.voided');
+    $coordinator->dispatch(fairnessMessage('msg_victim', 'invoice.voided'), scope: $unit === 'scope' ? 'victim' : null);
+
+    // A limit of 20 equals the silent endpoint count.
+    $worker->work(20, 60);
+
+    expect(WebhookDelivery::query()->where('event_id', 'msg_victim')->value('status'))->toBe(WebhookDeliveryStatusEnum::Delivered);
+})->with(['one scope value' => ['scope'], 'endpoints of one creator without organisation or scope' => ['endpoint']]);
+
+it('keeps another tenant\'s throughput while one organisation\'s endpoints stay silent', function (int $silentEndpoints): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $slow = (string) Str::uuid();
+
+    foreach (range(1, $silentEndpoints) as $n) {
+        fairnessEndpoint(['organisation_id' => $slow, 'url' => "https://silent.example.com/{$n}"], 'invoice.paid');
+    }
+
+    foreach (range(1, 40) as $m) {
+        $silentEndpoints > 0 && $coordinator->dispatch(fairnessMessage("msg_{$m}"), organisationId: $slow);
+    }
+
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    $healthy = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $healthy, 'url' => 'https://healthy.example.com/hook'], 'invoice.voided');
+    $dispatched = 0;
+    $pendingSteps = 1;
+
+    // Five minutes of the README schedule: a run every five seconds unless
+    // the previous one is still going; ten healthy events every five seconds.
+    for ($wallSeconds = 0; $wallSeconds < 300;) {
+        foreach (range(1, 10 * $pendingSteps) as $m) {
+            $coordinator->dispatch(fairnessMessage('msg_healthy_'.++$dispatched, 'invoice.voided'), organisationId: $healthy);
+        }
+
+        $startedAt = $this->elapsedNanoseconds;
+        $worker->work(200, 60);
+        $pendingSteps = max(1, (int) ceil(($this->elapsedNanoseconds - $startedAt) / 5_000_000_000));
+        $wallSeconds += 5 * $pendingSteps;
+        CarbonImmutable::setTestNow(CarbonImmutable::now()->addSeconds(5 * $pendingSteps));
+    }
+
+    $delivered = WebhookDelivery::query()->where('organisation_id', $healthy)->where('status', WebhookDeliveryStatusEnum::Delivered)->count();
+
+    // Without silent endpoints every event is delivered in its run.
+    expect($delivered)->toBeGreaterThanOrEqual((int) ($dispatched * 0.9));
+})->with(['no silent endpoint' => [0], 'one silent endpoint' => [1], 'six silent endpoints' => [6]]);

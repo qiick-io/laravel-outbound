@@ -816,14 +816,22 @@ it('keeps each endpoint within its concurrency, counting deliveries other worker
         coordinator()->dispatch(invoicePaidMessage($messageId));
     }
 
-    expect(coordinator()->work(50))->toBe(3)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'delivered')->count())->toBe(1)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $default->id)->where('status', 'delivered')->count())->toBe(2);
+    $candidatesPerEndpoint = static function () use ($single, $default): array {
+        $counts = array_count_values(array_column(app(DatabaseDeliveryStore::class)->dueCandidates(50, 2), 'endpointId'));
+
+        return [$counts[$single->id] ?? 0, $counts[$default->id] ?? 0];
+    };
+
+    // One batch holds one candidate per free slot.
+    expect($candidatesPerEndpoint())->toBe([1, 2]);
 
     WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->limit(1)->update(['claimed_until' => '2026-11-23 10:01:00']);
 
-    expect(coordinator()->work(50))->toBe(1)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->count())->toBe(2);
+    // The run refills its batch, but never sends where another worker holds the slot.
+    expect($candidatesPerEndpoint())->toBe([0, 2])
+        ->and(coordinator()->work(50))->toBe(3)
+        ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->count())->toBe(3)
+        ->and(WebhookDelivery::query()->where('endpoint_id', $default->id)->where('status', 'delivered')->count())->toBe(3);
 });
 
 it('skips the oldest endpoint with zero concurrency so a limit of one still serves another endpoint', function (): void {
@@ -1659,7 +1667,8 @@ it('gives every endpoint its turn when another has a large backlog', function ()
     WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
     coordinator()->dispatch(new WebhookMessage('msg_quiet', 'invoice.voided', new DateTimeImmutable('2026-11-23 09:59:00'), []));
 
-    expect(coordinator()->work(50))->toBe(3)
+    // The first batch holds the busy endpoint's two slots and the quiet one.
+    expect(coordinator()->work(3))->toBe(3)
         ->and(WebhookDelivery::query()->where('endpoint_id', $quiet->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and(WebhookDelivery::query()->where('endpoint_id', $busy->id)->where('status', 'delivered')->count())->toBe(2);
 });
@@ -1709,10 +1718,10 @@ it('gives another organisation a turn within the shared time budget', function (
         ->and(WebhookDeliveryAttempt::query()->where('error_code', 'timeout')->count())->toBe($expectedAttempts - 1)
         ->and($deferredDelivery->refresh()->attempts_count)->toBe(0);
 })->with([
-    // A shared send may use a sixth of the run budget.
-    // (less the nanosecond the float timeout rounds away).
-    'a configured run budget' => [4, 666_666_665, 4],
-    'the deployment webhook deadline' => [null, 15_000_000_000, 4],
+    // A shared send may use a sixth of the run budget, but at least the
+    // connect timeout (3 s); a unit that timed out waits for the next run.
+    'a configured run budget' => [6, 3_000_000_000, 2],
+    'the deployment webhook deadline' => [null, 15_000_000_000, 2],
 ]);
 
 it('delivers ten four-second sends within one run', function (bool $hasQuietOrganisation): void {
@@ -1820,11 +1829,12 @@ it('meters organisations even when several of their endpoints time out', functio
         ->and($lastHealthyFinishedAt)->toBe($expectedHealthyFinish)
         ->and($elapsedNanoseconds)->toBeLessThanOrEqual(60_000_000_000);
 })->with([
-    // Each timeout uses its 10-second share of the 60-second run.
+    // A timeout uses its 10-second share of the 60-second run, and then the
+    // organisation waits for the next run with all its endpoints.
     'one endpoint' => [1, false, [0], 30_000_000_000],
-    'five endpoints' => [5, false, [0, 20_000_000_000, 40_000_000_000, 50_000_000_000], 40_000_000_000],
-    'ten endpoints' => [10, false, [0, 20_000_000_000, 40_000_000_000, 50_000_000_000], 40_000_000_000],
-    'a fast first turn' => [5, true, [2_000_000_000, 22_000_000_000, 41_000_000_000], 41_000_000_000],
+    'five endpoints' => [5, false, [0], 30_000_000_000],
+    'ten endpoints' => [10, false, [0], 30_000_000_000],
+    'a fast first turn' => [5, true, [2_000_000_000], 31_000_000_000],
 ]);
 
 it('charges near-deadline successes and errors the same worker time', function (int $slowStatus, int $healthyDuration, int $firstHealthyTurns, int $secondHealthyTurns, int $expectedHealthyDeliveries): void {

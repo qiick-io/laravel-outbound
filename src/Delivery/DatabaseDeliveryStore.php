@@ -7,7 +7,6 @@ namespace Qiick\Outbound\Delivery;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Query\JoinClause;
 use InvalidArgumentException;
 use Qiick\Outbound\Data\DeliveryCandidateData;
 use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
@@ -223,14 +222,17 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Interleave organisations before applying the run's attempt limit. A
-     * quiet organisation must have a candidate even when one older backlog
-     * spans many endpoints. Within an organisation, keep the oldest due first.
-     * Nothing is leased here; {@see claim()} still checks capacity and ownership.
+     * Interleave fairness units (organisation, scope value or endpoint)
+     * before applying the run's attempt limit. A quiet unit must have a
+     * candidate even when one older backlog spans many endpoints. Within a
+     * unit, keep the oldest due first. Units in `$excludedFairnessKeys` (keys
+     * set to true) contribute nothing. Nothing is leased here; {@see claim()}
+     * still checks capacity and ownership.
      *
+     * @param  array<string, true>  $excludedFairnessKeys
      * @return list<DeliveryCandidateData>
      */
-    public function dueCandidates(int $limit, int $defaultMaxConcurrency): array
+    public function dueCandidates(int $limit, int $defaultMaxConcurrency, array $excludedFairnessKeys = []): array
     {
         $now = CarbonImmutable::now('UTC');
 
@@ -261,29 +263,32 @@ final class DatabaseDeliveryStore
                     ->orWhere('rate_window_started_at', '<=', $now->subMinute());
             })
             ->select('webhook_endpoints.*')
-            // Endpoints without an organisation rank on their own, so none of
-            // them can crowd the others out of the batch.
+            // Endpoints without an organisation rank on their own here; the
+            // loop below groups them by scope value.
             ->selectRaw('row_number() over (partition by organisation_id, case when organisation_id is null then id end order by oldest_due_at, id) as organisation_turn');
 
         // Rotate first turns across runs as well, including runs with limit 1.
         // Consider endpoints whose backlog emptied on the previous turn.
         $organisationActivity = WebhookEndpoint::withTrashed()
+            ->whereNotNull('organisation_id')
             ->select('organisation_id')
             ->selectRaw('max(case when last_failure_at is null or last_success_at > last_failure_at then last_success_at else last_failure_at end) as last_outcome_at')
             ->groupBy('organisation_id');
+
+        // An endpoint without an organisation rotates by its own last outcome.
+        // shortcut: a scope value with several endpoints rotates per endpoint,
+        // not per scope; aggregate by scope if one scope should rotate as one.
+        $lastOutcome = 'coalesce(activity.last_outcome_at, case when webhook_endpoints.last_failure_at is null or webhook_endpoints.last_success_at > webhook_endpoints.last_failure_at then webhook_endpoints.last_success_at else webhook_endpoints.last_failure_at end)';
 
         // A replica that has not seen a recent lease could crowd a free
         // endpoint out of the batch.
         $endpoints = WebhookEndpoint::onWriteConnection()
             ->fromSub($rankedEndpoints, 'webhook_endpoints')
             ->withoutGlobalScopes()
-            ->leftJoinSub($organisationActivity, 'activity', static function (JoinClause $join): void {
-                $join->on('activity.organisation_id', '=', 'webhook_endpoints.organisation_id')
-                    ->orOn(static fn (JoinClause $join): JoinClause => $join->whereNull('activity.organisation_id')->whereNull('webhook_endpoints.organisation_id'));
-            })
+            ->leftJoinSub($organisationActivity, 'activity', 'activity.organisation_id', '=', 'webhook_endpoints.organisation_id')
             ->orderBy('webhook_endpoints.organisation_turn')
-            ->orderByRaw('case when last_outcome_at is null then 0 else 1 end')
-            ->orderBy('activity.last_outcome_at')
+            ->orderByRaw("case when {$lastOutcome} is null then 0 else 1 end")
+            ->orderByRaw($lastOutcome)
             ->orderBy('webhook_endpoints.oldest_due_at')
             ->orderBy('webhook_endpoints.id')
             ->select('webhook_endpoints.*')
@@ -291,20 +296,37 @@ final class DatabaseDeliveryStore
 
         $deliveriesByOrganisation = [];
         $contributingEndpoints = 0;
+        // A unit's further endpoints wait until every unit had its first, so
+        // one scope value with many endpoints cannot fill the batch either.
+        $laterEndpoints = [];
 
         foreach ($endpoints as $endpoint) {
-            $deliveries = $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency);
+            $organisationKey = $this->fairnessKeyOf($endpoint);
 
-            if ($deliveries->isEmpty()) {
+            if (isset($excludedFairnessKeys[$organisationKey])) {
                 continue;
             }
 
-            $organisationKey = $this->fairnessKeyOf($endpoint);
-            $deliveriesByOrganisation[$organisationKey] ??= [];
-            array_push($deliveriesByOrganisation[$organisationKey], ...$deliveries);
+            if (isset($deliveriesByOrganisation[$organisationKey])) {
+                if (count($laterEndpoints) < $limit) {
+                    $laterEndpoints[] = $endpoint;
+                }
 
-            if (++$contributingEndpoints >= $limit) {
+                continue;
+            }
+
+            if ($this->addDueDeliveries($deliveriesByOrganisation, $organisationKey, $endpoint, $now, $limit, $defaultMaxConcurrency) && ++$contributingEndpoints >= $limit) {
                 break;
+            }
+        }
+
+        foreach ($laterEndpoints as $endpoint) {
+            if ($contributingEndpoints >= $limit) {
+                break;
+            }
+
+            if ($this->addDueDeliveries($deliveriesByOrganisation, $this->fairnessKeyOf($endpoint), $endpoint, $now, $limit, $defaultMaxConcurrency)) {
+                $contributingEndpoints++;
             }
         }
 
@@ -329,9 +351,28 @@ final class DatabaseDeliveryStore
     }
 
     /**
+     * @param  array<string, list<WebhookDelivery>>  $deliveriesByOrganisation
+     * @return bool whether the endpoint contributed a delivery
+     */
+    private function addDueDeliveries(array &$deliveriesByOrganisation, string $fairnessKey, WebhookEndpoint $endpoint, CarbonImmutable $now, int $limit, int $defaultMaxConcurrency): bool
+    {
+        $deliveries = $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency);
+
+        if ($deliveries->isEmpty()) {
+            return false;
+        }
+
+        $deliveriesByOrganisation[$fairnessKey] ??= [];
+        array_push($deliveriesByOrganisation[$fairnessKey], ...$deliveries->all());
+
+        return true;
+    }
+
+    /**
      * The unit the worker shares its time by: the organisation, else the
-     * scope value, else the endpoint itself. Endpoints without an
-     * organisation never form one shared unit.
+     * scope value, else the user who created the endpoint, else the endpoint
+     * itself. Endpoints without an organisation never form one shared unit,
+     * and one account's many endpoints never form many.
      */
     private function fairnessKeyOf(WebhookEndpoint $endpoint): string
     {
@@ -341,7 +382,11 @@ final class DatabaseDeliveryStore
 
         $scope = $this->scopeColumn === null ? null : $endpoint->getAttribute($this->scopeColumn);
 
-        return is_scalar($scope) ? 'scope:'.$scope : 'endpoint:'.$endpoint->id;
+        if (is_scalar($scope)) {
+            return 'scope:'.$scope;
+        }
+
+        return $endpoint->created_by !== null ? 'creator:'.$endpoint->created_by : 'endpoint:'.$endpoint->id;
     }
 
     /**

@@ -1,6 +1,6 @@
 ### Changed
 
-- **Webhook delivery.** The delivery worker now carries each organisation's worker time from one run to the next, gives endpoints without an organisation their own share (by scope value, else by endpoint), lets a single send in a shared run use at most a sixth of `--max-seconds`, and starts no send it cannot give that share. See [UPGRADING.md](UPGRADING.md).
+- **Webhook delivery.** The delivery worker now carries each organisation's worker time from one run to the next, gives endpoints without an organisation their own share (by scope value, else by creator, else by endpoint), lets a unit with a timed-out send wait for the next run, takes further batches of due deliveries within a run, lets a single send in a shared run use a sixth of `--max-seconds` (at least the connect timeout), and starts no send it cannot give that share. See [UPGRADING.md](UPGRADING.md).
 
 - **Webhook delivery.** `outbound:prune-deliveries` deletes worker time accounts idle for ten half-lives.
 - **Webhook delivery.** Endpoint headers can no longer set `Content-Length`, `Transfer-Encoding`, `Connection`, `Expect`, `TE`, `Upgrade` or `Proxy-Authorization`.

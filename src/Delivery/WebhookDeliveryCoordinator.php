@@ -165,13 +165,16 @@ final class WebhookDeliveryCoordinator
      * Send one attempt for each of up to `$limit` due deliveries, and, with
      * `$maxSeconds`, start none once that long has passed since the run
      * began. Each turn goes to the unit (the organisation, else the scope
-     * value, else the endpoint) that has used the least worker time, counted
-     * across runs with a ten-minute half-life, with ties going to the oldest
-     * due delivery. A timed-out endpoint waits until the next run.
+     * value, else the creator, else the endpoint) that has used the least
+     * worker time, counted across runs with a ten-minute half-life, with ties
+     * going to the oldest due delivery. A unit with a timed-out send waits
+     * until the next run. Candidates come in batches of one per free slot;
+     * the next batch is taken once a unit with less time used has run out.
      *
      * When several units share a run with `$maxSeconds`, each send may use a
-     * sixth of it (at most the webhook timeout), and no send starts with less
-     * than that left, so the run never overruns. A run of one unit lets its
+     * sixth of it (at most the webhook timeout, at least the connect
+     * timeout), and no send starts with less than that left, so the run never
+     * overruns. A run of one unit lets its
      * last send finish, so it can overrun the budget by one send.
      *
      * Each delivery is leased on its own, right before its send, for the
@@ -201,91 +204,148 @@ final class WebhookDeliveryCoordinator
 
         $attemptCount = 0;
         $deadline = $maxSeconds === null ? null : $this->nanoseconds() + $maxSeconds * self::NANOSECONDS_PER_SECOND;
-        $candidatesByOrganisation = [];
+        // Worker time per unit in nanoseconds, from earlier runs and this one.
+        $unitTime = [];
+        $timedOutUnits = [];
+        $attemptedDeliveries = [];
+        $sendBudget = null;
 
-        foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency) as $candidate) {
-            $candidatesByOrganisation[$candidate->fairnessKey][] = $candidate;
-        }
+        // A batch holds at most one turn per free slot, so it is refilled
+        // until the budget, the limit or the due work runs out. A unit that
+        // timed out waits for the next run with all its endpoints.
+        while ($attemptCount < $limit) {
+            $candidatesByOrganisation = [];
 
-        // Each unit starts from the worker time it used in earlier runs, so
-        // a unit whose sends were slow last run waits behind the others.
-        $workerTime = $this->store->workerTimeOf(array_map('strval', array_keys($candidatesByOrganisation)), CarbonImmutable::now('UTC'));
+            foreach ($this->store->dueCandidates($limit - $attemptCount, $this->defaultMaxConcurrency, $timedOutUnits) as $candidate) {
+                if (! isset($attemptedDeliveries[$candidate->deliveryId])) {
+                    $candidatesByOrganisation[$candidate->fairnessKey][] = $candidate;
+                }
+            }
 
-        // Sorting one head per unit keeps all its other deliveries in due
-        // order while its position changes after each attempt.
-        /** @var SplMinHeap<array{int, int, int, string, int}> $turns */
-        $turns = new SplMinHeap;
-
-        foreach ($candidatesByOrganisation as $organisationKey => $deliveries) {
-            $first = $deliveries[0];
-            $organisationKey = (string) $organisationKey;
-            $turns->insert([($workerTime[$organisationKey] ?? 0) * self::NANOSECONDS_PER_MILLISECOND, $first->nextAttemptAt, $first->deliveryId, $organisationKey, 0]);
-        }
-
-        $isSharedRun = count($candidatesByOrganisation) > 1;
-        $sendBudget = $isSharedRun && $maxSeconds !== null
-            ? min(intdiv($maxSeconds * self::NANOSECONDS_PER_SECOND, self::SHARED_SEND_BUDGET_DIVISOR), $this->timeoutSeconds * self::NANOSECONDS_PER_SECOND)
-            : null;
-        $timedOutEndpoints = [];
-
-        while (! $turns->isEmpty() && $attemptCount < $limit) {
-            [$timeUsed, , , $organisationKey, $position] = $turns->extract();
-            $candidate = $candidatesByOrganisation[$organisationKey][$position];
-            $startedAt = $this->nanoseconds();
-
-            if ($deadline !== null && $startedAt >= $deadline) {
+            if ($candidatesByOrganisation === []) {
                 return $attemptCount;
             }
 
-            $sendDeadline = null;
+            // Each unit starts from the worker time it used in earlier runs,
+            // so a unit whose sends were slow waits behind the others.
+            $newUnits = array_values(array_diff(array_map('strval', array_keys($candidatesByOrganisation)), array_keys($unitTime)));
 
-            if ($sendBudget !== null) {
-                // A send cut short by the run's end would be recorded as the
-                // receiver's timeout: start none without its full share.
-                if ((int) $deadline - $startedAt < $sendBudget) {
+            foreach ($this->store->workerTimeOf($newUnits, CarbonImmutable::now('UTC')) + array_fill_keys($newUnits, 0) as $organisationKey => $milliseconds) {
+                $unitTime[$organisationKey] = $milliseconds * self::NANOSECONDS_PER_MILLISECOND;
+            }
+
+            if ($sendBudget === null && $maxSeconds !== null && count($unitTime) > 1) {
+                $sendBudget = $this->sharedSendBudget($maxSeconds);
+            }
+
+            // Sorting one head per unit keeps all its other deliveries in due
+            // order while its position changes after each attempt.
+            /** @var SplMinHeap<array{int, int, int, string, int}> $turns */
+            $turns = new SplMinHeap;
+
+            foreach ($candidatesByOrganisation as $organisationKey => $deliveries) {
+                $organisationKey = (string) $organisationKey;
+                $turns->insert([$unitTime[$organisationKey], $deliveries[0]->nextAttemptAt, $deliveries[0]->deliveryId, $organisationKey, 0]);
+            }
+
+            $batchAttempts = 0;
+            // The least time of a unit that used up its candidates in this
+            // batch: a unit with more time used waits for the refill, so the
+            // batch size does not hand the rest of the run to slow units.
+            $exhaustedUnitTime = PHP_INT_MAX;
+
+            while (! $turns->isEmpty() && $attemptCount < $limit) {
+                [$timeUsed, , , $organisationKey, $position] = $turns->extract();
+
+                if ($timeUsed > $exhaustedUnitTime) {
+                    break;
+                }
+
+                $candidate = $candidatesByOrganisation[$organisationKey][$position];
+                $attemptedDeliveries[$candidate->deliveryId] = true;
+                $startedAt = $this->nanoseconds();
+
+                if ($deadline !== null && $startedAt >= $deadline) {
                     return $attemptCount;
                 }
 
-                $sendDeadline = $startedAt + $sendBudget;
-            }
+                $sendDeadline = null;
 
-            try {
-                $delivery = $this->store->claim($candidate->deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
-
-                if ($delivery !== null) {
-                    $attemptCount++;
-
-                    if ($this->attempt($delivery, $sendDeadline)) {
-                        $timedOutEndpoints[$candidate->endpointId] = $candidate->endpointId;
+                if ($sendBudget !== null) {
+                    // A send cut short by the run's end would be recorded as the
+                    // receiver's timeout: start none without its full share.
+                    if ((int) $deadline - $startedAt < $sendBudget) {
+                        return $attemptCount;
                     }
+
+                    $sendDeadline = $startedAt + $sendBudget;
                 }
-            } catch (Throwable $exception) {
-                // A failed claim leaves the delivery due. A failed write after
-                // transport leaves it due after the lease expires.
-                $this->exceptionHandler->report($exception);
+
+                try {
+                    $delivery = $this->store->claim($candidate->deliveryId, $this->limits->totalDeadlineSeconds + self::CLAIM_GRACE_SECONDS, $this->defaultMaxConcurrency);
+
+                    if ($delivery !== null) {
+                        $attemptCount++;
+                        $batchAttempts++;
+
+                        if ($this->attempt($delivery, $sendDeadline)) {
+                            $timedOutUnits[$organisationKey] = true;
+                        }
+                    }
+                } catch (Throwable $exception) {
+                    // A failed claim leaves the delivery due. A failed write after
+                    // transport leaves it due after the lease expires.
+                    $this->exceptionHandler->report($exception);
+                }
+
+                $timeUsed += $this->nanoseconds() - $startedAt;
+                $unitTime[$organisationKey] = $timeUsed;
+
+                try {
+                    $this->store->recordWorkerTime($organisationKey, intdiv($timeUsed, self::NANOSECONDS_PER_MILLISECOND), CarbonImmutable::now('UTC'));
+                } catch (Throwable $exception) {
+                    $this->exceptionHandler->report($exception);
+                }
+
+                $next = $candidatesByOrganisation[$organisationKey][$position + 1] ?? null;
+
+                if (isset($timedOutUnits[$organisationKey])) {
+                    continue;
+                }
+
+                if ($next === null) {
+                    $exhaustedUnitTime = min($exhaustedUnitTime, $timeUsed);
+                } else {
+                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $position + 1]);
+                }
             }
 
-            $timeUsed += $this->nanoseconds() - $startedAt;
-
-            try {
-                $this->store->recordWorkerTime($organisationKey, intdiv($timeUsed, self::NANOSECONDS_PER_MILLISECOND), CarbonImmutable::now('UTC'));
-            } catch (Throwable $exception) {
-                $this->exceptionHandler->report($exception);
-            }
-
-            while (($next = $candidatesByOrganisation[$organisationKey][++$position] ?? null) !== null) {
-                if (! isset($timedOutEndpoints[$next->endpointId])) {
-                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $position]);
-
-                    break;
-                }
+            // Nothing could be claimed: the rest belongs to another worker.
+            if ($batchAttempts === 0) {
+                return $attemptCount;
             }
         }
 
         return $attemptCount;
     }
 
-    /** @return bool whether this endpoint timed out and should yield its remaining turns */
+    /**
+     * A sixth of the run budget, at most the webhook timeout, and at least
+     * the connect timeout (within the budget), so a short budget still lets
+     * a receiver answer.
+     */
+    private function sharedSendBudget(int $maxSeconds): int
+    {
+        $budget = $maxSeconds * self::NANOSECONDS_PER_SECOND;
+
+        return min(
+            max(intdiv($budget, self::SHARED_SEND_BUDGET_DIVISOR), $this->connectTimeoutSeconds * self::NANOSECONDS_PER_SECOND),
+            $this->timeoutSeconds * self::NANOSECONDS_PER_SECOND,
+            $budget,
+        );
+    }
+
+    /** @return bool whether this endpoint timed out, so its unit should yield its remaining turns */
     private function attempt(WebhookDelivery $delivery, ?int $sendDeadline): bool
     {
         $endpoint = $delivery->endpoint;
