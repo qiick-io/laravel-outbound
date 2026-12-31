@@ -99,6 +99,11 @@ describes the algorithms and key management in use.
 - SQLite, MySQL, MariaDB or PostgreSQL. The CI matrix includes MySQL 8.4,
   MariaDB 11.4 and PostgreSQL 17 through mirror.gcr.io. MySQL requires `utf8mb4_0900_bin` (8.0.17+)
   and MariaDB requires `utf8mb4_nopad_bin`.
+- `proc_open` enabled and the PHP CLI available to the processes that send
+  webhooks or pass `HttpRequestOptions::totalDeadlineSeconds`. The default
+  resolver looks names up in a child PHP process, so the send deadline can
+  stop a slow lookup. Without it, each such send is recorded as `refused`
+  with `internal_error`. A web process also needs `php` on its `PATH`.
 
 ## Install
 
@@ -134,11 +139,8 @@ In an application with Laravel Boost, run `php artisan boost:install` and select
 
 ```php
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
-use Qiick\Outbound\Ssrf\UrlGuardOptions;
-use Qiick\Outbound\Testing\FakeHostResolver;
 
-$guard = new RemoteUrlGuard(new FakeHostResolver(['example.test' => ['93.184.216.34']]));
-$destination = $guard->authorize('https://example.test/hook');
+$destination = app(RemoteUrlGuard::class)->authorize('https://example.test/hook');
 // $destination->guzzleCurlOptions() → CURLOPT_CONNECT_TO pin only
 ```
 
@@ -374,7 +376,8 @@ $signingSet->secretPublicIds(); // record which secrets signed, never their byte
 `max_secrets` is a hard limit of 1–4: a larger value is refused when the
 application boots. An issue or a rotation that would push the set past it is
 refused: revoke an old secret first. The primary cannot be revoked; rotate
-with a zero grace period instead. A deleted endpoint gets no new secret, but
+with a zero grace period instead. `rotate()` accepts any non-negative grace
+period: check a period that comes from a request against your own maximum. A deleted endpoint gets no new secret, but
 its old secrets can still be revoked. Grace periods are measured in UTC: the
 package models store and read every date as UTC whatever `app.timezone` is,
 so a daylight-saving change never stretches or cuts one. The resolver fails closed when an endpoint has no active
@@ -408,7 +411,7 @@ long has passed (an attempt on the wire finishes, so a run can overrun by one
 send); it leases each delivery on its own right before its send, signs
 each attempt with the endpoint's signing set
 and a fresh `webhook-timestamp`, and POSTs it through `PinnedHttpClient`
-only: SSRF guard, pinned address, no proxy, never a redirect. Retries are
+only: SSRF guard, pinned address, no proxy but the configured egress proxy, never a redirect. Retries are
 driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
 
@@ -512,6 +515,8 @@ disable fires `WebhookEndpointDisabledEvent` (public id, reason, time) once,
 so a product can add its own channels. The package also emails the
 endpoint's `created_by` user, loaded with `auth.providers.users.model`
 (`WebhookEndpointDisabledNotification`, queued), for automatic disables only.
+The default does not check that the creator still has access to the endpoint:
+a product whose users can leave an organisation binds the contract below.
 To choose recipients, bind a
 `Contracts\WebhookEndpointNoticeRecipientsContract` whose `recipientsFor()`
 returns the notifiables, users or `Notification::route('mail', ...)`; an

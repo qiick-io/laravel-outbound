@@ -313,6 +313,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 | `webhook_delivery_attempts.signature_schemes` | `TEXT` containing the comma-separated schemes recorded for an attempt. |
 | `webhook_deliveries.payload_hash` | Nullable `VARCHAR(160)` with a tagged digest such as `sha256:<hex>`. |
 | `webhook_endpoints.verified_at`, `webhook_delivery_attempts.pinned_address` | Reserved for endpoint verification and transport diagnostics, respectively. |
+| `webhook_subscriptions.filter` | Reserved for payload filters. `dispatch()` does not read it: a subscription with a filter still receives every event of its type. |
 | `webhook_encryption_conversions` | Internal: one row per `format` (`v2`) whose conversion is complete, with `completed_at`. Do not write to it. |
 | Every date column | `dateTime`, including `created_at`, `updated_at`, `deleted_at` and `attempted_at` (millisecond precision); PHP writes UTC. `created_at` and `updated_at` are explicit non-null columns with no database default; `deleted_at` stays nullable for soft deletes. |
 
