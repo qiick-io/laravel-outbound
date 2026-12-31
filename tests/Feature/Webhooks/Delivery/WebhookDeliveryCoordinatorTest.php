@@ -463,6 +463,13 @@ it('signs the stored body with every signing secret and posts it through the pin
         'WEBHOOK-TIMESTAMP' => '1',
         'Webhook-Signature' => 'forged',
         'content-type' => 'text/plain',
+        'Content-Length' => '1',
+        'Transfer-Encoding' => 'chunked',
+        'Connection' => 'close',
+        'Expect' => '100-continue',
+        'TE' => 'trailers',
+        'Upgrade' => 'h2c',
+        'Proxy-Authorization' => 'Basic Zm9vOmJhcg==',
     ]]);
     $oldSecret = $endpoint->secrets()->sole();
     $newSecret = app(SecretRotator::class)->rotate($endpoint);
@@ -492,6 +499,8 @@ it('signs the stored body with every signing secret and posts it through the pin
         ->and($request->getHeader('webhook-signature'))->toHaveCount(1)
         ->and($request->getHeaderLine('content-type'))->toBe('application/json')
         ->and($request->getHeaderLine('x-tenant'))->toBe('acme')
+        ->and($request->getHeader('content-length'))->toBe([(string) strlen($rawBody)])
+        ->and(array_filter(['transfer-encoding', 'connection', 'expect', 'te', 'upgrade', 'proxy-authorization'], $request->hasHeader(...)))->toBe([])
         ->and($this->transfer->transportOptions[0]['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.34:443'])
         ->and($this->transfer->transportOptions[0]['allow_redirects'])->toBeFalse()
         ->and(fn () => $verify((string) $oldSecret->secret))->not->toThrow(Throwable::class)
@@ -807,14 +816,22 @@ it('keeps each endpoint within its concurrency, counting deliveries other worker
         coordinator()->dispatch(invoicePaidMessage($messageId));
     }
 
-    expect(coordinator()->work(50))->toBe(3)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'delivered')->count())->toBe(1)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $default->id)->where('status', 'delivered')->count())->toBe(2);
+    $candidatesPerEndpoint = static function () use ($single, $default): array {
+        $counts = array_count_values(array_column(app(DatabaseDeliveryStore::class)->dueCandidates(50, 2), 'endpointId'));
+
+        return [$counts[$single->id] ?? 0, $counts[$default->id] ?? 0];
+    };
+
+    // One batch holds one candidate per free slot.
+    expect($candidatesPerEndpoint())->toBe([1, 2]);
 
     WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->limit(1)->update(['claimed_until' => '2026-11-23 10:01:00']);
 
-    expect(coordinator()->work(50))->toBe(1)
-        ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->count())->toBe(2);
+    // The run refills its batch, but never sends where another worker holds the slot.
+    expect($candidatesPerEndpoint())->toBe([0, 2])
+        ->and(coordinator()->work(50))->toBe(3)
+        ->and(WebhookDelivery::query()->where('endpoint_id', $single->id)->where('status', 'pending')->count())->toBe(3)
+        ->and(WebhookDelivery::query()->where('endpoint_id', $default->id)->where('status', 'delivered')->count())->toBe(3);
 });
 
 it('skips the oldest endpoint with zero concurrency so a limit of one still serves another endpoint', function (): void {
@@ -1650,12 +1667,13 @@ it('gives every endpoint its turn when another has a large backlog', function ()
     WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
     coordinator()->dispatch(new WebhookMessage('msg_quiet', 'invoice.voided', new DateTimeImmutable('2026-11-23 09:59:00'), []));
 
-    expect(coordinator()->work(50))->toBe(3)
+    // The first batch holds the busy endpoint's two slots and the quiet one.
+    expect(coordinator()->work(3))->toBe(3)
         ->and(WebhookDelivery::query()->where('endpoint_id', $quiet->id)->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
         ->and(WebhookDelivery::query()->where('endpoint_id', $busy->id)->where('status', 'delivered')->count())->toBe(2);
 });
 
-it('gives another organisation a turn within the shared time budget', function (?int $maxSeconds, int $deliveryBoundSeconds, int $expectedAttempts): void {
+it('gives another organisation a turn within the shared time budget', function (?int $maxSeconds, int $deliveryBoundNanoseconds, int $expectedAttempts): void {
     $firstOrganisation = (string) Str::uuid();
     $secondOrganisation = (string) Str::uuid();
 
@@ -1696,12 +1714,14 @@ it('gives another organisation a turn within the shared time budget', function (
 
     expect($worker->work(4, $maxSeconds))->toBe($expectedAttempts)
         ->and($healthyDelivery->refresh()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
-        ->and($healthyStartedAt)->toBe($deliveryBoundSeconds * 1_000_000_000)
+        ->and($healthyStartedAt)->toBe($deliveryBoundNanoseconds)
         ->and(WebhookDeliveryAttempt::query()->where('error_code', 'timeout')->count())->toBe($expectedAttempts - 1)
         ->and($deferredDelivery->refresh()->attempts_count)->toBe(0);
 })->with([
-    'a configured run budget' => [4, 2, 3],
-    'the deployment webhook deadline' => [null, 15, 4],
+    // A shared send may use a sixth of the run budget, but at least the
+    // connect timeout (3 s); a timed-out endpoint waits for the next run.
+    'a configured run budget' => [6, 3_000_000_000, 3],
+    'the deployment webhook deadline' => [null, 15_000_000_000, 4],
 ]);
 
 it('delivers ten four-second sends within one run', function (bool $hasQuietOrganisation): void {
@@ -1809,13 +1829,15 @@ it('meters organisations even when several of their endpoints time out', functio
         ->and($lastHealthyFinishedAt)->toBe($expectedHealthyFinish)
         ->and($elapsedNanoseconds)->toBeLessThanOrEqual(60_000_000_000);
 })->with([
-    'one endpoint' => [1, false, [0], 35_000_000_000],
-    'five endpoints' => [5, false, [0, 30_000_000_000, 50_000_000_000], 50_000_000_000],
-    'ten endpoints' => [10, false, [0, 30_000_000_000, 50_000_000_000], 50_000_000_000],
-    'a fast first turn' => [5, true, [2_000_000_000, 32_000_000_000, 51_000_000_000], 51_000_000_000],
+    // Each timeout uses its 10-second share of the 60-second run; after one,
+    // the organisation's other endpoints wait for the next batch.
+    'one endpoint' => [1, false, [0], 30_000_000_000],
+    'five endpoints' => [5, false, [0, 30_000_000_000, 40_000_000_000, 50_000_000_000], 30_000_000_000],
+    'ten endpoints' => [10, false, [0, 30_000_000_000, 40_000_000_000, 50_000_000_000], 30_000_000_000],
+    'a fast first turn' => [5, true, [2_000_000_000, 31_000_000_000, 41_000_000_000], 31_000_000_000],
 ]);
 
-it('charges near-deadline successes and errors the same worker time', function (int $slowStatus, int $healthyDuration, int $firstHealthyTurns, int $expectedHealthyDeliveries): void {
+it('charges near-deadline successes and errors the same worker time', function (int $slowStatus, int $healthyDuration, int $firstHealthyTurns, int $secondHealthyTurns, int $expectedHealthyDeliveries): void {
     $slowOrganisation = (string) Str::uuid();
     $healthyOrganisation = (string) Str::uuid();
 
@@ -1831,7 +1853,8 @@ it('charges near-deadline successes and errors the same worker time', function (
 
     $elapsedNanoseconds = 0;
     $slowStarts = [];
-    $slowDuration = 14_990_000_000;
+    // Just inside the 10-second share of a shared 60-second run.
+    $slowDuration = 9_990_000_000;
     $this->app->instance(PinnedHttpClient::class, PinnedHttpClient::forTesting(
         new HttpFactory,
         new RemoteUrlGuard($this->hostResolver),
@@ -1868,15 +1891,16 @@ it('charges near-deadline successes and errors the same worker time', function (
     // Both healthy backlogs need more than the default webhook send deadline
     // in aggregate.
     expect(WebhookDelivery::query()->where('organisation_id', $healthyOrganisation)->where('status', WebhookDeliveryStatusEnum::Delivered)->count())->toBe($expectedHealthyDeliveries)
-        ->and($slowStarts)->toBe([0, $slowDuration + $firstHealthyTurns * $healthyDuration, 2 * $slowDuration + $expectedHealthyDeliveries * $healthyDuration])
-        ->and($elapsedNanoseconds)->toBe(60_000_000_000);
+        ->and($slowStarts)->toBe([0, $slowDuration + $firstHealthyTurns * $healthyDuration, 2 * $slowDuration + $secondHealthyTurns * $healthyDuration])
+        // No send starts without its whole share left, so the run ends early.
+        ->and($elapsedNanoseconds)->toBe(3 * $slowDuration + $expectedHealthyDeliveries * $healthyDuration);
 })->with([
-    'success beside 1.5-second receivers' => [200, 1_500_000_000, 10, 20],
-    'success beside 2-second receivers' => [200, 2_000_000_000, 8, 15],
-    'server error beside 1.5-second receivers' => [500, 1_500_000_000, 10, 20],
-    'server error beside 2-second receivers' => [500, 2_000_000_000, 8, 15],
-    'reset beside 1.5-second receivers' => [0, 1_500_000_000, 10, 20],
-    'reset beside 2-second receivers' => [0, 2_000_000_000, 8, 15],
+    'success beside 1.5-second receivers' => [200, 1_500_000_000, 7, 14, 14],
+    'success beside 2-second receivers' => [200, 2_000_000_000, 5, 10, 11],
+    'server error beside 1.5-second receivers' => [500, 1_500_000_000, 7, 14, 14],
+    'server error beside 2-second receivers' => [500, 2_000_000_000, 5, 10, 11],
+    'reset beside 1.5-second receivers' => [0, 1_500_000_000, 7, 14, 14],
+    'reset beside 2-second receivers' => [0, 2_000_000_000, 5, 10, 11],
 ]);
 
 it('breaks equal worker time by the oldest due delivery', function (): void {

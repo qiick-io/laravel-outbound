@@ -38,10 +38,6 @@ final readonly class WebhookMessage
     ) {
         StandardWebhookSigner::assertValidWebhookId($id);
 
-        if (strlen($id) > 191) {
-            throw new WebhookException('Webhook id must be at most 191 bytes.');
-        }
-
         if (strlen($type) > 191) {
             throw new WebhookException('Webhook event type must be at most 191 bytes.');
         }

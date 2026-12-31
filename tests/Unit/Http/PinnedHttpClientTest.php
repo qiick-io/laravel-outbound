@@ -783,7 +783,7 @@ it('treats default https port 443 as same-origin', function (): void {
     expect($response->body())->toBe('same');
 });
 
-it('re-applies pin, proxy, verify and timeouts in the transfer handler', function (): void {
+it('re-applies pin, proxy, verify and timeouts in the transfer handler, keeping only TCP tuning curl options', function (): void {
     // No Http::fake — stubs short-circuit before the handler. A recording
     // transfer handler proves innermost enforcement.
     $seenOptions = null;
@@ -797,7 +797,24 @@ it('re-applies pin, proxy, verify and timeouts in the transfer handler', functio
     };
 
     $response = PinnedHttpClient::forTesting(
-        (new HttpFactory)->globalOptions(['curl' => [CURLOPT_TCP_NODELAY => true]]),
+        (new HttpFactory)->globalOptions(['curl' => [
+            CURLOPT_TCP_NODELAY => true,
+            CURLOPT_TCP_KEEPALIVE => 1,
+            // Each would override the pin, redirects, protocols, timeouts, proxy or TLS.
+            CURLOPT_RESOLVE => ['example.test:443:127.0.0.1'],
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 5,
+            CURLOPT_PROTOCOLS => CURLPROTO_ALL,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_ALL,
+            CURLOPT_TIMEOUT_MS => 0,
+            CURLOPT_CONNECTTIMEOUT_MS => 0,
+            CURLOPT_PROXY => 'http://proxy.example:8080',
+            CURLOPT_PRE_PROXY => 'socks5://proxy.example:1080',
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_URL => 'https://evil.example/',
+            CURLOPT_INTERFACE => 'lo',
+        ]]),
         new RemoteUrlGuard(new FakeHostResolver(answers: ['example.test' => ['93.184.216.34']])),
         transferHandler: $handler,
     )->send(
@@ -817,8 +834,7 @@ it('re-applies pin, proxy, verify and timeouts in the transfer handler', functio
         ->and($seenOptions['timeout'])->toBe(7)
         ->and($seenOptions['connect_timeout'])->toBe(2)
         ->and($seenOptions['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.34:443'])
-        ->and($seenOptions['curl'][CURLOPT_TCP_NODELAY])->toBeTrue()
-        ->and($seenOptions['curl'])->not->toHaveKey(CURLOPT_PROXY)
+        ->and($seenOptions['curl'])->toBe([CURLOPT_TCP_NODELAY => true, CURLOPT_TCP_KEEPALIVE => 1, CURLOPT_CONNECT_TO => ['::93.184.216.34:443']])
         ->and($seenOptions)->toHaveKey('on_headers')
         ->and($seenOptions)->toHaveKey('progress')
         ->and($seenRequest?->getHeaderLine('Accept-Encoding'))->toBe('identity');

@@ -109,9 +109,11 @@ final readonly class OutboundExporter
                 'basis' => self::OBSERVED,
                 'columns' => [
                     'public_id', 'attempt', 'trigger', 'status', 'webhook_timestamp', 'signature_schemes',
-                    'secret_public_ids', 'pinned_address', 'http_status', 'error_code', 'error_message',
+                    'secret_public_ids', 'http_status', 'error_code', 'error_message',
                     'retry_after_seconds', 'response_bytes', 'duration_ms',
-                    'receiver_request_id', 'trace_id', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at',
+                    // Not receiver_request_id or pinned_address: the receiver's and
+                    // the transport's operational data, not the person's.
+                    'trace_id', 'attempted_at', 'next_attempt_at', 'metadata', 'created_at',
                     // Selected to attribute a reference row, never exported.
                     'triggered_by',
                 ],

@@ -39,6 +39,62 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
+## To 1.0.0-rc.9
+
+Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. The
+new migration only creates the `webhook_worker_time` table; no existing table
+or row changes. If you publish the package migrations
+(`OUTBOUND_MIGRATIONS_LOAD=false`), copy
+`2026_12_31_000001_create_webhook_worker_time_table.php` from the package
+first. Run `php artisan outbound:check` and restart the delivery workers once
+it passes. Until the table exists, `outbound:work-deliveries` fails on every
+run.
+
+Webhook delivery ordering changes:
+
+- The worker's time account now carries across runs, so an organisation whose
+  sends were slow waits behind the others in later runs as well.
+- Endpoints without an organisation no longer share one account: each scope
+  value of `outbound.webhooks.scope_column` has its own, then each user in
+  `created_by`, and an endpoint with none of them has its own. Set one of
+  them on every endpoint.
+- A run no longer ends after one batch of candidates: it takes the next batch
+  until the budget, `--limit` or the due work runs out. A run without
+  `--max-seconds` can therefore send up to `--limit` attempts to one endpoint.
+- In a run bounded by `--max-seconds` that several units share, each send
+  may use a sixth of the budget instead of half, capped by the webhook
+  timeout and at least the connect timeout (within the budget), and no send
+  starts with less than that left. A receiver that needs more than 10
+  seconds under `--max-seconds=60` now times out in such runs; use
+  `--max-seconds=90` or more to keep the 15-second timeout.
+- `outbound:prune-deliveries` also deletes worker time accounts idle for
+  100 minutes (ten half-lives).
+
+Other changes:
+
+- **Endpoint headers.** A delivery no longer sends an endpoint's own
+  `Content-Length`, `Transfer-Encoding`, `Connection`, `Expect`, `TE`,
+  `Upgrade` or `Proxy-Authorization` header, as it already ignored
+  `webhook-*` and `Content-Type`. The stored headers stay as they are.
+- **Webhook ids.** `StandardWebhookVerifier::verify()` and
+  `StandardWebhookSigner::sign()` refuse a `webhook-id` over 191 bytes, the
+  limit `WebhookMessage` already applied, with the same message.
+- **Export.** `OutboundExporter` no longer exports `receiver_request_id` and
+  `pinned_address` of delivery attempts: they are the receiver's and the
+  transport's operational data, not the person's. The eraser still clears
+  `receiver_request_id`. An export orchestrator or a fixture that expects
+  these keys must drop them.
+- **Injected HTTP factories.** `PinnedHttpClient` keeps only TCP tuning from
+  the `curl` options of the HTTP factory it is given (`CURLOPT_TCP_NODELAY`,
+  `CURLOPT_TCP_KEEPALIVE`, `CURLOPT_TCP_KEEPIDLE`, `CURLOPT_TCP_KEEPINTVL`).
+  Any other curl option, such as `CURLOPT_RESOLVE`, `CURLOPT_FOLLOWLOCATION`,
+  `CURLOPT_PROTOCOLS`, `CURLOPT_TIMEOUT_MS`, `CURLOPT_PROXY` or
+  `CURLOPT_SSL_VERIFYPEER`, is dropped: redirects, protocols, pinning,
+  timeouts, proxy and TLS verification are always the client's. Set limits
+  through `outbound.http.*` and `HttpRequestOptions`, and the proxy through
+  the egress proxy setting. If you relied on another curl option, tell us
+  which one and why.
+
 ## To 1.0.0-rc.8
 
 From `1.0.0-rc.7`, run `composer update qiick/laravel-outbound`. This

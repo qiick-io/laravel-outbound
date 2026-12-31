@@ -10,7 +10,8 @@ final readonly class DeliveryCandidateData
     public function __construct(
         public int $deliveryId,
         public int $endpointId,
-        public ?string $organisationId,
+        /** The unit the worker meters time by: organisation, scope value or endpoint. */
+        public string $fairnessKey,
         public int $nextAttemptAt,
     ) {}
 }

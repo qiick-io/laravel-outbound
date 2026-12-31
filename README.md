@@ -157,6 +157,12 @@ The same applies to a custom `HostResolverContract`. The guard normalises
 each entry (a lowercased name without its trailing dot, a canonical IP) and
 takes the union with its own list, so a policy can never unblock a host.
 
+With private hosts allowed, the guard still refuses the metadata list, but
+other link-local addresses (`169.254.0.0/16`, `fe80::/10`) are reachable like
+any private host. If your platform serves anything sensitive on link-local
+addresses besides the listed metadata endpoints, add those hosts through a
+`MetadataPolicyContract`, or keep private hosts disallowed.
+
 ```php
 $this->app->instance(MetadataPolicyContract::class, new class implements MetadataPolicyContract
 {
@@ -206,7 +212,10 @@ default; when opted in, only 301/302/303 are allowed (body dropped) — cross-or
 Content-Type (when a body is kept) are forwarded. Caller query values apply to
 the first hop only. `OutboundRequest` refuses Host / X-Host / X-Original-Host and routing headers (`X-Forwarded-*`, `Forwarded`, `X-Original-URL`, `X-Rewrite-URL`). The
 client uses a private HTTP factory so shared `Http::globalOptions(['handler'])`
-cannot bypass the pin. Environment proxies are disabled so they cannot bypass
+cannot bypass the pin. Of the factory's `curl` options only TCP tuning
+(`CURLOPT_TCP_NODELAY`, `CURLOPT_TCP_KEEPALIVE`, `CURLOPT_TCP_KEEPIDLE`,
+`CURLOPT_TCP_KEEPINTVL`) is kept; the client's redirect, protocol, pinning,
+timeout, proxy and TLS settings always win. Environment proxies are disabled so they cannot bypass
 CONNECT_TO. The container client takes its timeout caps, response size limit
 and total redirect deadline from `outbound.http.*` config. Calls can only
 narrow those limits.
@@ -318,8 +327,8 @@ A replacement owner keeps its lock if the previous owner releases after
 expiry. A store failure throws `WebhookIdStoreFailedException`.
 
 The signer, verifier and `WebhookMessage` require a non-empty `webhook-id`
-of visible ASCII characters (0x21–0x7E), excluding the `.` field separator.
-`WebhookMessage` limits the stored `event_id` to 191 bytes and requires the
+of at most 191 bytes (the stored `event_id`) of visible ASCII characters
+(0x21–0x7E), excluding the `.` field separator. `WebhookMessage` requires the
 event type to be at most 191 bytes of
 dot-separated segments of letters, digits and underscores (`invoice.paid`,
 Standard Webhooks "Event types").
@@ -407,8 +416,7 @@ type (or to `*`), with the exact body every attempt signs. It throws
 `WebhookException` before storing a body above `outbound.webhooks.max_payload_bytes`.
 Dispatching the same message again creates nothing. `outbound:work-deliveries` takes up to `--limit`
 (50) due deliveries, and with `--max-seconds` starts no attempt once that
-long has passed (an attempt on the wire finishes, so a run can overrun by one
-send); it leases each delivery on its own right before its send, signs
+long has passed; it leases each delivery on its own right before its send, signs
 each attempt with the endpoint's signing set
 and a fresh `webhook-timestamp`, and POSTs it through `PinnedHttpClient`
 only: SSRF guard, pinned address, no proxy but the configured egress proxy, never a redirect. Retries are
@@ -416,17 +424,38 @@ driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
 
 The schedule above uses `withoutOverlapping()` to run a single delivery
-worker, also across servers when the scheduler hosts share a cache. Before
-each send, it picks the organisation that has used the least worker time in
-the current run, with ties going to the oldest due delivery. Every attempt
-counts toward that time. A timed-out endpoint waits until the next run.
-Use `--limit` to set the maximum attempts per run. In a shared run bounded
-by `--max-seconds`, a send can use up to the time remaining, capped at half
-the run budget while another organisation has due work.
+worker, also across servers when the scheduler hosts share a cache. The
+worker shares its time between units: the organisation of an endpoint, else
+its value of `outbound.webhooks.scope_column`, else the user in its
+`created_by`, else the endpoint itself. Before each send, it picks the unit
+that has used the least worker time, with ties going to the oldest due
+delivery. Every attempt counts toward that time, which the
+`webhook_worker_time` table carries from run to run with a ten-minute
+half-life, so a unit whose sends were slow waits behind the others in later
+runs too. A timed-out endpoint waits until the next run; the other endpoints
+of its unit go on. A run takes due deliveries in batches of one per free slot and
+takes the next batch as soon as a unit that has used less time has run out
+of candidates, until the budget, `--limit` (the maximum attempts per run) or
+the due work runs out.
 
-The worker measures time by organisation ID. Deployments where a
-single account can manage several organisations should account for their
-combined delivery load when setting worker capacity.
+When several units have due work in a run bounded by `--max-seconds`, each
+send may use a sixth of the budget (10 s of the 60 s above), capped by the
+webhook timeout and at least the connect timeout (within the budget), and no
+send starts with less than that left: the run ends a little early instead of
+cutting a send short. A run with one unit lets its last send finish, so it can
+overrun the budget by one send. For the full 15-second timeout in shared runs,
+use `--max-seconds=90` or more.
+
+A unit that answers slowly still gets turns, only fewer, and every unit gets
+an equal share when all of them have more due work than the worker can send.
+Sends are one at a time, so a new event can wait up to one share (10 s under
+`--max-seconds=60`) behind a slow send of another unit.
+Set `organisation_id`, a scope value or `created_by` on every endpoint: an
+endpoint with none of them is a unit of its own, so whoever can create many
+such endpoints gets many shares. Deployments where a single account can
+manage many organisations should account for their combined delivery load
+when setting worker capacity, for example by running more workers or a
+shorter `outbound.webhooks.timeout_seconds`.
 
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts") covers address resolution and transport. Application
@@ -728,7 +757,8 @@ person as subject is exported in full. A record they only created or acted on
 for somebody else is reference-only: `type`, `public_id`, `action` and `at`,
 with no other person's data. Person-configured secrets appear only as presence
 rows with `value: null` and `secret: true`; internal signing material and
-receiver response headers are omitted, and no secret value is exported. The
+receiver response headers, the receiver's request id (`receiver_request_id`)
+and the pinned address are omitted, and no secret value is exported. The
 export reads no cache and has no cleanup side effects. A product calls it from
 its export orchestrator next to the eraser.
 
@@ -774,7 +804,7 @@ to read its `WebhookDeliveryAttempt` rows.
 
 ## Webhook tables
 
-The package owns six tables with fixed, standard names (the names are not
+The package owns seven tables with fixed, standard names (the names are not
 configurable):
 
 | Table | One row per |
@@ -785,6 +815,7 @@ configurable):
 | `webhook_deliveries` | endpoint and event, with the retry state and the encrypted body |
 | `webhook_delivery_attempts` | HTTP attempt, append-only |
 | `webhook_encryption_conversions` | encryption format this database has finished converting to |
+| `webhook_worker_time` | organisation, scope value or endpoint, with the delivery worker's time account |
 
 They are mandatory, so the service provider loads the migrations itself:
 `php artisan migrate` creates them. A product that wants the files in its own

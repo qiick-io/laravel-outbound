@@ -302,7 +302,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 
 ## Tables
 
-`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, `webhook_encryption_conversions`, with the columns of their `create_` migrations in `database/migrations/`.
+`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, `webhook_encryption_conversions`, `webhook_worker_time`, with the columns of their `create_` migrations in `database/migrations/`.
 
 | Field | Contract |
 | --- | --- |
@@ -315,6 +315,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 | `webhook_endpoints.verified_at`, `webhook_delivery_attempts.pinned_address` | Reserved for endpoint verification and transport diagnostics, respectively. |
 | `webhook_subscriptions.filter` | Reserved for payload filters. `dispatch()` does not read it: a subscription with a filter still receives every event of its type. |
 | `webhook_encryption_conversions` | Internal: one row per `format` (`v2`) whose conversion is complete, with `completed_at`. Do not write to it. |
+| `webhook_worker_time` | Internal: the delivery worker's decaying time account per unit, keyed by a SHA-256 hash of the organisation, scope value or endpoint. Do not write to it. |
 | Every date column | `dateTime`, including `created_at`, `updated_at`, `deleted_at` and `attempted_at` (millisecond precision); PHP writes UTC. `created_at` and `updated_at` are explicit non-null columns with no database default; `deleted_at` stays nullable for soft deletes. |
 
 `created_by`, `triggered_by`, `next_attempt_triggered_by` and `claimed_triggered_by` are nullable unsigned bigint columns. A configured `outbound.webhooks.users_table` adds foreign keys to that table's bigint `id`. A product with non-bigint user ids sets the key to null or empty and leaves these columns null. `redeliver()` accepts an integer initiator and `UserPublicIdResolverContract::publicId()` accepts an integer user id, so the package cannot record a non-bigint initiator. The publish tags `outbound-config` and `outbound-migrations` are public too.
