@@ -173,7 +173,7 @@ it('reads the further endpoints of a unit in one query, each within its free slo
 
     DB::enableQueryLog();
     $counts = array_count_values(array_column(batch(10), 'endpointId'));
-    $deliveryReads = array_filter(DB::getQueryLog(), static fn (array $query): bool => str_starts_with($query['query'], 'select "id", "endpoint_id", "next_attempt_at"'));
+    $deliveryReads = array_filter(DB::getQueryLog(), static fn (array $query): bool => str_starts_with(str_replace(['"', '`'], '', $query['query']), 'select id, endpoint_id, next_attempt_at'));
     DB::disableQueryLog();
 
     // One read for the unit's first endpoint, one for all its others.
