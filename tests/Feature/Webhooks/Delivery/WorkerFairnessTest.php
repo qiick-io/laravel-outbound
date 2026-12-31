@@ -8,6 +8,7 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
@@ -17,6 +18,7 @@ use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Enums\WebhookRetryPresetEnum;
+use Qiick\Outbound\Events\WebhookDeliveredEvent;
 use Qiick\Outbound\Http\OutboundHttpLimits;
 use Qiick\Outbound\Http\PinnedHttpClient;
 use Qiick\Outbound\Models\WebhookDelivery;
@@ -346,4 +348,26 @@ it('weighs worker time from earlier runs the same as time used in this run', fun
     // Three one-second sends stay below the nine seconds the slow organisation used before.
     expect(array_map(static fn ($request): string => $request->getHeaderLine('webhook-id'), $this->transfer->requests))
         ->toBe(['msg_busy_1', 'msg_busy_2', 'msg_busy_3', 'msg_slow']);
+});
+
+it('treats a run as shared once it has seen two units, also across batches', function (): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $first = (string) Str::uuid();
+    $second = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $first, 'url' => 'https://healthy.example.com/first'], 'invoice.voided');
+    fairnessEndpoint(['organisation_id' => $second, 'url' => 'https://silent.example.com/second'], 'invoice.paid');
+    $coordinator->dispatch(fairnessMessage('msg_first', 'invoice.voided'), organisationId: $first);
+    $coordinator->dispatch(fairnessMessage('msg_second'), organisationId: $second);
+    WebhookDelivery::query()->where('event_id', 'msg_second')->update(['next_attempt_at' => '2026-11-23 10:00:30']);
+
+    // The second organisation's delivery becomes due during the first send,
+    // so the run's second batch holds only that organisation.
+    Event::listen(WebhookDeliveredEvent::class, static function (): void {
+        CarbonImmutable::setTestNow(CarbonImmutable::now()->addMinute());
+    });
+
+    // The first send had the run to itself; the second gets the shared share.
+    expect($worker->work(200, 60))->toBe(2)
+        ->and(array_column($this->transfer->transportOptions, 'timeout'))->toEqual([15, 10]);
 });

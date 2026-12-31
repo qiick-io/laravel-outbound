@@ -207,6 +207,7 @@ final class WebhookDeliveryCoordinator
         $timedOutEndpoints = [];
         $attemptedDeliveries = [];
         $sendBudget = null;
+        $seenUnits = [];
 
         // A batch holds at most one turn per free slot, so it is refilled
         // until the budget, the limit or the due work runs out. An endpoint
@@ -226,7 +227,10 @@ final class WebhookDeliveryCoordinator
             // behind the others.
             $workerTime = $this->store->workerTimeOf(array_keys($candidatesByOrganisation), CarbonImmutable::now('UTC'));
 
-            if ($maxSeconds !== null && count($candidatesByOrganisation) > 1) {
+            // A run is shared once it has seen two units, in one batch or across batches.
+            $seenUnits += $candidatesByOrganisation;
+
+            if ($maxSeconds !== null && count($seenUnits) > 1) {
                 $sendBudget ??= $this->sharedSendBudget($maxSeconds);
             }
 
@@ -275,6 +279,8 @@ final class WebhookDeliveryCoordinator
                 }
 
                 $timeUsed += $this->nanoseconds() - $startedAt;
+                // A failed write ends the run with the exception: the attempt
+                // is already recorded, and the next scheduled run goes on.
                 $this->store->recordWorkerTime($organisationKey, intdiv($timeUsed, self::NANOSECONDS_PER_MILLISECOND), CarbonImmutable::now('UTC'));
 
                 if ($attemptCount === $limit) {
