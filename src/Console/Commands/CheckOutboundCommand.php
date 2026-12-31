@@ -215,6 +215,12 @@ final class CheckOutboundCommand extends Command
             $problems[] = 'database: table '.DatabaseDeliveryStore::WORKER_TIME_TABLE.' is missing (run the migrations).';
         }
 
+        // Added after the RC: without them the worker sends nothing.
+        if (Schema::connection($endpoint->getConnectionName())->hasTable($endpoint->getTable())
+            && ! Schema::connection($endpoint->getConnectionName())->hasColumns($endpoint->getTable(), ['slow_strikes', 'paused_until'])) {
+            $problems[] = "database: columns {$endpoint->getTable()}.slow_strikes and paused_until are missing (run the migrations).";
+        }
+
         $usersTable = $this->laravel->make('config')->get('outbound.webhooks.users_table');
 
         // Null or empty: the migrations create no users foreign keys.

@@ -1830,11 +1830,12 @@ it('meters organisations even when several of their endpoints time out', functio
         ->and($elapsedNanoseconds)->toBeLessThanOrEqual(60_000_000_000);
 })->with([
     // Each timeout uses its 10-second share of the 60-second run; after one,
-    // the organisation's other endpoints wait for the next batch.
+    // the organisation's other endpoints wait for the next batch, which comes
+    // at once because the batch held only slow-lane work.
     'one endpoint' => [1, false, [0], 30_000_000_000],
-    'five endpoints' => [5, false, [0, 30_000_000_000, 40_000_000_000, 50_000_000_000], 30_000_000_000],
-    'ten endpoints' => [10, false, [0, 30_000_000_000, 40_000_000_000, 50_000_000_000], 30_000_000_000],
-    'a fast first turn' => [5, true, [2_000_000_000, 31_000_000_000, 41_000_000_000], 31_000_000_000],
+    'five endpoints' => [5, false, [0, 20_000_000_000, 40_000_000_000, 50_000_000_000], 40_000_000_000],
+    'ten endpoints' => [10, false, [0, 20_000_000_000, 40_000_000_000, 50_000_000_000], 40_000_000_000],
+    'a fast first turn' => [5, true, [2_000_000_000, 22_000_000_000, 41_000_000_000], 41_000_000_000],
 ]);
 
 it('charges near-deadline successes and errors the same worker time', function (int $slowStatus, int $healthyDuration, int $firstHealthyTurns, int $secondHealthyTurns, int $expectedHealthyDeliveries): void {
@@ -1928,7 +1929,13 @@ it('leaves other due deliveries at a timed-out endpoint for a later run', functi
     expect(coordinator()->work(10))->toBe(2)
         ->and($timedOutEndpoint->deliveries()->where('event_id', 'msg_second')->sole()->attempts_count)->toBe(0)
         ->and($healthyEndpoint->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
-        ->and(coordinator()->work(10))->toBe(1)
+        // Paused for 30 seconds after the timeout.
+        ->and(coordinator()->work(10))->toBe(0);
+
+    CarbonImmutable::setTestNow(CarbonImmutable::now()->addSeconds(30));
+
+    // The second delivery, and the first one's retry.
+    expect(coordinator()->work(10))->toBe(2)
         ->and($timedOutEndpoint->deliveries()->where('event_id', 'msg_second')->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 

@@ -409,6 +409,12 @@ Schedule::command('outbound:work-deliveries --limit=200 --max-seconds=60')
     ->everyFiveSeconds()
     ->withoutOverlapping(5)
     ->runInBackground();
+
+// Optional second worker: never sends to slow-lane endpoints (see below).
+Schedule::command('outbound:work-deliveries --limit=200 --max-seconds=60 --skip-slow')
+    ->everyFiveSeconds()
+    ->withoutOverlapping(5)
+    ->runInBackground();
 ```
 
 `dispatch()` stores one pending delivery per active endpoint subscribed to the
@@ -423,17 +429,18 @@ only: SSRF guard, pinned address, no proxy but the configured egress proxy, neve
 driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
 
-The schedule above uses `withoutOverlapping()` to run a single delivery
-worker, also across servers when the scheduler hosts share a cache. The
+Each schedule entry uses `withoutOverlapping()` to run one worker of its
+kind, also across servers when the scheduler hosts share a cache; the two
+command lines have separate locks. The
 worker shares its time between units: the organisation of an endpoint, else
 its value of `outbound.webhooks.scope_column`, else the user in its
-`created_by`, else the endpoint itself. Before each send, it picks the unit
+`created_by`, else one unit shared by all endpoints with none of them.
+Before each send, it picks the unit
 that has used the least worker time, with ties going to the oldest due
 delivery. Every attempt counts toward that time, which the
-`webhook_worker_time` table carries from run to run with a ten-minute
-half-life, so a unit whose sends were slow waits behind the others in later
-runs too. A timed-out endpoint waits until the next run; the other endpoints
-of its unit go on. A run takes due deliveries in batches of one per free slot and
+`webhook_worker_time` table adds up per ten-minute window across runs and
+workers, so a unit whose sends were slow waits behind the others in later
+runs too. A run takes due deliveries in batches of one per free slot and
 takes the next batch as soon as a unit that has used less time has run out
 of candidates, until the budget, `--limit` (the maximum attempts per run) or
 the due work runs out.
@@ -446,13 +453,33 @@ cutting a send short. A run with one unit lets its last send finish, so it can
 overrun the budget by one send. For the full 15-second timeout in shared runs,
 use `--max-seconds=90` or more.
 
+Endpoints that answer slowly are kept from holding the worker:
+
+- **Pause:** a timed-out endpoint (or one whose address took 2 s or more to
+  resolve) is not tried again for 30 s, doubling with each strike up to
+  32 min. Its deliveries stay due and keep their attempts; the other
+  endpoints of its unit go on. Re-enabling the endpoint clears its standing,
+  and a manual redelivery ends the pause.
+- **Slow lane:** an attempt that took 2 s or more, whatever its outcome,
+  strikes the endpoint; strikes lapse one an hour, and a fast answer does not
+  clear them. An endpoint with a strike, or with no success yet, is in the
+  slow lane. While other work is due, healthy work goes first for four times
+  as long as the previous slow-lane send took, so slow-lane sends take at
+  most about a fifth of the worker's time, across workers and runs. With no
+  other work due, the slow lane runs freely.
+- **`--skip-slow`:** the worker sends nothing to slow-lane endpoints. Run it
+  as a second worker (above) so an event for an endpoint in good standing
+  does not wait behind a slow send.
+
 A unit that answers slowly still gets turns, only fewer, and every unit gets
 an equal share when all of them have more due work than the worker can send.
-Sends are one at a time, so a new event can wait up to one share (10 s under
-`--max-seconds=60`) behind a slow send of another unit.
-Set `organisation_id`, a scope value or `created_by` on every endpoint: an
-endpoint with none of them is a unit of its own, so whoever can create many
-such endpoints gets many shares. Deployments where a single account can
+Sends are one at a time, so on a single worker a new event can still wait up
+to one share (10 s under `--max-seconds=60`) behind a slow send, for example
+the first slow answer of an endpoint in good standing. The `--skip-slow`
+worker or a shorter `outbound.webhooks.timeout_seconds` lowers that wait.
+Set `organisation_id`, a scope value or `created_by` on every endpoint:
+endpoints with none of them share one unit, so their deliveries take turns
+by due time between themselves rather than by a share each. Deployments where a single account can
 manage many organisations should account for their combined delivery load
 when setting worker capacity, for example by running more workers or a
 shorter `outbound.webhooks.timeout_seconds`.
@@ -490,8 +517,8 @@ shorter `outbound.webhooks.timeout_seconds`.
   result cannot change that delivery. A crash before the sender
   records the receiver's response can still cause another attempt with the same
   webhook ID. Each batch uses the free slots at each endpoint. An endpoint with all
-  slots leased, with concurrency set to zero, or that timed out on its previous
-  turn in this run leaves room for other endpoints.
+  slots leased, with concurrency set to zero, or paused after a timeout
+  leaves room for other endpoints.
 - **Throttle:** an endpoint's `rate_limit_per_minute`
   (null or 0: no limit; set by the product's code, not mass-assignable)
   caps the attempts started for it in a fixed one-minute window; a delivery
