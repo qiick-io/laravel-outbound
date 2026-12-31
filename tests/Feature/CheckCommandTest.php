@@ -13,9 +13,14 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
+use Qiick\Outbound\Ssrf\DnsProcessFunctionsFake;
+use Qiick\Outbound\Testing\FakeHostResolver;
+
+require_once __DIR__.'/../Support/DnsProcessFunctions.php';
 
 /*
  * Fleet convention F2: `outbound:check` validates what the boot cannot (the
@@ -437,3 +442,19 @@ it('warns when nothing on the schedule sends the deliveries', function (bool $is
     $isScheduled ? $check->doesntExpectOutputToContain($warning) : $check->expectsOutputToContain($warning);
     $check->assertSuccessful();
 })->with(['unscheduled' => false, 'scheduled' => true]);
+
+it('fails when the default resolver cannot start its lookup helper', function (bool $hasOwnResolver): void {
+    if ($hasOwnResolver) {
+        $this->app->instance(HostResolverContract::class, new FakeHostResolver);
+    }
+
+    DnsProcessFunctionsFake::during([
+        'Qiick\\Outbound\\Ssrf\\function_exists' => static fn (string $function): bool => $function !== 'proc_open',
+    ], function () use ($hasOwnResolver): void {
+        $check = $this->artisan('outbound:check');
+
+        $hasOwnResolver
+            ? $check->assertSuccessful()->run()
+            : $check->expectsOutput('php: proc_open is disabled, so no webhook is sent to a host name. Remove it from disable_functions for the delivery workers.')->assertFailed()->run();
+    });
+})->with([false, true]);

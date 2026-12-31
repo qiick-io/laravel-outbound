@@ -30,6 +30,11 @@ final class DnsProcessFunctionsFake
     }
 }
 
+function function_exists(string $function): bool
+{
+    return (DnsProcessFunctionsFake::$calls[__FUNCTION__] ?? \function_exists(...))($function);
+}
+
 function tmpfile(): mixed
 {
     return (DnsProcessFunctionsFake::$calls[__FUNCTION__] ?? \tmpfile(...))();
