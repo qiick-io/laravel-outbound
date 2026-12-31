@@ -59,6 +59,33 @@ Webhook delivery ordering changes:
   timeout, and no send starts with less than that left. A receiver that
   needs more than 10 seconds under `--max-seconds=60` now times out in such
   runs; use `--max-seconds=90` or more to keep the 15-second timeout.
+- `outbound:prune-deliveries` also deletes worker time accounts idle for
+  100 minutes (ten half-lives).
+
+Other changes:
+
+- **Endpoint headers.** A delivery no longer sends an endpoint's own
+  `Content-Length`, `Transfer-Encoding`, `Connection`, `Expect`, `TE`,
+  `Upgrade` or `Proxy-Authorization` header, as it already ignored
+  `webhook-*` and `Content-Type`. The stored headers stay as they are.
+- **Webhook ids.** `StandardWebhookVerifier::verify()` and
+  `StandardWebhookSigner::sign()` refuse a `webhook-id` over 191 bytes, the
+  limit `WebhookMessage` already applied, with the same message.
+- **Export.** `OutboundExporter` no longer exports `receiver_request_id` and
+  `pinned_address` of delivery attempts: they are the receiver's and the
+  transport's operational data, not the person's. The eraser still clears
+  `receiver_request_id`. An export orchestrator or a fixture that expects
+  these keys must drop them.
+- **Injected HTTP factories.** `PinnedHttpClient` keeps only TCP tuning from
+  the `curl` options of the HTTP factory it is given (`CURLOPT_TCP_NODELAY`,
+  `CURLOPT_TCP_KEEPALIVE`, `CURLOPT_TCP_KEEPIDLE`, `CURLOPT_TCP_KEEPINTVL`).
+  Any other curl option, such as `CURLOPT_RESOLVE`, `CURLOPT_FOLLOWLOCATION`,
+  `CURLOPT_PROTOCOLS`, `CURLOPT_TIMEOUT_MS`, `CURLOPT_PROXY` or
+  `CURLOPT_SSL_VERIFYPEER`, is dropped: redirects, protocols, pinning,
+  timeouts, proxy and TLS verification are always the client's. Set limits
+  through `outbound.http.*` and `HttpRequestOptions`, and the proxy through
+  the egress proxy setting. If you relied on another curl option, tell us
+  which one and why.
 
 ## To 1.0.0-rc.8
 

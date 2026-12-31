@@ -58,6 +58,9 @@ final class DatabaseDeliveryStore
     /** Worker time a unit used counts half as much after ten minutes. */
     private const WORKER_TIME_HALF_LIFE_SECONDS = 600;
 
+    /** Half-lives after which an idle account is deleted. */
+    private const WORKER_TIME_IDLE_HALF_LIVES = 10;
+
     private ?bool $hasNumericScopeColumn = null;
 
     /**
@@ -365,6 +368,17 @@ final class DatabaseDeliveryStore
         }
 
         return $workerTime;
+    }
+
+    /**
+     * Delete accounts idle for ten half-lives: under a thousandth of their
+     * time is left, so the unit starts as if it had none.
+     */
+    public function deleteIdleWorkerTime(CarbonImmutable $now): int
+    {
+        return (new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)
+            ->where('measured_at', '<', $now->subSeconds(self::WORKER_TIME_IDLE_HALF_LIVES * self::WORKER_TIME_HALF_LIFE_SECONDS)->format('Y-m-d H:i:s'))
+            ->delete();
     }
 
     /**

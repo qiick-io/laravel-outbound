@@ -218,7 +218,9 @@ it('exports attempts triggered by the person and attempts of deliveries about th
     expect($theirRow['attempt'])->toBe(1)
         ->and($theirRow['status'])->toBe('delivered')
         ->and($theirRow['http_status'])->toBe(200)
-        ->and($theirRow['receiver_request_id'])->toBe('receiver-request-one')
+        // The receiver's request id and the pinned address are not exported.
+        ->and($theirRow)->not->toHaveKey('receiver_request_id')
+        ->and($theirRow)->not->toHaveKey('pinned_address')
         ->and($theirRow)->not->toHaveKey('response_headers')
         ->and($theirRow['signature_schemes'])->toBe('v1')
         ->and($theirRow['attempted_at'])->toBe('2026-11-30T12:00:01+00:00')
@@ -399,14 +401,12 @@ it('exports the full public row shape with scalar-normalised values', function (
         'webhook_timestamp' => 1_795_702_800,
         'signature_schemes' => 'v1',
         'secret_public_ids' => ['sec_1'],
-        'pinned_address' => '203.0.113.10',
         'http_status' => 200,
         'error_code' => 'timeout',
         'error_message' => 'boom',
         'retry_after_seconds' => 30,
         'response_bytes' => 12,
         'duration_ms' => 34,
-        'receiver_request_id' => 'receiver-request-one',
         'trace_id' => str_repeat('a', 32),
         'attempted_at' => '2026-11-30T12:00:01+00:00',
         'next_attempt_at' => '2026-11-30T12:00:05+00:00',

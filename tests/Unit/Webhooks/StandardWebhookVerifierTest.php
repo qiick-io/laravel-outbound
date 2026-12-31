@@ -341,6 +341,17 @@ it('refuses an empty webhook id', function (): void {
         ->toThrow(WebhookException::class, 'Webhook id must not be empty.');
 });
 
+it('refuses a webhook id over 191 bytes before any signature work, and accepts 191', function (): void {
+    $secret = WebhookSecret::generate(24);
+    $now = new DateTimeImmutable('@1');
+    $signed = (new StandardWebhookSigner)->sign(str_repeat('a', 191), 1, '{}', [$secret]);
+
+    expect(fn () => swVerifier()->verify('{}', str_repeat('a', 192), '1', 'v1,'.base64_encode('x'), [$secret], $now, 'test-scope'))
+        ->toThrow(WebhookException::class, 'Webhook id must be at most 191 bytes.')
+        ->and(swVerifier()->verify('{}', str_repeat('a', 191), '1', $signed->headers['webhook-signature'], [$secret], $now, 'test-scope'))
+        ->toBeInstanceOf(WebhookIdClaim::class);
+});
+
 it('refuses a malformed base64 token even when a later signature is valid', function (): void {
     $secret = WebhookSecret::parse(OfficialVectors::SIGN_SECRET);
     $now = new DateTimeImmutable('@'.OfficialVectors::SIGN_TIMESTAMP);

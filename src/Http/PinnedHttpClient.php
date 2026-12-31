@@ -37,7 +37,8 @@ use RuntimeException;
  * PendingRequest. The client uses the injected HttpFactory only (apps should
  * bind a private Factory, not the shared Http facade factory). Transport
  * settings are re-applied by wrapping the curl handler; any caller/global
- * `handler` option is stripped.
+ * `handler` option is stripped, and of the factory's curl options only TCP
+ * tuning ({@see keptCurlOptions()}) is kept.
  *
  * @api
  */
@@ -500,8 +501,13 @@ final class PinnedHttpClient
             $requestOptions['timeout'] = $timeoutSeconds;
             $requestOptions['connect_timeout'] = $connectTimeoutSeconds;
 
-            $curl = is_array($requestOptions['curl'] ?? null) ? $requestOptions['curl'] : [];
-            unset($curl[CURLOPT_PROXY], $curl[CURLOPT_NOPROXY], $curl[CURLOPT_HTTPPROXYTUNNEL]);
+            // Curl options from the injected factory override Guzzle's own
+            // (redirects, protocols, resolving, timeouts, proxy, TLS), so only
+            // the TCP tuning options pass; the package sets everything else.
+            $curl = array_intersect_key(
+                is_array($requestOptions['curl'] ?? null) ? $requestOptions['curl'] : [],
+                array_flip(self::keptCurlOptions()),
+            );
             $curl[CURLOPT_CONNECT_TO] = [$destination->curlConnectToEntry];
 
             if ($this->egressProxy !== null) {
@@ -704,6 +710,17 @@ final class PinnedHttpClient
     private static function fallbackLimits(): array
     {
         return ['timeoutSeconds' => 5, 'connectTimeoutSeconds' => 3, 'maxResponseBytes' => 1_048_576];
+    }
+
+    /**
+     * The curl options an injected factory may set: TCP tuning that cannot
+     * change where, how long or over what a request goes.
+     *
+     * @return list<int>
+     */
+    private static function keptCurlOptions(): array
+    {
+        return [CURLOPT_TCP_NODELAY, CURLOPT_TCP_KEEPALIVE, CURLOPT_TCP_KEEPIDLE, CURLOPT_TCP_KEEPINTVL];
     }
 
     /**

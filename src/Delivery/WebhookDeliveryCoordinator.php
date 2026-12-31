@@ -823,7 +823,11 @@ final class WebhookDeliveryCoordinator
             $endpoint->headers ?? [],
             static fn (string $headerName): bool => ! in_array(
                 strtolower($headerName),
-                ['webhook-id', 'webhook-timestamp', 'webhook-signature', 'content-type'],
+                [
+                    'webhook-id', 'webhook-timestamp', 'webhook-signature', 'content-type',
+                    // Framing and hop-by-hop headers belong to the transport.
+                    'content-length', 'transfer-encoding', 'connection', 'expect', 'te', 'upgrade', 'proxy-authorization',
+                ],
                 true,
             ),
             ARRAY_FILTER_USE_KEY,

@@ -157,6 +157,12 @@ The same applies to a custom `HostResolverContract`. The guard normalises
 each entry (a lowercased name without its trailing dot, a canonical IP) and
 takes the union with its own list, so a policy can never unblock a host.
 
+With private hosts allowed, the guard still refuses the metadata list, but
+other link-local addresses (`169.254.0.0/16`, `fe80::/10`) are reachable like
+any private host. If your platform serves anything sensitive on link-local
+addresses besides the listed metadata endpoints, add those hosts through a
+`MetadataPolicyContract`, or keep private hosts disallowed.
+
 ```php
 $this->app->instance(MetadataPolicyContract::class, new class implements MetadataPolicyContract
 {
@@ -206,7 +212,10 @@ default; when opted in, only 301/302/303 are allowed (body dropped) — cross-or
 Content-Type (when a body is kept) are forwarded. Caller query values apply to
 the first hop only. `OutboundRequest` refuses Host / X-Host / X-Original-Host and routing headers (`X-Forwarded-*`, `Forwarded`, `X-Original-URL`, `X-Rewrite-URL`). The
 client uses a private HTTP factory so shared `Http::globalOptions(['handler'])`
-cannot bypass the pin. Environment proxies are disabled so they cannot bypass
+cannot bypass the pin. Of the factory's `curl` options only TCP tuning
+(`CURLOPT_TCP_NODELAY`, `CURLOPT_TCP_KEEPALIVE`, `CURLOPT_TCP_KEEPIDLE`,
+`CURLOPT_TCP_KEEPINTVL`) is kept; the client's redirect, protocol, pinning,
+timeout, proxy and TLS settings always win. Environment proxies are disabled so they cannot bypass
 CONNECT_TO. The container client takes its timeout caps, response size limit
 and total redirect deadline from `outbound.http.*` config. Calls can only
 narrow those limits.
@@ -318,8 +327,8 @@ A replacement owner keeps its lock if the previous owner releases after
 expiry. A store failure throws `WebhookIdStoreFailedException`.
 
 The signer, verifier and `WebhookMessage` require a non-empty `webhook-id`
-of visible ASCII characters (0x21–0x7E), excluding the `.` field separator.
-`WebhookMessage` limits the stored `event_id` to 191 bytes and requires the
+of at most 191 bytes (the stored `event_id`) of visible ASCII characters
+(0x21–0x7E), excluding the `.` field separator. `WebhookMessage` requires the
 event type to be at most 191 bytes of
 dot-separated segments of letters, digits and underscores (`invoice.paid`,
 Standard Webhooks "Event types").
@@ -737,7 +746,8 @@ person as subject is exported in full. A record they only created or acted on
 for somebody else is reference-only: `type`, `public_id`, `action` and `at`,
 with no other person's data. Person-configured secrets appear only as presence
 rows with `value: null` and `secret: true`; internal signing material and
-receiver response headers are omitted, and no secret value is exported. The
+receiver response headers, the receiver's request id (`receiver_request_id`)
+and the pinned address are omitted, and no secret value is exported. The
 export reads no cache and has no cleanup side effects. A product calls it from
 its export orchestrator next to the eraser.
 

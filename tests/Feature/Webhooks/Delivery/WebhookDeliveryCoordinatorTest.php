@@ -463,6 +463,13 @@ it('signs the stored body with every signing secret and posts it through the pin
         'WEBHOOK-TIMESTAMP' => '1',
         'Webhook-Signature' => 'forged',
         'content-type' => 'text/plain',
+        'Content-Length' => '1',
+        'Transfer-Encoding' => 'chunked',
+        'Connection' => 'close',
+        'Expect' => '100-continue',
+        'TE' => 'trailers',
+        'Upgrade' => 'h2c',
+        'Proxy-Authorization' => 'Basic Zm9vOmJhcg==',
     ]]);
     $oldSecret = $endpoint->secrets()->sole();
     $newSecret = app(SecretRotator::class)->rotate($endpoint);
@@ -492,6 +499,8 @@ it('signs the stored body with every signing secret and posts it through the pin
         ->and($request->getHeader('webhook-signature'))->toHaveCount(1)
         ->and($request->getHeaderLine('content-type'))->toBe('application/json')
         ->and($request->getHeaderLine('x-tenant'))->toBe('acme')
+        ->and($request->getHeader('content-length'))->toBe([(string) strlen($rawBody)])
+        ->and(array_filter(['transfer-encoding', 'connection', 'expect', 'te', 'upgrade', 'proxy-authorization'], $request->hasHeader(...)))->toBe([])
         ->and($this->transfer->transportOptions[0]['curl'][CURLOPT_CONNECT_TO])->toBe(['::93.184.216.34:443'])
         ->and($this->transfer->transportOptions[0]['allow_redirects'])->toBeFalse()
         ->and(fn () => $verify((string) $oldSecret->secret))->not->toThrow(Throwable::class)

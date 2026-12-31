@@ -7,6 +7,7 @@ use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
@@ -202,4 +203,19 @@ it('caps each send of a shared run at a sixth of the budget and starts none it c
         ->and($this->elapsedNanoseconds)->toBe(54_000_000_000)
         ->and(WebhookDeliveryAttempt::query()->where('error_code', 'timeout')->count())->toBe(0)
         ->and($this->longestSendNanoseconds)->toBeLessThanOrEqual(10_000_000_000);
+});
+
+it('prunes worker time accounts idle for ten half-lives, and keeps them in a dry run', function (): void {
+    $store = app(DatabaseDeliveryStore::class);
+    $store->recordWorkerTime('organisation:idle', 8_000, CarbonImmutable::now()->subMinutes(101));
+    $store->recordWorkerTime('organisation:recent', 8_000, CarbonImmutable::now()->subMinutes(99));
+
+    $this->artisan('outbound:prune-deliveries --dry-run')->assertSuccessful();
+    expect(DB::table('webhook_worker_time')->count())->toBe(2);
+
+    $this->artisan('outbound:prune-deliveries')
+        ->expectsOutput('Deleted 1 idle webhook worker time accounts.')
+        ->assertSuccessful();
+
+    expect(array_keys($store->workerTimeOf(['organisation:idle', 'organisation:recent'], CarbonImmutable::now())))->toBe(['organisation:recent']);
 });
