@@ -234,10 +234,12 @@ it('requires the delivery organisation index to lead with the organisation', fun
 it('fails on a missing webhook table, naming it', function (): void {
     Schema::drop('webhook_delivery_attempts');
     Schema::drop('webhook_encryption_conversions');
+    Schema::drop('webhook_worker_time');
 
     $this->artisan('outbound:check')
         ->expectsOutput('database: table webhook_delivery_attempts is missing (run the migrations).')
         ->expectsOutput('database: table webhook_encryption_conversions is missing (run the migrations).')
+        ->expectsOutput('database: table webhook_worker_time is missing (run the migrations).')
         ->assertFailed();
 })->group('schema-validation');
 

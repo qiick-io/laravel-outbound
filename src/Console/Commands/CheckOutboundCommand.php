@@ -211,6 +211,10 @@ final class CheckOutboundCommand extends Command
             $problems[] = 'database: table '.VersionedEncryptedCast::CONVERSIONS_TABLE.' is missing (run the migrations).';
         }
 
+        if (! Schema::connection($endpoint->getConnectionName())->hasTable(DatabaseDeliveryStore::WORKER_TIME_TABLE)) {
+            $problems[] = 'database: table '.DatabaseDeliveryStore::WORKER_TIME_TABLE.' is missing (run the migrations).';
+        }
+
         $usersTable = $this->laravel->make('config')->get('outbound.webhooks.users_table');
 
         // Null or empty: the migrations create no users foreign keys.

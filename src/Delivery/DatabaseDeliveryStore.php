@@ -52,6 +52,12 @@ final class DatabaseDeliveryStore
     /** Concurrency is stored in an unsigned small integer. */
     private const MAX_STORED_CONCURRENCY = 65_535;
 
+    /** The worker's time account per fairness unit. */
+    public const WORKER_TIME_TABLE = 'webhook_worker_time';
+
+    /** Worker time a unit used counts half as much after ten minutes. */
+    private const WORKER_TIME_HALF_LIFE_SECONDS = 600;
+
     private ?bool $hasNumericScopeColumn = null;
 
     /**
@@ -252,7 +258,9 @@ final class DatabaseDeliveryStore
                     ->orWhere('rate_window_started_at', '<=', $now->subMinute());
             })
             ->select('webhook_endpoints.*')
-            ->selectRaw('row_number() over (partition by organisation_id order by oldest_due_at, id) as organisation_turn');
+            // Endpoints without an organisation rank on their own, so none of
+            // them can crowd the others out of the batch.
+            ->selectRaw('row_number() over (partition by organisation_id, case when organisation_id is null then id end order by oldest_due_at, id) as organisation_turn');
 
         // Rotate first turns across runs as well, including runs with limit 1.
         // Consider endpoints whose backlog emptied on the previous turn.
@@ -288,7 +296,7 @@ final class DatabaseDeliveryStore
                 continue;
             }
 
-            $organisationKey = $endpoint->organisation_id ?? 'instance';
+            $organisationKey = $this->fairnessKeyOf($endpoint);
             $deliveriesByOrganisation[$organisationKey] ??= [];
             array_push($deliveriesByOrganisation[$organisationKey], ...$deliveries);
 
@@ -299,14 +307,14 @@ final class DatabaseDeliveryStore
 
         $candidatesByTurn = [];
 
-        foreach ($deliveriesByOrganisation as $deliveries) {
+        foreach ($deliveriesByOrganisation as $fairnessKey => $deliveries) {
             usort($deliveries, static fn (WebhookDelivery $first, WebhookDelivery $second): int => [$first->getRawOriginal('next_attempt_at'), $first->id] <=> [$second->getRawOriginal('next_attempt_at'), $second->id]);
 
             foreach ($deliveries as $turn => $delivery) {
                 $candidatesByTurn[$turn][] = new DeliveryCandidateData(
                     $delivery->id,
                     $delivery->endpoint_id,
-                    $delivery->organisation_id,
+                    (string) $fairnessKey,
                     $delivery->next_attempt_at?->getTimestamp() ?? $now->getTimestamp(),
                 );
             }
@@ -315,6 +323,64 @@ final class DatabaseDeliveryStore
         // Every organisation contributes in turn order, so each turn is
         // inserted after the preceding turn the first time we encounter it.
         return array_merge(...$candidatesByTurn);
+    }
+
+    /**
+     * The unit the worker shares its time by: the organisation, else the
+     * scope value, else the endpoint itself. Endpoints without an
+     * organisation never form one shared unit.
+     */
+    private function fairnessKeyOf(WebhookEndpoint $endpoint): string
+    {
+        if ($endpoint->organisation_id !== null) {
+            return 'organisation:'.$endpoint->organisation_id;
+        }
+
+        $scope = $this->scopeColumn === null ? null : $endpoint->getAttribute($this->scopeColumn);
+
+        return is_scalar($scope) ? 'scope:'.$scope : 'endpoint:'.$endpoint->id;
+    }
+
+    /**
+     * The decayed worker time of each unit, in milliseconds; a unit without
+     * an account has none.
+     *
+     * @param  list<string>  $fairnessKeys
+     * @return array<string, int>
+     */
+    public function workerTimeOf(array $fairnessKeys, CarbonImmutable $now): array
+    {
+        $hashedKeys = [];
+
+        foreach ($fairnessKeys as $fairnessKey) {
+            $hashedKeys[hash('sha256', $fairnessKey)] = $fairnessKey;
+        }
+
+        $workerTime = [];
+
+        foreach ((new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)->useWritePdo()->whereIn('fairness_key', array_keys($hashedKeys))->get() as $account) {
+            /** @var object{fairness_key: string, used_milliseconds: int|string, measured_at: string} $account */
+            $elapsedSeconds = max(0, $now->getTimestamp() - CarbonImmutable::parse($account->measured_at, 'UTC')->getTimestamp());
+            $workerTime[$hashedKeys[$account->fairness_key]] = (int) round((int) $account->used_milliseconds * 2 ** (-$elapsedSeconds / self::WORKER_TIME_HALF_LIFE_SECONDS));
+        }
+
+        return $workerTime;
+    }
+
+    /**
+     * Store a unit's worker time as of now.
+     *
+     * shortcut: parallel workers overwrite each other's total for the same
+     * unit (the last write wins), so the account can lag by one run's sends;
+     * keep it in SQL if accounts must add up exactly across workers.
+     */
+    public function recordWorkerTime(string $fairnessKey, int $usedMilliseconds, CarbonImmutable $now): void
+    {
+        (new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)->upsert(
+            ['fairness_key' => hash('sha256', $fairnessKey), 'used_milliseconds' => max(0, $usedMilliseconds), 'measured_at' => $now->format('Y-m-d H:i:s')],
+            ['fairness_key'],
+            ['used_milliseconds', 'measured_at'],
+        );
     }
 
     /**

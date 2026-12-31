@@ -39,6 +39,27 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
+## To the release after 1.0.0-rc.8
+
+Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. The
+new migration only creates the `webhook_worker_time` table; no existing table
+or row changes. Run `php artisan outbound:check` and restart the delivery
+workers once it passes. Until the table exists, `outbound:work-deliveries`
+fails.
+
+Webhook delivery ordering changes:
+
+- The worker's time account now carries across runs, so an organisation whose
+  sends were slow waits behind the others in later runs as well.
+- Endpoints without an organisation no longer share one account: each scope
+  value of `outbound.webhooks.scope_column` has its own, and an endpoint
+  without either has its own.
+- In a run bounded by `--max-seconds` that several of them share, each send
+  may use a sixth of the budget instead of half, still capped by the webhook
+  timeout, and no send starts with less than that left. A receiver that
+  needs more than 10 seconds under `--max-seconds=60` now times out in such
+  runs; use `--max-seconds=90` or more to keep the 15-second timeout.
+
 ## To 1.0.0-rc.8
 
 From `1.0.0-rc.7`, run `composer update qiick/laravel-outbound`. This

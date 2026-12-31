@@ -76,8 +76,8 @@ final class WebhookDeliveryCoordinator
 
     private const GONE_HTTP_STATUS = 410;
 
-    /** A single send leaves half the run budget available to other organisations. */
-    private const SHARED_SEND_BUDGET_DIVISOR = 2;
+    /** In a shared run, a single send may use at most a sixth of the run budget. */
+    private const SHARED_SEND_BUDGET_DIVISOR = 6;
 
     /**
      * @param  int  $timeoutSeconds  `outbound.webhooks.timeout_seconds` (15)
@@ -164,10 +164,15 @@ final class WebhookDeliveryCoordinator
     /**
      * Send one attempt for each of up to `$limit` due deliveries, and, with
      * `$maxSeconds`, start none once that long has passed since the run
-     * began: an attempt already on the wire finishes, so a run can overrun
-     * the budget by one send. Each turn goes to the organisation that has
-     * used the least worker time in this run, with ties going to the oldest
+     * began. Each turn goes to the unit (the organisation, else the scope
+     * value, else the endpoint) that has used the least worker time, counted
+     * across runs with a ten-minute half-life, with ties going to the oldest
      * due delivery. A timed-out endpoint waits until the next run.
+     *
+     * When several units share a run with `$maxSeconds`, each send may use a
+     * sixth of it (at most the webhook timeout), and no send starts with less
+     * than that left, so the run never overruns. A run of one unit lets its
+     * last send finish, so it can overrun the budget by one send.
      *
      * Each delivery is leased on its own, right before its send, for the
      * longest a send can take (the redirect-chain deadline) plus a minute: a
@@ -199,20 +204,28 @@ final class WebhookDeliveryCoordinator
         $candidatesByOrganisation = [];
 
         foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency) as $candidate) {
-            $candidatesByOrganisation[$candidate->organisationId ?? 'instance'][] = $candidate;
+            $candidatesByOrganisation[$candidate->fairnessKey][] = $candidate;
         }
 
-        // Sorting one head per organisation keeps all its other deliveries
-        // in due order while its position changes after each attempt.
+        // Each unit starts from the worker time it used in earlier runs, so
+        // a unit whose sends were slow last run waits behind the others.
+        $workerTime = $this->store->workerTimeOf(array_map('strval', array_keys($candidatesByOrganisation)), CarbonImmutable::now('UTC'));
+
+        // Sorting one head per unit keeps all its other deliveries in due
+        // order while its position changes after each attempt.
         /** @var SplMinHeap<array{int, int, int, string, int}> $turns */
         $turns = new SplMinHeap;
 
         foreach ($candidatesByOrganisation as $organisationKey => $deliveries) {
             $first = $deliveries[0];
-            $turns->insert([0, $first->nextAttemptAt, $first->deliveryId, $organisationKey, 0]);
+            $organisationKey = (string) $organisationKey;
+            $turns->insert([($workerTime[$organisationKey] ?? 0) * self::NANOSECONDS_PER_MILLISECOND, $first->nextAttemptAt, $first->deliveryId, $organisationKey, 0]);
         }
 
         $isSharedRun = count($candidatesByOrganisation) > 1;
+        $sendBudget = $isSharedRun && $maxSeconds !== null
+            ? min(intdiv($maxSeconds * self::NANOSECONDS_PER_SECOND, self::SHARED_SEND_BUDGET_DIVISOR), $this->timeoutSeconds * self::NANOSECONDS_PER_SECOND)
+            : null;
         $timedOutEndpoints = [];
 
         while (! $turns->isEmpty() && $attemptCount < $limit) {
@@ -226,10 +239,14 @@ final class WebhookDeliveryCoordinator
 
             $sendDeadline = null;
 
-            if ($isSharedRun && $maxSeconds !== null) {
-                $sendDeadline = (int) ($turns->isEmpty()
-                    ? $deadline
-                    : min($deadline, $startedAt + $maxSeconds * self::NANOSECONDS_PER_SECOND / self::SHARED_SEND_BUDGET_DIVISOR));
+            if ($sendBudget !== null) {
+                // A send cut short by the run's end would be recorded as the
+                // receiver's timeout: start none without its full share.
+                if ((int) $deadline - $startedAt < $sendBudget) {
+                    return $attemptCount;
+                }
+
+                $sendDeadline = $startedAt + $sendBudget;
             }
 
             try {
@@ -249,6 +266,12 @@ final class WebhookDeliveryCoordinator
             }
 
             $timeUsed += $this->nanoseconds() - $startedAt;
+
+            try {
+                $this->store->recordWorkerTime($organisationKey, intdiv($timeUsed, self::NANOSECONDS_PER_MILLISECOND), CarbonImmutable::now('UTC'));
+            } catch (Throwable $exception) {
+                $this->exceptionHandler->report($exception);
+            }
 
             while (($next = $candidatesByOrganisation[$organisationKey][++$position] ?? null) !== null) {
                 if (! isset($timedOutEndpoints[$next->endpointId])) {

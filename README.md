@@ -407,8 +407,7 @@ type (or to `*`), with the exact body every attempt signs. It throws
 `WebhookException` before storing a body above `outbound.webhooks.max_payload_bytes`.
 Dispatching the same message again creates nothing. `outbound:work-deliveries` takes up to `--limit`
 (50) due deliveries, and with `--max-seconds` starts no attempt once that
-long has passed (an attempt on the wire finishes, so a run can overrun by one
-send); it leases each delivery on its own right before its send, signs
+long has passed; it leases each delivery on its own right before its send, signs
 each attempt with the endpoint's signing set
 and a fresh `webhook-timestamp`, and POSTs it through `PinnedHttpClient`
 only: SSRF guard, pinned address, no proxy but the configured egress proxy, never a redirect. Retries are
@@ -416,17 +415,27 @@ driven by `next_attempt_at`, so the first retry is as punctual as the
 schedule above, and a retry 24 h away survives a queue loss.
 
 The schedule above uses `withoutOverlapping()` to run a single delivery
-worker, also across servers when the scheduler hosts share a cache. Before
-each send, it picks the organisation that has used the least worker time in
-the current run, with ties going to the oldest due delivery. Every attempt
-counts toward that time. A timed-out endpoint waits until the next run.
-Use `--limit` to set the maximum attempts per run. In a shared run bounded
-by `--max-seconds`, a send can use up to the time remaining, capped at half
-the run budget while another organisation has due work.
+worker, also across servers when the scheduler hosts share a cache. The
+worker shares its time between units: the organisation of an endpoint, else
+its value of `outbound.webhooks.scope_column`, else the endpoint itself.
+Before each send, it picks the unit that has used the least worker time, with
+ties going to the oldest due delivery. Every attempt counts toward that time,
+which the `webhook_worker_time` table carries from run to run with a
+ten-minute half-life, so a unit whose sends were slow waits behind the others
+in later runs too. A timed-out endpoint waits until the next run. Use
+`--limit` to set the maximum attempts per run.
 
-The worker measures time by organisation ID. Deployments where a
-single account can manage several organisations should account for their
-combined delivery load when setting worker capacity.
+When several units have due work in a run bounded by `--max-seconds`, each
+send may use a sixth of the budget (10 s of the 60 s above), capped by the
+webhook timeout, and no send starts with less than that left: the run ends a
+little early instead of cutting a send short. A run with one unit lets its
+last send finish, so it can overrun the budget by one send. For the full
+15-second timeout in shared runs, use `--max-seconds=90` or more.
+
+A unit that answers slowly still gets turns, only fewer. Deployments where a
+single account can manage many organisations should account for their
+combined delivery load when setting worker capacity, for example by running
+more workers or a shorter `outbound.webhooks.timeout_seconds`.
 
 - **Timeout:** `outbound.webhooks.timeout_seconds` (15 s, Standard Webhooks
   "Request timeouts") covers address resolution and transport. Application
@@ -774,7 +783,7 @@ to read its `WebhookDeliveryAttempt` rows.
 
 ## Webhook tables
 
-The package owns six tables with fixed, standard names (the names are not
+The package owns seven tables with fixed, standard names (the names are not
 configurable):
 
 | Table | One row per |
@@ -785,6 +794,7 @@ configurable):
 | `webhook_deliveries` | endpoint and event, with the retry state and the encrypted body |
 | `webhook_delivery_attempts` | HTTP attempt, append-only |
 | `webhook_encryption_conversions` | encryption format this database has finished converting to |
+| `webhook_worker_time` | organisation, scope value or endpoint, with the delivery worker's time account |
 
 They are mandatory, so the service provider loads the migrations itself:
 `php artisan migrate` creates them. A product that wants the files in its own
