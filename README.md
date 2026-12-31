@@ -115,8 +115,9 @@ keep the migration files in your application instead, read
 Run `php artisan outbound:check` in the deploy pipeline (fleet convention F2):
 it exits `1`, one line per problem, when the webhook tables or the
 configured users table are missing, when a webhook table still has the
-columns of an older beta, or when the cache cannot atomically
-release a webhook id claim by its owner. It also flags schedules
+columns of an older beta, when the cache cannot atomically
+release a webhook id claim by its owner, or when `proc_open` is disabled
+while the default resolver is in use (no webhook would reach a host name). It also flags schedules
 that still use the removed beta name `outbound:webhooks:work` or
 `outbound:webhooks:prune`, with the replacement. Active private-network
 and plain-HTTP exceptions appear as warnings, and so does a users table

@@ -100,6 +100,16 @@ final class DnsHostResolver implements HostResolverContract
     }
 
     /**
+     * Whether {@see resolveWithin()} can start its helper process.
+     *
+     * @internal For the deploy check.
+     */
+    public function canStartLookupHelper(): bool
+    {
+        return $this->hasCustomLookup || function_exists('proc_open');
+    }
+
+    /**
      * Keep output in a temporary file so large DNS answers cannot block on a
      * full pipe, and the parent never has to read from a running process.
      *

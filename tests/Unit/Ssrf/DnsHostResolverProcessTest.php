@@ -152,3 +152,14 @@ it('uses a supplied fallback lookup inside a deadline', function (): void {
         expect($resolver->resolveWithin('example.test', 1.0))->toBe(['93.184.216.34']);
     });
 });
+
+it('says whether the lookup helper can start, which a supplied lookup never needs', function (): void {
+    expect((new DnsHostResolver)->canStartLookupHelper())->toBeTrue();
+
+    DnsProcessFunctionsFake::during([
+        'Qiick\\Outbound\\Ssrf\\function_exists' => static fn (string $function): bool => $function !== 'proc_open',
+    ], function (): void {
+        expect((new DnsHostResolver)->canStartLookupHelper())->toBeFalse()
+            ->and((new DnsHostResolver(getHostByNameL: static fn (): array => []))->canStartLookupHelper())->toBeTrue();
+    });
+});

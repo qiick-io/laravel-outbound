@@ -10,6 +10,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Database\Schema\Builder;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
@@ -19,6 +20,7 @@ use Qiick\Outbound\Models\WebhookDeliveryAttempt;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Models\WebhookEndpointSecret;
 use Qiick\Outbound\Models\WebhookSubscription;
+use Qiick\Outbound\Ssrf\DnsHostResolver;
 use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
 use Qiick\Outbound\Webhooks\UnsupportedWebhookIdCacheStoreException;
 use Qiick\Outbound\Webhooks\WebhookIdClaim;
@@ -58,7 +60,7 @@ final class CheckOutboundCommand extends Command
 
         // A failed database-backed cache query can abort the current
         // transaction on PostgreSQL. Inspect the schema before the probe.
-        $problems = [...$this->tableProblems(), ...$this->scopeColumnProblems(), ...$this->legacyEncryptionProblems(), ...$this->scheduleProblems($schedule), ...$this->dedupeStoreProblems()];
+        $problems = [...$this->tableProblems(), ...$this->scopeColumnProblems(), ...$this->legacyEncryptionProblems(), ...$this->scheduleProblems($schedule), ...$this->lookupHelperProblems(), ...$this->dedupeStoreProblems()];
 
         foreach ($problems as $problem) {
             $this->error($problem);
@@ -107,6 +109,22 @@ final class CheckOutboundCommand extends Command
         }
 
         $this->warn('WARNING schedule: outbound:work-deliveries is not scheduled, so stored webhook deliveries are never sent. Schedule it, or ignore this if a job of your own calls WebhookDeliveryCoordinator::work().');
+    }
+
+    /**
+     * Webhook sends look host names up in a child PHP process, so their
+     * deadline can stop a slow lookup. Without proc_open none of them goes
+     * out. A product's own resolver answers for itself.
+     *
+     * @return list<string>
+     */
+    private function lookupHelperProblems(): array
+    {
+        $hostResolver = $this->laravel->make(HostResolverContract::class);
+
+        return $hostResolver instanceof DnsHostResolver && ! $hostResolver->canStartLookupHelper()
+            ? ['php: proc_open is disabled, so no webhook is sent to a host name. Remove it from disable_functions for the delivery workers.']
+            : [];
     }
 
     /** @return list<string> */
