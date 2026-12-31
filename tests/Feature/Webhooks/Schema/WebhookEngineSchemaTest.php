@@ -18,6 +18,7 @@ $packageTables = [
     'webhook_deliveries',
     'webhook_delivery_attempts',
     'webhook_encryption_conversions',
+    'webhook_worker_time',
 ];
 
 $readCatalogueString = static function (mixed $catalogueRow, string $fieldName): string {

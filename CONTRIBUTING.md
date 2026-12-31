@@ -3,7 +3,7 @@
 Thanks for helping. A few rules keep the codebase consistent:
 
 1. Open or pick an issue first. One topic per pull request.
-2. Branch from `develop` as `<type>/<kebab-slug>` (types: feat, fix, refactor,
+2. Branch from `develop` as `<type>/<issue>-<kebab-slug>` (types: feat, fix, refactor,
    chore, docs, test, perf, ci, build, security).
 3. Use Conventional Commits; PR titles follow the same format. Body lines stay
    at or under 100 characters.
@@ -19,3 +19,17 @@ Thanks for helping. A few rules keep the codebase consistent:
    `vendor/bin/pest --mutate` on the mutation targets named in the design.
 8. Tests stay deterministic: no live network. Inject `HostResolverContract`, HTTP
    transport, clock and randomizer fakes.
+9. Add a [changelog fragment](changelog.d/README.md) for user-visible changes.
+10. Use [Conventional Comments](https://conventionalcomments.org/) in reviews.
+
+## Security issues
+
+Report vulnerabilities privately through GitHub as described in [SECURITY.md](SECURITY.md).
+
+## Conduct
+
+Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Licence
+
+By contributing, you agree to license your contribution under the repository's [licence](LICENSE). File-specific licences are recorded in [REUSE.toml](REUSE.toml).

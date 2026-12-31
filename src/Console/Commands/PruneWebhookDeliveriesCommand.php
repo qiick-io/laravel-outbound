@@ -12,7 +12,8 @@ use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
  * Clears the bodies of deliveries whose retention has ended, keeping their
  * hash and length: a body can carry personal data, so it is kept only as
  * long as a redelivery may need it. It then deletes settled delivery
- * rows past `delivery_retention_days` with their attempts.
+ * rows past `delivery_retention_days` with their attempts, and the delivery
+ * worker's time accounts that have been idle for ten half-lives.
  *
  * The package schedules it daily on one server (fleet convention F9)
  * unless `outbound.webhooks.schedule` is off. Both steps delete in blocks
@@ -45,6 +46,7 @@ final class PruneWebhookDeliveriesCommand extends Command
         $deletedDeliveries = $store->deleteExpiredDeliveries($now);
 
         $this->info("Pruned {$prunedBodies} webhook delivery bodies and deleted {$deletedDeliveries} webhook deliveries.");
+        $this->info("Deleted {$store->deleteIdleWorkerTime($now)} idle webhook worker time accounts.");
 
         return self::SUCCESS;
     }

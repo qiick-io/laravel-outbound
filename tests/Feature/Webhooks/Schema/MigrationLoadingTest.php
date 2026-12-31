@@ -48,5 +48,6 @@ it('publishes the migrations under the outbound-migrations tag', function (): vo
         'create_webhook_deliveries_table.php',
         'create_webhook_delivery_attempts_table.php',
         'create_webhook_encryption_conversions_table.php',
+        'create_webhook_worker_time_table.php',
     ]);
 });

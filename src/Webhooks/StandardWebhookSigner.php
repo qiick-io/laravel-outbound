@@ -17,6 +17,9 @@ use Qiick\Outbound\Events\WebhookSignedEvent;
  */
 final class StandardWebhookSigner
 {
+    /** `webhook_deliveries.event_id` holds at most 191 bytes. */
+    private const MAX_WEBHOOK_ID_BYTES = 191;
+
     /**
      * @param  Dispatcher|null  $events  receives {@see WebhookSignedEvent} after each signing
      *
@@ -33,7 +36,8 @@ final class StandardWebhookSigner
      * include a `.`, which separates the signed fields: a dot in the id would
      * let a different id and body produce the same signed content.
      *
-     * @throws WebhookException when the id is empty, contains a dot or contains a byte outside visible ASCII
+     * @throws WebhookException when the id is empty, contains a dot or a byte
+     *                          outside visible ASCII, or is over 191 bytes
      */
     public static function assertValidWebhookId(string $msgId): void
     {
@@ -47,6 +51,11 @@ final class StandardWebhookSigner
 
         if (preg_match('/[^\x21-\x7E]/', $msgId) === 1) {
             throw new WebhookException('Webhook id must contain only visible ASCII characters without spaces.');
+        }
+
+        // The stored `event_id` length; the verifier needs no longer id.
+        if (strlen($msgId) > self::MAX_WEBHOOK_ID_BYTES) {
+            throw new WebhookException('Webhook id must be at most 191 bytes.');
         }
     }
 

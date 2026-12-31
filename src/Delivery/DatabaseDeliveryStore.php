@@ -7,7 +7,6 @@ namespace Qiick\Outbound\Delivery;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Database\Query\JoinClause;
 use InvalidArgumentException;
 use Qiick\Outbound\Data\DeliveryCandidateData;
 use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
@@ -51,6 +50,9 @@ final class DatabaseDeliveryStore
 
     /** Concurrency is stored in an unsigned small integer. */
     private const MAX_STORED_CONCURRENCY = 65_535;
+
+    /** The worker's time account per fairness unit. */
+    public const WORKER_TIME_TABLE = 'webhook_worker_time';
 
     private ?bool $hasNumericScopeColumn = null;
 
@@ -214,14 +216,17 @@ final class DatabaseDeliveryStore
     }
 
     /**
-     * Interleave organisations before applying the run's attempt limit. A
-     * quiet organisation must have a candidate even when one older backlog
-     * spans many endpoints. Within an organisation, keep the oldest due first.
-     * Nothing is leased here; {@see claim()} still checks capacity and ownership.
+     * Interleave fairness units (organisation, scope value or endpoint)
+     * before applying the run's attempt limit. A quiet unit must have a
+     * candidate even when one older backlog spans many endpoints. Within a
+     * unit, keep the oldest due first. Endpoints in `$excludedEndpointIds`
+     * contribute nothing. Nothing is leased here; {@see claim()}
+     * still checks capacity and ownership.
      *
+     * @param  array<int, int>  $excludedEndpointIds  keyed by endpoint id
      * @return list<DeliveryCandidateData>
      */
-    public function dueCandidates(int $limit, int $defaultMaxConcurrency): array
+    public function dueCandidates(int $limit, int $defaultMaxConcurrency, array $excludedEndpointIds = []): array
     {
         $now = CarbonImmutable::now('UTC');
 
@@ -252,27 +257,32 @@ final class DatabaseDeliveryStore
                     ->orWhere('rate_window_started_at', '<=', $now->subMinute());
             })
             ->select('webhook_endpoints.*')
-            ->selectRaw('row_number() over (partition by organisation_id order by oldest_due_at, id) as organisation_turn');
+            // Endpoints without an organisation rank on their own here; the
+            // loop below groups them by scope value.
+            ->selectRaw('row_number() over (partition by organisation_id, case when organisation_id is null then id end order by oldest_due_at, id) as organisation_turn');
 
         // Rotate first turns across runs as well, including runs with limit 1.
         // Consider endpoints whose backlog emptied on the previous turn.
         $organisationActivity = WebhookEndpoint::withTrashed()
+            ->whereNotNull('organisation_id')
             ->select('organisation_id')
             ->selectRaw('max(case when last_failure_at is null or last_success_at > last_failure_at then last_success_at else last_failure_at end) as last_outcome_at')
             ->groupBy('organisation_id');
+
+        // An endpoint without an organisation rotates by its own last outcome.
+        // shortcut: a scope value with several endpoints rotates per endpoint,
+        // not per scope; aggregate by scope if one scope should rotate as one.
+        $lastOutcome = 'coalesce(activity.last_outcome_at, case when webhook_endpoints.last_failure_at is null or webhook_endpoints.last_success_at > webhook_endpoints.last_failure_at then webhook_endpoints.last_success_at else webhook_endpoints.last_failure_at end)';
 
         // A replica that has not seen a recent lease could crowd a free
         // endpoint out of the batch.
         $endpoints = WebhookEndpoint::onWriteConnection()
             ->fromSub($rankedEndpoints, 'webhook_endpoints')
             ->withoutGlobalScopes()
-            ->leftJoinSub($organisationActivity, 'activity', static function (JoinClause $join): void {
-                $join->on('activity.organisation_id', '=', 'webhook_endpoints.organisation_id')
-                    ->orOn(static fn (JoinClause $join): JoinClause => $join->whereNull('activity.organisation_id')->whereNull('webhook_endpoints.organisation_id'));
-            })
+            ->leftJoinSub($organisationActivity, 'activity', 'activity.organisation_id', '=', 'webhook_endpoints.organisation_id')
             ->orderBy('webhook_endpoints.organisation_turn')
-            ->orderByRaw('case when last_outcome_at is null then 0 else 1 end')
-            ->orderBy('activity.last_outcome_at')
+            ->orderByRaw("case when {$lastOutcome} is null then 0 else 1 end")
+            ->orderByRaw($lastOutcome)
             ->orderBy('webhook_endpoints.oldest_due_at')
             ->orderBy('webhook_endpoints.id')
             ->select('webhook_endpoints.*')
@@ -280,33 +290,44 @@ final class DatabaseDeliveryStore
 
         $deliveriesByOrganisation = [];
         $contributingEndpoints = 0;
+        // A unit's further endpoints wait until every unit had its first, so
+        // one scope value with many endpoints cannot fill the batch either.
+        $laterEndpoints = [];
 
         foreach ($endpoints as $endpoint) {
-            $deliveries = $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency);
-
-            if ($deliveries->isEmpty()) {
+            if (isset($excludedEndpointIds[$endpoint->id])) {
                 continue;
             }
 
-            $organisationKey = $endpoint->organisation_id ?? 'instance';
-            $deliveriesByOrganisation[$organisationKey] ??= [];
-            array_push($deliveriesByOrganisation[$organisationKey], ...$deliveries);
+            $organisationKey = $this->fairnessKeyOf($endpoint);
 
-            if (++$contributingEndpoints >= $limit) {
+            if (isset($deliveriesByOrganisation[$organisationKey])) {
+                $laterEndpoints[] = $endpoint;
+
+                continue;
+            }
+
+            if ($this->addDueDeliveries($deliveriesByOrganisation, $organisationKey, $endpoint, $now, $limit, $defaultMaxConcurrency) && ++$contributingEndpoints >= $limit) {
                 break;
+            }
+        }
+
+        while ($contributingEndpoints < $limit && ($endpoint = array_shift($laterEndpoints)) !== null) {
+            if ($this->addDueDeliveries($deliveriesByOrganisation, $this->fairnessKeyOf($endpoint), $endpoint, $now, $limit, $defaultMaxConcurrency)) {
+                $contributingEndpoints++;
             }
         }
 
         $candidatesByTurn = [];
 
-        foreach ($deliveriesByOrganisation as $deliveries) {
+        foreach ($deliveriesByOrganisation as $fairnessKey => $deliveries) {
             usort($deliveries, static fn (WebhookDelivery $first, WebhookDelivery $second): int => [$first->getRawOriginal('next_attempt_at'), $first->id] <=> [$second->getRawOriginal('next_attempt_at'), $second->id]);
 
             foreach ($deliveries as $turn => $delivery) {
                 $candidatesByTurn[$turn][] = new DeliveryCandidateData(
                     $delivery->id,
                     $delivery->endpoint_id,
-                    $delivery->organisation_id,
+                    $fairnessKey,
                     $delivery->next_attempt_at?->getTimestamp() ?? $now->getTimestamp(),
                 );
             }
@@ -315,6 +336,110 @@ final class DatabaseDeliveryStore
         // Every organisation contributes in turn order, so each turn is
         // inserted after the preceding turn the first time we encounter it.
         return array_merge(...$candidatesByTurn);
+    }
+
+    /**
+     * @param  array<string, list<WebhookDelivery>>  $deliveriesByOrganisation
+     * @return bool whether the endpoint contributed a delivery
+     */
+    private function addDueDeliveries(array &$deliveriesByOrganisation, string $fairnessKey, WebhookEndpoint $endpoint, CarbonImmutable $now, int $limit, int $defaultMaxConcurrency): bool
+    {
+        $deliveries = $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency)->all();
+
+        if ($deliveries !== []) {
+            $deliveriesByOrganisation[$fairnessKey] = [...$deliveriesByOrganisation[$fairnessKey] ?? [], ...$deliveries];
+        }
+
+        return $deliveries !== [];
+    }
+
+    /**
+     * The unit the worker shares its time by: the organisation, else the
+     * scope value, else the user who created the endpoint, else the endpoint
+     * itself. Endpoints without an organisation never form one shared unit,
+     * and one account's many endpoints never form many.
+     */
+    private function fairnessKeyOf(WebhookEndpoint $endpoint): string
+    {
+        if ($endpoint->organisation_id !== null) {
+            return 'organisation:'.$endpoint->organisation_id;
+        }
+
+        $scope = $this->scopeColumn === null ? null : $endpoint->getAttribute($this->scopeColumn);
+
+        if (is_scalar($scope)) {
+            return 'scope:'.$scope;
+        }
+
+        return $endpoint->created_by !== null ? 'creator:'.$endpoint->created_by : 'endpoint:'.$endpoint->id;
+    }
+
+    /**
+     * The decayed worker time of each unit, in milliseconds; a unit without
+     * an account has 0.
+     *
+     * @param  list<string>  $fairnessKeys
+     * @return array<string, int>
+     */
+    public function workerTimeOf(array $fairnessKeys, CarbonImmutable $now): array
+    {
+        $hashedKeys = [];
+
+        foreach ($fairnessKeys as $fairnessKey) {
+            $hashedKeys[hash('sha256', $fairnessKey)] = $fairnessKey;
+        }
+
+        $workerTime = array_fill_keys($fairnessKeys, 0);
+
+        foreach ((new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)->useWritePdo()->whereIn('fairness_key', array_keys($hashedKeys))->get() as $account) {
+            /** @var object{fairness_key: string, used_milliseconds: int|string, measured_at: string} $account */
+            $elapsedSeconds = max(0, $now->getTimestamp() - CarbonImmutable::parse($account->measured_at, 'UTC')->getTimestamp());
+            $workerTime[$hashedKeys[$account->fairness_key]] = (int) round((int) $account->used_milliseconds * 2 ** (-$elapsedSeconds / self::workerTimeHalfLifeSeconds()));
+        }
+
+        return $workerTime;
+    }
+
+    /**
+     * Delete accounts idle for ten half-lives: under a thousandth of their
+     * time is left, so the unit starts as if it had none.
+     */
+    public function deleteIdleWorkerTime(CarbonImmutable $now): int
+    {
+        return (new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)
+            ->where('measured_at', '<', $now->subSeconds(self::workerTimeIdleHalfLives() * self::workerTimeHalfLifeSeconds())->format('Y-m-d H:i:s'))
+            ->delete();
+    }
+
+    /**
+     * Worker time a unit used counts half as much after ten minutes. A
+     * method rather than a constant: a constant's lines have no coverage.
+     */
+    private static function workerTimeHalfLifeSeconds(): int
+    {
+        return 600;
+    }
+
+    /** Half-lives after which an idle account is deleted. */
+    private static function workerTimeIdleHalfLives(): int
+    {
+        return 10;
+    }
+
+    /**
+     * Store a unit's worker time as of now.
+     *
+     * shortcut: parallel workers overwrite each other's total for the same
+     * unit (the last write wins), so the account can lag by one run's sends;
+     * keep it in SQL if accounts must add up exactly across workers.
+     */
+    public function recordWorkerTime(string $fairnessKey, int $usedMilliseconds, CarbonImmutable $now): void
+    {
+        (new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)->upsert(
+            ['fairness_key' => hash('sha256', $fairnessKey), 'used_milliseconds' => max(0, $usedMilliseconds), 'measured_at' => $now->format('Y-m-d H:i:s')],
+            ['fairness_key'],
+            ['used_milliseconds', 'measured_at'],
+        );
     }
 
     /**
@@ -339,7 +464,7 @@ final class DatabaseDeliveryStore
             ->orderBy('next_attempt_at')
             ->orderBy('id')
             ->limit($candidateLimit)
-            ->get(['id', 'endpoint_id', 'organisation_id', 'next_attempt_at']);
+            ->get(['id', 'endpoint_id', 'next_attempt_at']);
     }
 
     /**

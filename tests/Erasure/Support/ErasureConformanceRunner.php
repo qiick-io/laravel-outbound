@@ -28,7 +28,8 @@ use Throwable;
  * orchestrator is proved by the fleet conformance check C17.
  *
  * Standard: `standards/rules/erasure.md`.
- * Binding decision: knowledge/decisions/2026-11-24-fleet-erasure-and-cimd.
+ * Binding decisions: knowledge/decisions/2026-11-24-fleet-erasure-and-cimd and
+ * knowledge/decisions/2026-12-26-fleet-erasure-contract.
  */
 final class ErasureConformanceRunner
 {
@@ -38,10 +39,10 @@ final class ErasureConformanceRunner
         'E2' => 'erasing a person with no data changes nothing, reports zeros and still dispatches its event',
         'E3-delete' => 'a delete run leaves no personal value in any store',
         'E3-anonymise' => 'an anonymise run leaves no personal value in any store',
-        'E3b' => 'every table of the migrated schema is classified, and no seeded value sits in an other column',
+        'E3b' => 'every table of the migrated schema is classified, and no seeded value or search marker sits in an other column',
         'E4' => 'a second run changes nothing',
         'E5' => 'a dry run, in both modes, writes nothing, fires nothing and predicts the real run',
-        'E6' => 'another person\'s data is left byte-identical',
+        'E6' => 'another person\'s data, also a colleague\'s who shares the username, display name or an unverified email, is left byte-identical',
         'E7' => 'no user key, public id or seeded identifier reaches the report, package events or logs',
         'E8' => 'a real run dispatches exactly one SubjectErasedEvent, after commit',
         'E9' => 'a failure at the last write rolls every write back and is rethrown',
@@ -81,6 +82,9 @@ final class ErasureConformanceRunner
 
     /** Seeded values shorter than this are compared for equality only, never as substrings. */
     private const int MINIMUM_SEARCH_LENGTH = 6;
+
+    /** Mailbox local-part characters of RFC 5322 dot-atoms, as laravel-audit's ErasureSubjectData::MAILBOX_ATOM. */
+    private const string MAILBOX_ATOM = '\p{L}\p{M}\p{N}_!#$%&\x27*+\/=?^\x60{|}~\-';
 
     /** Upper bound of strings collected from one event payload, so a large object cannot stall E7. */
     private const int MAXIMUM_COLLECTED_STRINGS = 5000;
@@ -218,7 +222,7 @@ final class ErasureConformanceRunner
             fn (array $values, string $qualifiedColumn): bool => array_intersect($values, $retainedAfter[$qualifiedColumn]) !== [],
             ARRAY_FILTER_USE_BOTH,
         ));
-        $retainedColumns = array_unique([...$this->seededColumns($person, $tableNames, ['retained'], false), ...$retainedAsSeeded]);
+        $retainedColumns = array_unique([...$this->seededColumns($person, $tableNames, ['retained'], false, true), ...$retainedAsSeeded]);
 
         foreach ($retainedColumns as $retainedColumn) {
             if (! isset($cleartextColumns[$retainedColumn])) {
@@ -267,7 +271,7 @@ final class ErasureConformanceRunner
         // A classification is proved, not trusted: no seeded value may sit in an `other` column.
         $person = $this->fixture->makePerson();
         $this->fixture->seed($person, $this->seedOrganisationId());
-        $misclassifiedColumns = $this->seededColumns($person, array_keys($this->fixture->tables()), ['other'], false);
+        $misclassifiedColumns = $this->seededColumns($person, array_keys($this->fixture->tables()), ['other'], false, true);
 
         if ($misclassifiedColumns !== []) {
             $this->fail('E3b', 'seeded personal values sit in columns classified other: '.implode(', ', $misclassifiedColumns));
@@ -330,15 +334,28 @@ final class ErasureConformanceRunner
 
     private function checkOtherPersonUntouched(): void
     {
-        foreach (['delete', 'anonymise'] as $mode) {
-            $organisationId = $this->seedOrganisationId();
-            $otherPerson = $this->fixture->makePerson();
-            $this->fixture->seed($otherPerson, $organisationId);
-            $otherPersonRows = $this->snapshot([$otherPerson]);
-            $person = $this->fixture->makePerson();
-            $this->fixture->seed($person, $organisationId);
-            $this->erase($person, $mode);
-            $this->assertRowsSurvive('E6', $otherPersonRows, $this->snapshot([$otherPerson]), "a {$mode} run changed the other person's data");
+        // A colleague's rows are their evidence: matching them by a shared name or an unverified email erases the wrong person.
+        foreach ([false, true] as $isColleagueSharingNames) {
+            foreach (['delete', 'anonymise'] as $mode) {
+                $organisationId = $this->seedOrganisationId();
+                $person = $this->fixture->makePerson();
+                $otherPerson = $this->fixture->makePerson();
+
+                if ($isColleagueSharingNames) {
+                    // The person's rows hold an unverified address too, so an eraser that reads it back and matches by it fails.
+                    $person = $person->withUnverifiedEmailSeeded();
+                    $otherPerson = $otherPerson->colleagueSharingNamesWith($person);
+                }
+
+                $this->fixture->seed($otherPerson, $organisationId);
+                $otherPersonRows = $this->snapshot([$otherPerson]);
+                $this->fixture->seed($person, $organisationId);
+                $this->erase($person, $mode);
+                $failure = $isColleagueSharingNames
+                    ? "a {$mode} run changed a colleague's data that shares only the person's username, display name or an unverified email"
+                    : "a {$mode} run changed the other person's data";
+                $this->assertRowsSurvive('E6', $otherPersonRows, $this->snapshot([$otherPerson]), $failure);
+            }
         }
     }
 
@@ -1070,6 +1087,7 @@ final class ErasureConformanceRunner
 
         $cleartextColumns = $this->fixture->retainedCleartextColumns();
         $columnsHoldingPerson = [];
+        $otherSeededValues = array_values(array_diff($seededValues, [...$person->identifiers, ...$person->searchMarkers()]));
 
         foreach ($stores as [$prefix, $connection, $classifiedTables]) {
             foreach ($classifiedTables as $tableName => $classifiedColumns) {
@@ -1081,7 +1099,8 @@ final class ErasureConformanceRunner
                             continue;
                         }
 
-                        if ($this->containsSeededValue([(string) $value], $person) || $this->containsWholeValue([(string) $value], $seededValues)) {
+                        // Free text may keep a name, and a longer mailbox is not the person's: a whole seeded value or a whole search marker counts.
+                        if ($this->holdsStructuredValueOrSearchMarker((string) $value, $person) || $this->containsWholeValue([(string) $value], $otherSeededValues)) {
                             $columnsHoldingPerson[] = $qualifiedColumn;
                         }
                     }
@@ -1169,9 +1188,10 @@ final class ErasureConformanceRunner
      * @param  list<string>  $tableNames
      * @param  list<string>  $columnClasses
      * @param  bool  $isUserIdCompared  false for `other` columns, where a short user key equals ordinary ids by chance
+     * @param  bool  $isSearchMarkersOnly  true for `retained` and `other` columns, whose free text may keep a name: only a whole seeded value or a search marker counts
      * @return list<string>
      */
-    private function seededColumns(ErasurePerson $person, array $tableNames, array $columnClasses, bool $isUserIdCompared = true): array
+    private function seededColumns(ErasurePerson $person, array $tableNames, array $columnClasses, bool $isUserIdCompared = true, bool $isSearchMarkersOnly = false): array
     {
         $seededColumns = [];
 
@@ -1193,7 +1213,7 @@ final class ErasureConformanceRunner
                         continue;
                     }
 
-                    if (($isUserIdCompared && (string) $value === $person->userId) || $this->containsSeededValue([(string) $value], $person)) {
+                    if (($isUserIdCompared && (string) $value === $person->userId) || ($isSearchMarkersOnly ? $this->holdsStructuredValueOrSearchMarker((string) $value, $person) : $this->containsSeededValue([(string) $value], $person))) {
                         $seededColumns[] = "{$tableName}.{$columnName}";
                     }
                 }
@@ -1475,6 +1495,68 @@ final class ErasureConformanceRunner
             $recording->packageEvents(),
             fn (array $event): bool => $event['name'] === $this->packageEventClass(),
         ));
+    }
+
+    /**
+     * A public UUID, the verified email or the recorded IP of the person as a
+     * whole token, ignoring case, with the token boundaries of
+     * `Qiick\Audit\Data\ErasureSubjectData::tokenPattern()` in laravel-audit
+     * 1.0.0-rc.13: `x.person@example.test` and `o'person@example.test` are
+     * other mailboxes, `203.0.113.45` is not inside `203.0.113.456`, and an
+     * IPv6 address is not inside a longer one. A sentence's closing dot still
+     * ends a token.
+     *
+     * @param  list<string>  $strings
+     */
+    private function containsSearchMarker(array $strings, ErasurePerson $person): bool
+    {
+        foreach ($person->searchMarkers() as $searchMarker) {
+            $pattern = self::searchMarkerPattern($searchMarker);
+
+            // A pattern error (a value that is not valid UTF-8) is no match.
+            if ((preg_grep($pattern, $strings) ?: []) !== []) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * A structured value (a whole column value equal to a seeded value, a
+     * username included) or a search marker inside free text. Only a name
+     * inside longer free text may stay.
+     */
+    private function holdsStructuredValueOrSearchMarker(string $value, ErasurePerson $person): bool
+    {
+        $seededValuesInLowercase = array_map(mb_strtolower(...), $person->searchableValues());
+
+        return in_array(mb_strtolower(trim($value)), $seededValuesInLowercase, true) || $this->containsSearchMarker([$value], $person);
+    }
+
+    private static function searchMarkerPattern(string $searchMarker): string
+    {
+        $literal = preg_quote($searchMarker, '/');
+
+        if (str_contains($searchMarker, '@')) {
+            // An apostrophe at the start of a token can quote it, while an interior apostrophe joins it.
+            $atom = self::MAILBOX_ATOM.'@';
+            $start = '(?:(?<!['.$atom.'])(?<!['.$atom.']\.)'
+                .'|(?:[?&]|(?<!['.$atom.'.]))[a-z_][a-z0-9_\-]*+=\K|(?<=\x27)(?<!['.$atom.']\x27))';
+
+            return '/'.$start.$literal.'(?![\p{L}\p{M}\p{N}_%+@\-]|\.[\p{L}\p{M}\p{N}])/iu';
+        }
+
+        if (filter_var($searchMarker, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            return '/(?<![\p{L}\p{M}\p{N}_:%\/\-])'.$literal.'(?![\p{L}\p{M}\p{N}_:%\/\-]|\.\d)/iu';
+        }
+
+        if (filter_var($searchMarker, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            // A colon may separate a label or port, or mark an IPv4-mapped address.
+            return '/(?<![\p{L}\p{M}\p{N}_%\/\-]|\d\.|:ffff:)'.$literal.'(?![\p{L}\p{M}\p{N}_%\/\-]|\.\d)/iu';
+        }
+
+        return '/(?<![\p{L}\p{M}\p{N}_\-])'.$literal.'(?![\p{L}\p{M}\p{N}_\-])/iu';
     }
 
     /**
