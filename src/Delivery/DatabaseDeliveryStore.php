@@ -225,14 +225,14 @@ final class DatabaseDeliveryStore
      * Interleave fairness units (organisation, scope value or endpoint)
      * before applying the run's attempt limit. A quiet unit must have a
      * candidate even when one older backlog spans many endpoints. Within a
-     * unit, keep the oldest due first. Units in `$excludedFairnessKeys` (keys
-     * set to true) contribute nothing. Nothing is leased here; {@see claim()}
+     * unit, keep the oldest due first. Endpoints in `$excludedEndpointIds`
+     * (ids set to true) contribute nothing. Nothing is leased here; {@see claim()}
      * still checks capacity and ownership.
      *
-     * @param  array<string, true>  $excludedFairnessKeys
+     * @param  array<int, true>  $excludedEndpointIds
      * @return list<DeliveryCandidateData>
      */
-    public function dueCandidates(int $limit, int $defaultMaxConcurrency, array $excludedFairnessKeys = []): array
+    public function dueCandidates(int $limit, int $defaultMaxConcurrency, array $excludedEndpointIds = []): array
     {
         $now = CarbonImmutable::now('UTC');
 
@@ -301,11 +301,11 @@ final class DatabaseDeliveryStore
         $laterEndpoints = [];
 
         foreach ($endpoints as $endpoint) {
-            $organisationKey = $this->fairnessKeyOf($endpoint);
-
-            if (isset($excludedFairnessKeys[$organisationKey])) {
+            if (isset($excludedEndpointIds[$endpoint->id])) {
                 continue;
             }
+
+            $organisationKey = $this->fairnessKeyOf($endpoint);
 
             if (isset($deliveriesByOrganisation[$organisationKey])) {
                 if (count($laterEndpoints) < $limit) {

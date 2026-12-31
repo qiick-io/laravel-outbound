@@ -58,8 +58,6 @@ Webhook delivery ordering changes:
   value of `outbound.webhooks.scope_column` has its own, then each user in
   `created_by`, and an endpoint with none of them has its own. Set one of
   them on every endpoint.
-- A unit with a timed-out send waits for the next run with all its
-  endpoints, not only the one that timed out.
 - A run no longer ends after one batch of candidates: it takes the next batch
   until the budget, `--limit` or the due work runs out. A run without
   `--max-seconds` can therefore send up to `--limit` attempts to one endpoint.

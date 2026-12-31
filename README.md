@@ -432,8 +432,8 @@ that has used the least worker time, with ties going to the oldest due
 delivery. Every attempt counts toward that time, which the
 `webhook_worker_time` table carries from run to run with a ten-minute
 half-life, so a unit whose sends were slow waits behind the others in later
-runs too. A unit with a timed-out send waits until the next run with all its
-endpoints. A run takes due deliveries in batches of one per free slot and
+runs too. A timed-out endpoint waits until the next run; the other endpoints
+of its unit go on. A run takes due deliveries in batches of one per free slot and
 takes the next batch as soon as a unit that has used less time has run out
 of candidates, until the budget, `--limit` (the maximum attempts per run) or
 the due work runs out.
@@ -448,6 +448,8 @@ use `--max-seconds=90` or more.
 
 A unit that answers slowly still gets turns, only fewer, and every unit gets
 an equal share when all of them have more due work than the worker can send.
+Sends are one at a time, so a new event can wait up to one share (10 s under
+`--max-seconds=60`) behind a slow send of another unit.
 Set `organisation_id`, a scope value or `created_by` on every endpoint: an
 endpoint with none of them is a unit of its own, so whoever can create many
 such endpoints gets many shares. Deployments where a single account can

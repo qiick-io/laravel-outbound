@@ -1719,9 +1719,9 @@ it('gives another organisation a turn within the shared time budget', function (
         ->and($deferredDelivery->refresh()->attempts_count)->toBe(0);
 })->with([
     // A shared send may use a sixth of the run budget, but at least the
-    // connect timeout (3 s); a unit that timed out waits for the next run.
-    'a configured run budget' => [6, 3_000_000_000, 2],
-    'the deployment webhook deadline' => [null, 15_000_000_000, 2],
+    // connect timeout (3 s); a timed-out endpoint waits for the next run.
+    'a configured run budget' => [6, 3_000_000_000, 3],
+    'the deployment webhook deadline' => [null, 15_000_000_000, 4],
 ]);
 
 it('delivers ten four-second sends within one run', function (bool $hasQuietOrganisation): void {
@@ -1829,12 +1829,11 @@ it('meters organisations even when several of their endpoints time out', functio
         ->and($lastHealthyFinishedAt)->toBe($expectedHealthyFinish)
         ->and($elapsedNanoseconds)->toBeLessThanOrEqual(60_000_000_000);
 })->with([
-    // A timeout uses its 10-second share of the 60-second run, and then the
-    // organisation waits for the next run with all its endpoints.
+    // Each timeout uses its 10-second share of the 60-second run.
     'one endpoint' => [1, false, [0], 30_000_000_000],
-    'five endpoints' => [5, false, [0], 30_000_000_000],
-    'ten endpoints' => [10, false, [0], 30_000_000_000],
-    'a fast first turn' => [5, true, [2_000_000_000], 31_000_000_000],
+    'five endpoints' => [5, false, [0, 20_000_000_000, 40_000_000_000, 50_000_000_000], 40_000_000_000],
+    'ten endpoints' => [10, false, [0, 20_000_000_000, 40_000_000_000, 50_000_000_000], 40_000_000_000],
+    'a fast first turn' => [5, true, [2_000_000_000, 22_000_000_000, 41_000_000_000], 41_000_000_000],
 ]);
 
 it('charges near-deadline successes and errors the same worker time', function (int $slowStatus, int $healthyDuration, int $firstHealthyTurns, int $secondHealthyTurns, int $expectedHealthyDeliveries): void {

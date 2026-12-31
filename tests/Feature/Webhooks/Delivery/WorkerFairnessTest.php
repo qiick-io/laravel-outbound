@@ -292,3 +292,36 @@ it('keeps another tenant\'s throughput while one organisation\'s endpoints stay 
     // Without silent endpoints every event is delivered in its run.
     expect($delivered)->toBeGreaterThanOrEqual((int) ($dispatched * 0.9));
 })->with(['no silent endpoint' => [0], 'one silent endpoint' => [1], 'six silent endpoints' => [6]]);
+
+it('keeps delivering to a tenant\'s healthy endpoint while another of its receivers is down', function (bool $hasOtherTenant): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $tenant = (string) Str::uuid();
+    $other = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $tenant, 'url' => 'https://silent.example.com/down'], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $tenant, 'url' => 'https://healthy.example.com/up'], 'invoice.voided');
+    fairnessEndpoint(['organisation_id' => $other, 'url' => 'https://healthy.example.com/other'], 'invoice.voided');
+    $dispatched = 0;
+    $pendingSteps = 1;
+
+    // Five minutes of the README schedule, one event to each endpoint every five seconds.
+    for ($wallSeconds = 0; $wallSeconds < 300;) {
+        foreach (range(1, $pendingSteps) as $step) {
+            $dispatched++;
+            $coordinator->dispatch(fairnessMessage("msg_down_{$dispatched}"), organisationId: $tenant);
+            $coordinator->dispatch(fairnessMessage("msg_up_{$dispatched}", 'invoice.voided'), organisationId: $tenant);
+            $hasOtherTenant && $coordinator->dispatch(fairnessMessage("msg_other_{$dispatched}", 'invoice.voided'), organisationId: $other);
+        }
+
+        $startedAt = $this->elapsedNanoseconds;
+        $worker->work(200, 60);
+        $pendingSteps = max(1, (int) ceil(($this->elapsedNanoseconds - $startedAt) / 5_000_000_000));
+        $wallSeconds += 5 * $pendingSteps;
+        CarbonImmutable::setTestNow(CarbonImmutable::now()->addSeconds(5 * $pendingSteps));
+    }
+
+    $delivered = static fn (string $prefix): int => WebhookDelivery::query()->where('event_id', 'like', $prefix.'%')->where('status', WebhookDeliveryStatusEnum::Delivered)->count();
+
+    expect($delivered('msg_up_'))->toBeGreaterThanOrEqual((int) ($dispatched * 0.9))
+        ->and($delivered('msg_other_'))->toBeGreaterThanOrEqual($hasOtherTenant ? (int) ($dispatched * 0.9) : 0);
+})->with(['the tenant alone' => [false], 'beside another tenant' => [true]]);

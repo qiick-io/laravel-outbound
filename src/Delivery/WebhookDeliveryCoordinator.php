@@ -167,8 +167,8 @@ final class WebhookDeliveryCoordinator
      * began. Each turn goes to the unit (the organisation, else the scope
      * value, else the creator, else the endpoint) that has used the least
      * worker time, counted across runs with a ten-minute half-life, with ties
-     * going to the oldest due delivery. A unit with a timed-out send waits
-     * until the next run. Candidates come in batches of one per free slot;
+     * going to the oldest due delivery. A timed-out endpoint waits until the
+     * next run. Candidates come in batches of one per free slot;
      * the next batch is taken once a unit with less time used has run out.
      *
      * When several units share a run with `$maxSeconds`, each send may use a
@@ -206,18 +206,18 @@ final class WebhookDeliveryCoordinator
         $deadline = $maxSeconds === null ? null : $this->nanoseconds() + $maxSeconds * self::NANOSECONDS_PER_SECOND;
         // Worker time per unit in nanoseconds, from earlier runs and this one.
         $unitTime = [];
-        $timedOutUnits = [];
+        $timedOutEndpoints = [];
         $attemptedDeliveries = [];
         $sendBudget = null;
 
         // A batch holds at most one turn per free slot, so it is refilled
-        // until the budget, the limit or the due work runs out. A unit that
-        // timed out waits for the next run with all its endpoints.
+        // until the budget, the limit or the due work runs out. An endpoint
+        // that timed out waits for the next run; its unit's others go on.
         while ($attemptCount < $limit) {
             $candidatesByOrganisation = [];
 
-            foreach ($this->store->dueCandidates($limit - $attemptCount, $this->defaultMaxConcurrency, $timedOutUnits) as $candidate) {
-                if (! isset($attemptedDeliveries[$candidate->deliveryId])) {
+            foreach ($this->store->dueCandidates($limit - $attemptCount, $this->defaultMaxConcurrency, $timedOutEndpoints) as $candidate) {
+                if (! isset($attemptedDeliveries[$candidate->deliveryId]) && ! isset($timedOutEndpoints[$candidate->endpointId])) {
                     $candidatesByOrganisation[$candidate->fairnessKey][] = $candidate;
                 }
             }
@@ -289,7 +289,7 @@ final class WebhookDeliveryCoordinator
                         $batchAttempts++;
 
                         if ($this->attempt($delivery, $sendDeadline)) {
-                            $timedOutUnits[$organisationKey] = true;
+                            $timedOutEndpoints[$candidate->endpointId] = true;
                         }
                     }
                 } catch (Throwable $exception) {
@@ -307,16 +307,14 @@ final class WebhookDeliveryCoordinator
                     $this->exceptionHandler->report($exception);
                 }
 
-                $next = $candidatesByOrganisation[$organisationKey][$position + 1] ?? null;
-
-                if (isset($timedOutUnits[$organisationKey])) {
-                    continue;
-                }
+                do {
+                    $next = $candidatesByOrganisation[$organisationKey][++$position] ?? null;
+                } while ($next !== null && isset($timedOutEndpoints[$next->endpointId]));
 
                 if ($next === null) {
                     $exhaustedUnitTime = min($exhaustedUnitTime, $timeUsed);
                 } else {
-                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $position + 1]);
+                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $position]);
                 }
             }
 
@@ -345,7 +343,7 @@ final class WebhookDeliveryCoordinator
         );
     }
 
-    /** @return bool whether this endpoint timed out, so its unit should yield its remaining turns */
+    /** @return bool whether this endpoint timed out and should yield its remaining turns */
     private function attempt(WebhookDelivery $delivery, ?int $sendDeadline): bool
     {
         $endpoint = $delivery->endpoint;
