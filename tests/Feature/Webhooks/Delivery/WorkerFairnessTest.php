@@ -133,19 +133,19 @@ it('delivers for another tenant while silent endpoints of other tenants hold old
 
     foreach (range(1, $silentUnits) as $n) {
         $organisation = $unit === 'organisation' ? (string) Str::uuid() : null;
-        fairnessEndpoint(['organisation_id' => $organisation, 'url' => "https://silent.example.com/{$n}", ...($unit === 'scope' ? ['project_id' => 'attacker'] : [])], 'invoice.paid');
+        fairnessEndpoint(['organisation_id' => $organisation, 'url' => "https://silent.example.com/{$n}", ...($unit === 'scope' ? ['project_id' => 'busy'] : [])], 'invoice.paid');
 
         foreach (range(1, 20) as $m) {
-            $coordinator->dispatch(fairnessMessage("msg_{$n}_{$m}"), scope: $unit === 'scope' ? 'attacker' : null, organisationId: $organisation);
+            $coordinator->dispatch(fairnessMessage("msg_{$n}_{$m}"), scope: $unit === 'scope' ? 'busy' : null, organisationId: $organisation);
         }
     }
 
     WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
-    $victim = $unit === 'organisation' ? (string) Str::uuid() : null;
-    fairnessEndpoint(['organisation_id' => $victim, 'url' => 'https://healthy.example.com/hook', ...($unit === 'scope' ? ['project_id' => 'victim'] : [])], 'invoice.voided');
-    $coordinator->dispatch(fairnessMessage('msg_victim', 'invoice.voided'), scope: $unit === 'scope' ? 'victim' : null, organisationId: $victim);
+    $quiet = $unit === 'organisation' ? (string) Str::uuid() : null;
+    fairnessEndpoint(['organisation_id' => $quiet, 'url' => 'https://healthy.example.com/hook', ...($unit === 'scope' ? ['project_id' => 'quiet'] : [])], 'invoice.voided');
+    $coordinator->dispatch(fairnessMessage('msg_quiet', 'invoice.voided'), scope: $unit === 'scope' ? 'quiet' : null, organisationId: $quiet);
 
-    expect(runsUntilDelivered($worker, 'msg_victim'))->toBe($expectedRun);
+    expect(runsUntilDelivered($worker, 'msg_quiet'))->toBe($expectedRun);
 })->with([
     'four organisations' => ['organisation', 4, 1],
     'eight organisations, from the second run on' => ['organisation', 8, 2],
@@ -237,21 +237,21 @@ it('keeps a unit with at least --limit silent endpoints from filling the batch',
     $creator = (int) DB::table('users')->insertGetId(['name' => 'Creator', 'email' => 'creator@example.com', 'password' => 'x']);
 
     foreach (range(1, 20) as $n) {
-        fairnessEndpoint(['url' => "https://silent.example.com/{$n}", ...($unit === 'scope' ? ['project_id' => 'attacker'] : ['created_by' => $creator])], 'invoice.paid');
+        fairnessEndpoint(['url' => "https://silent.example.com/{$n}", ...($unit === 'scope' ? ['project_id' => 'busy'] : ['created_by' => $creator])], 'invoice.paid');
     }
 
     foreach (range(1, 3) as $m) {
-        $coordinator->dispatch(fairnessMessage("msg_{$m}"), scope: $unit === 'scope' ? 'attacker' : null);
+        $coordinator->dispatch(fairnessMessage("msg_{$m}"), scope: $unit === 'scope' ? 'busy' : null);
     }
 
     WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
-    fairnessEndpoint(['url' => 'https://healthy.example.com/hook', ...($unit === 'scope' ? ['project_id' => 'victim'] : [])], 'invoice.voided');
-    $coordinator->dispatch(fairnessMessage('msg_victim', 'invoice.voided'), scope: $unit === 'scope' ? 'victim' : null);
+    fairnessEndpoint(['url' => 'https://healthy.example.com/hook', ...($unit === 'scope' ? ['project_id' => 'quiet'] : [])], 'invoice.voided');
+    $coordinator->dispatch(fairnessMessage('msg_quiet', 'invoice.voided'), scope: $unit === 'scope' ? 'quiet' : null);
 
     // A limit of 20 equals the silent endpoint count.
     $worker->work(20, 60);
 
-    expect(WebhookDelivery::query()->where('event_id', 'msg_victim')->value('status'))->toBe(WebhookDeliveryStatusEnum::Delivered);
+    expect(WebhookDelivery::query()->where('event_id', 'msg_quiet')->value('status'))->toBe(WebhookDeliveryStatusEnum::Delivered);
 })->with(['one scope value' => ['scope'], 'endpoints of one creator without organisation or scope' => ['endpoint']]);
 
 it('keeps another tenant\'s throughput while one organisation\'s endpoints stay silent', function (int $silentEndpoints): void {

@@ -39,7 +39,7 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
-## To the release after 1.0.0-rc.8
+## To 1.0.0-rc.9
 
 Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. The
 new migration only creates the `webhook_worker_time` table; no existing table
