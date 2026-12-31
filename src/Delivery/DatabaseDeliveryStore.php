@@ -302,7 +302,10 @@ final class DatabaseDeliveryStore
             $organisationKey = $this->fairnessKeyOf($endpoint);
 
             if (isset($deliveriesByOrganisation[$organisationKey])) {
-                $laterEndpoints[] = $endpoint;
+                // The second pass takes at most $limit of them.
+                if (count($laterEndpoints) < $limit) {
+                    $laterEndpoints[] = $endpoint;
+                }
 
                 continue;
             }
