@@ -54,12 +54,6 @@ final class DatabaseDeliveryStore
     /** The worker's time account per fairness unit. */
     public const WORKER_TIME_TABLE = 'webhook_worker_time';
 
-    /** Worker time a unit used counts half as much after ten minutes. */
-    private const WORKER_TIME_HALF_LIFE_SECONDS = 600;
-
-    /** Half-lives after which an idle account is deleted. */
-    private const WORKER_TIME_IDLE_HALF_LIVES = 10;
-
     private ?bool $hasNumericScopeColumn = null;
 
     /**
@@ -226,10 +220,10 @@ final class DatabaseDeliveryStore
      * before applying the run's attempt limit. A quiet unit must have a
      * candidate even when one older backlog spans many endpoints. Within a
      * unit, keep the oldest due first. Endpoints in `$excludedEndpointIds`
-     * (ids set to true) contribute nothing. Nothing is leased here; {@see claim()}
+     * contribute nothing. Nothing is leased here; {@see claim()}
      * still checks capacity and ownership.
      *
-     * @param  array<int, true>  $excludedEndpointIds
+     * @param  array<int, int>  $excludedEndpointIds  keyed by endpoint id
      * @return list<DeliveryCandidateData>
      */
     public function dueCandidates(int $limit, int $defaultMaxConcurrency, array $excludedEndpointIds = []): array
@@ -308,9 +302,7 @@ final class DatabaseDeliveryStore
             $organisationKey = $this->fairnessKeyOf($endpoint);
 
             if (isset($deliveriesByOrganisation[$organisationKey])) {
-                if (count($laterEndpoints) < $limit) {
-                    $laterEndpoints[] = $endpoint;
-                }
+                $laterEndpoints[] = $endpoint;
 
                 continue;
             }
@@ -320,11 +312,7 @@ final class DatabaseDeliveryStore
             }
         }
 
-        foreach ($laterEndpoints as $endpoint) {
-            if ($contributingEndpoints >= $limit) {
-                break;
-            }
-
+        while ($contributingEndpoints < $limit && ($endpoint = array_shift($laterEndpoints)) !== null) {
             if ($this->addDueDeliveries($deliveriesByOrganisation, $this->fairnessKeyOf($endpoint), $endpoint, $now, $limit, $defaultMaxConcurrency)) {
                 $contributingEndpoints++;
             }
@@ -339,7 +327,7 @@ final class DatabaseDeliveryStore
                 $candidatesByTurn[$turn][] = new DeliveryCandidateData(
                     $delivery->id,
                     $delivery->endpoint_id,
-                    (string) $fairnessKey,
+                    $fairnessKey,
                     $delivery->next_attempt_at?->getTimestamp() ?? $now->getTimestamp(),
                 );
             }
@@ -356,16 +344,13 @@ final class DatabaseDeliveryStore
      */
     private function addDueDeliveries(array &$deliveriesByOrganisation, string $fairnessKey, WebhookEndpoint $endpoint, CarbonImmutable $now, int $limit, int $defaultMaxConcurrency): bool
     {
-        $deliveries = $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency);
+        $deliveries = $this->dueForEndpoint($endpoint, $now, $limit, $defaultMaxConcurrency)->all();
 
-        if ($deliveries->isEmpty()) {
-            return false;
+        if ($deliveries !== []) {
+            $deliveriesByOrganisation[$fairnessKey] = [...$deliveriesByOrganisation[$fairnessKey] ?? [], ...$deliveries];
         }
 
-        $deliveriesByOrganisation[$fairnessKey] ??= [];
-        array_push($deliveriesByOrganisation[$fairnessKey], ...$deliveries->all());
-
-        return true;
+        return $deliveries !== [];
     }
 
     /**
@@ -391,7 +376,7 @@ final class DatabaseDeliveryStore
 
     /**
      * The decayed worker time of each unit, in milliseconds; a unit without
-     * an account has none.
+     * an account has 0.
      *
      * @param  list<string>  $fairnessKeys
      * @return array<string, int>
@@ -404,12 +389,12 @@ final class DatabaseDeliveryStore
             $hashedKeys[hash('sha256', $fairnessKey)] = $fairnessKey;
         }
 
-        $workerTime = [];
+        $workerTime = array_fill_keys($fairnessKeys, 0);
 
         foreach ((new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)->useWritePdo()->whereIn('fairness_key', array_keys($hashedKeys))->get() as $account) {
             /** @var object{fairness_key: string, used_milliseconds: int|string, measured_at: string} $account */
             $elapsedSeconds = max(0, $now->getTimestamp() - CarbonImmutable::parse($account->measured_at, 'UTC')->getTimestamp());
-            $workerTime[$hashedKeys[$account->fairness_key]] = (int) round((int) $account->used_milliseconds * 2 ** (-$elapsedSeconds / self::WORKER_TIME_HALF_LIFE_SECONDS));
+            $workerTime[$hashedKeys[$account->fairness_key]] = (int) round((int) $account->used_milliseconds * 2 ** (-$elapsedSeconds / self::workerTimeHalfLifeSeconds()));
         }
 
         return $workerTime;
@@ -422,8 +407,23 @@ final class DatabaseDeliveryStore
     public function deleteIdleWorkerTime(CarbonImmutable $now): int
     {
         return (new WebhookEndpoint)->getConnection()->table(self::WORKER_TIME_TABLE)
-            ->where('measured_at', '<', $now->subSeconds(self::WORKER_TIME_IDLE_HALF_LIVES * self::WORKER_TIME_HALF_LIFE_SECONDS)->format('Y-m-d H:i:s'))
+            ->where('measured_at', '<', $now->subSeconds(self::workerTimeIdleHalfLives() * self::workerTimeHalfLifeSeconds())->format('Y-m-d H:i:s'))
             ->delete();
+    }
+
+    /**
+     * Worker time a unit used counts half as much after ten minutes. A
+     * method rather than a constant: a constant's lines have no coverage.
+     */
+    private static function workerTimeHalfLifeSeconds(): int
+    {
+        return 600;
+    }
+
+    /** Half-lives after which an idle account is deleted. */
+    private static function workerTimeIdleHalfLives(): int
+    {
+        return 10;
     }
 
     /**
@@ -464,7 +464,7 @@ final class DatabaseDeliveryStore
             ->orderBy('next_attempt_at')
             ->orderBy('id')
             ->limit($candidateLimit)
-            ->get(['id', 'endpoint_id', 'organisation_id', 'next_attempt_at']);
+            ->get(['id', 'endpoint_id', 'next_attempt_at']);
     }
 
     /**

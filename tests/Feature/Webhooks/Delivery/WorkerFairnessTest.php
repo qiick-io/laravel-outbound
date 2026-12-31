@@ -181,7 +181,7 @@ it('halves a unit\'s worker time every ten minutes', function (): void {
     $store = app(DatabaseDeliveryStore::class);
     $store->recordWorkerTime('organisation:a', 8_000, CarbonImmutable::now());
 
-    expect($store->workerTimeOf(['organisation:a', 'organisation:b'], CarbonImmutable::now()->addMinutes(10)))->toBe(['organisation:a' => 4_000])
+    expect($store->workerTimeOf(['organisation:a', 'organisation:b'], CarbonImmutable::now()->addMinutes(10)))->toBe(['organisation:a' => 4_000, 'organisation:b' => 0])
         ->and($store->workerTimeOf(['organisation:a'], CarbonImmutable::now()->addMinutes(30)))->toBe(['organisation:a' => 1_000]);
 });
 
@@ -217,7 +217,7 @@ it('prunes worker time accounts idle for ten half-lives, and keeps them in a dry
         ->expectsOutput('Deleted 1 idle webhook worker time accounts.')
         ->assertSuccessful();
 
-    expect(array_keys($store->workerTimeOf(['organisation:idle', 'organisation:recent'], CarbonImmutable::now())))->toBe(['organisation:recent']);
+    expect($store->workerTimeOf(['organisation:idle', 'organisation:recent'], CarbonImmutable::now()->subMinutes(99)))->toBe(['organisation:idle' => 0, 'organisation:recent' => 8_000]);
 });
 
 it('keeps a unit with at least --limit silent endpoints from filling the batch', function (string $unit): void {
@@ -325,3 +325,25 @@ it('keeps delivering to a tenant\'s healthy endpoint while another of its receiv
     expect($delivered('msg_up_'))->toBeGreaterThanOrEqual((int) ($dispatched * 0.9))
         ->and($delivered('msg_other_'))->toBeGreaterThanOrEqual($hasOtherTenant ? (int) ($dispatched * 0.9) : 0);
 })->with(['the tenant alone' => [false], 'beside another tenant' => [true]]);
+
+it('weighs worker time from earlier runs the same as time used in this run', function (): void {
+    $worker = fairnessWorker($this, answerNanoseconds: 1_000_000_000);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $slow = (string) Str::uuid();
+    $busy = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $slow, 'url' => 'https://silent.example.com/1'], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $busy, 'url' => 'https://healthy.example.com/1', 'max_concurrency' => 10], 'invoice.voided');
+    app(DatabaseDeliveryStore::class)->recordWorkerTime('organisation:'.$slow, 9_000, CarbonImmutable::now());
+    $coordinator->dispatch(fairnessMessage('msg_slow'), organisationId: $slow);
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+
+    foreach (range(1, 3) as $m) {
+        $coordinator->dispatch(fairnessMessage("msg_busy_{$m}", 'invoice.voided'), organisationId: $busy);
+    }
+
+    $worker->work(200, 60);
+
+    // Three one-second sends stay below the nine seconds the slow organisation used before.
+    expect(array_map(static fn ($request): string => $request->getHeaderLine('webhook-id'), $this->transfer->requests))
+        ->toBe(['msg_busy_1', 'msg_busy_2', 'msg_busy_3', 'msg_slow']);
+});

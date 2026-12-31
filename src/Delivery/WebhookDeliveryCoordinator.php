@@ -203,9 +203,7 @@ final class WebhookDeliveryCoordinator
         }
 
         $attemptCount = 0;
-        $deadline = $maxSeconds === null ? null : $this->nanoseconds() + $maxSeconds * self::NANOSECONDS_PER_SECOND;
-        // Worker time per unit in nanoseconds, from earlier runs and this one.
-        $unitTime = [];
+        $deadline = $maxSeconds === null ? PHP_INT_MAX : $this->nanoseconds() + $maxSeconds * self::NANOSECONDS_PER_SECOND;
         $timedOutEndpoints = [];
         $attemptedDeliveries = [];
         $sendBudget = null;
@@ -213,29 +211,23 @@ final class WebhookDeliveryCoordinator
         // A batch holds at most one turn per free slot, so it is refilled
         // until the budget, the limit or the due work runs out. An endpoint
         // that timed out waits for the next run; its unit's others go on.
-        while ($attemptCount < $limit) {
+        do {
+            $attemptsBefore = $attemptCount;
             $candidatesByOrganisation = [];
 
-            foreach ($this->store->dueCandidates($limit - $attemptCount, $this->defaultMaxConcurrency, $timedOutEndpoints) as $candidate) {
-                if (! isset($attemptedDeliveries[$candidate->deliveryId]) && ! isset($timedOutEndpoints[$candidate->endpointId])) {
+            foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency, $timedOutEndpoints) as $candidate) {
+                if (! isset($attemptedDeliveries[$candidate->deliveryId])) {
                     $candidatesByOrganisation[$candidate->fairnessKey][] = $candidate;
                 }
             }
 
-            if ($candidatesByOrganisation === []) {
-                return $attemptCount;
-            }
+            // Each unit starts from the worker time it used so far, in this
+            // run and earlier ones, so a unit whose sends were slow waits
+            // behind the others.
+            $workerTime = $this->store->workerTimeOf(array_keys($candidatesByOrganisation), CarbonImmutable::now('UTC'));
 
-            // Each unit starts from the worker time it used in earlier runs,
-            // so a unit whose sends were slow waits behind the others.
-            $newUnits = array_values(array_diff(array_map('strval', array_keys($candidatesByOrganisation)), array_keys($unitTime)));
-
-            foreach ($this->store->workerTimeOf($newUnits, CarbonImmutable::now('UTC')) + array_fill_keys($newUnits, 0) as $organisationKey => $milliseconds) {
-                $unitTime[$organisationKey] = $milliseconds * self::NANOSECONDS_PER_MILLISECOND;
-            }
-
-            if ($sendBudget === null && $maxSeconds !== null && count($unitTime) > 1) {
-                $sendBudget = $this->sharedSendBudget($maxSeconds);
+            if ($maxSeconds !== null && count($candidatesByOrganisation) > 1) {
+                $sendBudget ??= $this->sharedSendBudget($maxSeconds);
             }
 
             // Sorting one head per unit keeps all its other deliveries in due
@@ -243,42 +235,27 @@ final class WebhookDeliveryCoordinator
             /** @var SplMinHeap<array{int, int, int, string, int}> $turns */
             $turns = new SplMinHeap;
 
-            foreach ($candidatesByOrganisation as $organisationKey => $deliveries) {
-                $organisationKey = (string) $organisationKey;
-                $turns->insert([$unitTime[$organisationKey], $deliveries[0]->nextAttemptAt, $deliveries[0]->deliveryId, $organisationKey, 0]);
+            foreach ($candidatesByOrganisation as $deliveries) {
+                $first = $deliveries[0];
+                $turns->insert([$workerTime[$first->fairnessKey] * self::NANOSECONDS_PER_MILLISECOND, $first->nextAttemptAt, $first->deliveryId, $first->fairnessKey, 0]);
             }
 
-            $batchAttempts = 0;
             // The least time of a unit that used up its candidates in this
             // batch: a unit with more time used waits for the refill, so the
             // batch size does not hand the rest of the run to slow units.
             $exhaustedUnitTime = PHP_INT_MAX;
 
-            while (! $turns->isEmpty() && $attemptCount < $limit) {
+            while (! $turns->isEmpty() && $turns->top()[0] <= $exhaustedUnitTime) {
                 [$timeUsed, , , $organisationKey, $position] = $turns->extract();
-
-                if ($timeUsed > $exhaustedUnitTime) {
-                    break;
-                }
-
                 $candidate = $candidatesByOrganisation[$organisationKey][$position];
-                $attemptedDeliveries[$candidate->deliveryId] = true;
+                $attemptedDeliveries[$candidate->deliveryId] = $candidate->deliveryId;
                 $startedAt = $this->nanoseconds();
 
-                if ($deadline !== null && $startedAt >= $deadline) {
+                // A send cut short by the run's end would be recorded as the
+                // receiver's timeout: in a shared run, start none without its
+                // full share.
+                if ($deadline - $startedAt < ($sendBudget ?? 1)) {
                     return $attemptCount;
-                }
-
-                $sendDeadline = null;
-
-                if ($sendBudget !== null) {
-                    // A send cut short by the run's end would be recorded as the
-                    // receiver's timeout: start none without its full share.
-                    if ((int) $deadline - $startedAt < $sendBudget) {
-                        return $attemptCount;
-                    }
-
-                    $sendDeadline = $startedAt + $sendBudget;
                 }
 
                 try {
@@ -286,10 +263,9 @@ final class WebhookDeliveryCoordinator
 
                     if ($delivery !== null) {
                         $attemptCount++;
-                        $batchAttempts++;
 
-                        if ($this->attempt($delivery, $sendDeadline)) {
-                            $timedOutEndpoints[$candidate->endpointId] = true;
+                        if ($this->attempt($delivery, $sendBudget === null ? null : $startedAt + $sendBudget)) {
+                            $timedOutEndpoints[$candidate->endpointId] = $candidate->endpointId;
                         }
                     }
                 } catch (Throwable $exception) {
@@ -299,30 +275,28 @@ final class WebhookDeliveryCoordinator
                 }
 
                 $timeUsed += $this->nanoseconds() - $startedAt;
-                $unitTime[$organisationKey] = $timeUsed;
+                $this->store->recordWorkerTime($organisationKey, intdiv($timeUsed, self::NANOSECONDS_PER_MILLISECOND), CarbonImmutable::now('UTC'));
 
-                try {
-                    $this->store->recordWorkerTime($organisationKey, intdiv($timeUsed, self::NANOSECONDS_PER_MILLISECOND), CarbonImmutable::now('UTC'));
-                } catch (Throwable $exception) {
-                    $this->exceptionHandler->report($exception);
+                if ($attemptCount === $limit) {
+                    return $attemptCount;
                 }
 
-                do {
-                    $next = $candidatesByOrganisation[$organisationKey][++$position] ?? null;
-                } while ($next !== null && isset($timedOutEndpoints[$next->endpointId]));
+                // The unit's other endpoints come back with the next batch.
+                if (isset($timedOutEndpoints[$candidate->endpointId])) {
+                    continue;
+                }
+
+                $nextPosition = $position + 1;
+                $next = $candidatesByOrganisation[$organisationKey][$nextPosition] ?? null;
 
                 if ($next === null) {
                     $exhaustedUnitTime = min($exhaustedUnitTime, $timeUsed);
                 } else {
-                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $position]);
+                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $nextPosition]);
                 }
             }
-
             // Nothing could be claimed: the rest belongs to another worker.
-            if ($batchAttempts === 0) {
-                return $attemptCount;
-            }
-        }
+        } while ($attemptCount > $attemptsBefore);
 
         return $attemptCount;
     }
