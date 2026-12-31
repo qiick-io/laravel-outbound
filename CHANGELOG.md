@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.9] - 2026-12-31
+
+### Changed
+
+- **Project governance.** The governance and contribution guides document maintainer responsibilities and private reporting. The code of conduct includes the full Contributor Covenant 2.1. The governance file records the live F15 repository-control exceptions.
+
+- **Agent standards sync.** Bumped the app-ui standards pin so managed agent files use visible block delimiters instead of HTML comments, matching qiick-io/externa-core#1161 and qiick-io/signaculum-core#578.
+
+- **Docs.** The README requirements now name `proc_open` and the PHP CLI, which webhook sends need to resolve host names within their deadline. The README also says that the default disable notice does not check the creator's current access and that `SecretRotator::rotate()` does not cap the grace period. `docs/public-api.md` lists `webhook_subscriptions.filter` as reserved: `dispatch()` does not read it.
+
+- **Webhook delivery.** The delivery worker now carries each organisation's worker time from one run to the next, gives endpoints without an organisation their own share (by scope value, else by creator, else by endpoint), takes further batches of due deliveries within a run, lets a single send in a shared run use a sixth of `--max-seconds` (at least the connect timeout), and starts no send it cannot give that share. See [UPGRADING.md](UPGRADING.md).
+
+- **Webhook delivery.** `outbound:prune-deliveries` deletes worker time accounts idle for ten half-lives.
+- **Webhook delivery.** Endpoint headers can no longer set `Content-Length`, `Transfer-Encoding`, `Connection`, `Expect`, `TE`, `Upgrade` or `Proxy-Authorization`.
+- **Verifier.** `StandardWebhookVerifier` and `StandardWebhookSigner` refuse a `webhook-id` over 191 bytes.
+- **Export.** `OutboundExporter` no longer exports `receiver_request_id` and `pinned_address` of delivery attempts.
+- **HTTP client.** `PinnedHttpClient` keeps only TCP tuning from the curl options of an injected HTTP factory; the client's redirect, protocol, pinning, timeout, proxy and TLS settings always win.
+- **Docs.** The README says that with private hosts allowed, link-local addresses outside the metadata list are reachable.
+
+### Upgrade notes
+
+- Run `php artisan migrate`: a new migration creates the `webhook_worker_time` table.
+- Export orchestrators and fixtures that expect `receiver_request_id` or `pinned_address` in attempt rows must drop them. Integrations that passed other curl options through an injected HTTP factory lose them; see [UPGRADING.md](UPGRADING.md).
+
 ## [1.0.0-rc.8] - 2026-12-28
 
 ### Added
@@ -813,7 +837,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.8...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.9...develop
+[1.0.0-rc.9]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.7...v1.0.0-rc.8
 [1.0.0-rc.7]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.6...v1.0.0-rc.7
 [1.0.0-rc.6]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.5...v1.0.0-rc.6

@@ -41,9 +41,9 @@ The disposable beta reset ends with the RC.
 
 ## To 1.0.0-rc.9
 
-Run `composer update qiick/laravel-outbound`, then `php artisan migrate`. The
-new migration only creates the `webhook_worker_time` table; no existing table
-or row changes. If you publish the package migrations
+From `1.0.0-rc.8`, run `composer update qiick/laravel-outbound`, then
+`php artisan migrate`. The new migration only creates the
+`webhook_worker_time` table; no existing table or row changes. If you publish the package migrations
 (`OUTBOUND_MIGRATIONS_LOAD=false`), copy
 `2026_12_31_000001_create_webhook_worker_time_table.php` from the package
 first. Run `php artisan outbound:check` and restart the delivery workers once
