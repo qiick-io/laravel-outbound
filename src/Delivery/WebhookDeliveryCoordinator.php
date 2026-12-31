@@ -79,12 +79,9 @@ final class WebhookDeliveryCoordinator
     /** In a shared run, a single send may use at most a sixth of the run budget. */
     private const SHARED_SEND_BUDGET_DIVISOR = 6;
 
-    /** After a slow-lane send, healthy work goes first for four times as long: it keeps four fifths. */
-    private const SLOW_LANE_DIVISOR = 5;
+    private const FAST_LANE = 'fast';
 
-    private const FAST_LANE = 0;
-
-    private const SLOW_LANE = 1;
+    private const SLOW_LANE = 'slow';
 
     /**
      * @param  int  $timeoutSeconds  `outbound.webhooks.timeout_seconds` (15)
@@ -222,10 +219,10 @@ final class WebhookDeliveryCoordinator
         $attemptedDeliveries = [];
         $sendBudget = null;
         $seenUnits = [];
-        $slowLaneOpensAt = 0;
+        $slowLaneOpensAt = PHP_INT_MIN;
         // The wall clock the slow lane's shared time is compared with,
         // advanced by each send's monotonic time and caught up at each refill.
-        $nowMilliseconds = 0;
+        $nowMilliseconds = PHP_INT_MIN;
 
         // A batch holds at most one turn per free slot, so it is refilled
         // until the budget, the limit or the due work runs out. A paused
@@ -246,7 +243,7 @@ final class WebhookDeliveryCoordinator
             // run, earlier ones and other workers, so a unit whose sends
             // were slow waits behind the others.
             $unitTime = array_map(static fn (int $milliseconds): int => $milliseconds * self::NANOSECONDS_PER_MILLISECOND, $this->store->workerTimeOf($units, CarbonImmutable::now('UTC')));
-            $slowLaneOpensAt = max($slowLaneOpensAt, $this->store->slowLaneOpensAt()?->getTimestampMs() ?? 0);
+            $slowLaneOpensAt = max($slowLaneOpensAt, $this->store->slowLaneOpensAt()?->getTimestampMs() ?? PHP_INT_MIN);
             $nowMilliseconds = max($nowMilliseconds, CarbonImmutable::now('UTC')->getTimestampMs());
 
             // A run is shared once it has seen two units, in one batch or across batches.
@@ -259,12 +256,12 @@ final class WebhookDeliveryCoordinator
             // Sorting one head per unit and lane keeps all its other
             // deliveries in due order while its position changes after each
             // attempt.
-            /** @var array<int, SplMinHeap<array{int, int, int, string, int}>> $turns */
+            /** @var array<string, SplMinHeap<array{int, int, int, string, int}>> $turns */
             $turns = [self::FAST_LANE => new SplMinHeap, self::SLOW_LANE => new SplMinHeap];
 
             foreach ($candidatesByLane as $lane => $candidatesByUnit) {
                 foreach ($candidatesByUnit as $unit => $candidates) {
-                    $turns[$lane]->insert([$unitTime[$unit], $candidates[0]->nextAttemptAt, $candidates[0]->deliveryId, (string) $unit, 0]);
+                    $turns[$lane]->insert([$unitTime[$unit], $candidates[0]->nextAttemptAt, $candidates[0]->deliveryId, $unit, 0]);
                 }
             }
 
@@ -309,7 +306,7 @@ final class WebhookDeliveryCoordinator
                 $this->store->recordWorkerTime($unit, $sendMilliseconds, CarbonImmutable::now('UTC'));
 
                 if ($lane === self::SLOW_LANE) {
-                    $slowLaneOpensAt = max($slowLaneOpensAt, $nowMilliseconds + (self::SLOW_LANE_DIVISOR - 1) * $sendMilliseconds);
+                    $slowLaneOpensAt = max($slowLaneOpensAt, $nowMilliseconds + (self::slowLaneDivisor() - 1) * $sendMilliseconds);
                     $this->store->closeSlowLaneUntil(CarbonImmutable::createFromTimestampMsUTC($slowLaneOpensAt));
                 }
 
@@ -344,9 +341,9 @@ final class WebhookDeliveryCoordinator
      * only when its unit has used less time (or is due earlier); a batch
      * whose healthy turns ran out ends, so the refill brings more of them.
      *
-     * @param  array<int, SplMinHeap<array{int, int, int, string, int}>>  $turns
+     * @param  array<string, SplMinHeap<array{int, int, int, string, int}>>  $turns
      */
-    private static function nextLane(array $turns, bool $hasFastWork, int $exhaustedUnitTime, int $slowLaneOpensAt, int $nowMilliseconds): ?int
+    private static function nextLane(array $turns, bool $hasFastWork, int $exhaustedUnitTime, int $slowLaneOpensAt, int $nowMilliseconds): ?string
     {
         $hasFastTurn = ! $turns[self::FAST_LANE]->isEmpty() && $turns[self::FAST_LANE]->top()[0] <= $exhaustedUnitTime;
         $hasSlowTurn = ! $turns[self::SLOW_LANE]->isEmpty() && $turns[self::SLOW_LANE]->top()[0] <= $exhaustedUnitTime;
@@ -356,6 +353,16 @@ final class WebhookDeliveryCoordinator
         }
 
         return $hasFastTurn ? self::FAST_LANE : null;
+    }
+
+    /**
+     * After a slow-lane send, healthy work goes first for four times as long:
+     * it keeps four fifths. A method rather than a constant: a constant's
+     * lines have no coverage.
+     */
+    private static function slowLaneDivisor(): int
+    {
+        return 5;
     }
 
     /**

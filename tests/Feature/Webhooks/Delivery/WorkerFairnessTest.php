@@ -493,3 +493,29 @@ it('ends an endpoint\'s pause with a manual redelivery, keeping its strikes', fu
         ->and($endpoint->slow_strikes)->toBe(3)
         ->and($worker->work(200, 60))->toBe(1);
 });
+
+it('ends a batch once a unit with less time has run out, in either lane', function (bool $isProven): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $narrow = (string) Str::uuid();
+    $wide = (string) Str::uuid();
+    $proven = $isProven ? ['last_success_at' => '2026-11-23 09:00:00'] : [];
+    // One candidate per batch for the narrow unit, three for the wide one.
+    fairnessEndpoint(['organisation_id' => $narrow, 'url' => 'https://healthy.example.com/narrow', 'max_concurrency' => 1, ...$proven], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $wide, 'url' => 'https://healthy.example.com/wide', 'max_concurrency' => 10, ...$proven], 'invoice.voided');
+
+    foreach (range(1, 3) as $m) {
+        $coordinator->dispatch(fairnessMessage("msg_narrow_{$m}"), organisationId: $narrow);
+        $coordinator->dispatch(fairnessMessage("msg_wide_{$m}", 'invoice.voided'), organisationId: $wide);
+    }
+
+    // The narrow unit's deliveries are older; the wide one already used as
+    // much time as one send takes.
+    WebhookDelivery::query()->where('organisation_id', $narrow)->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    app(DatabaseDeliveryStore::class)->recordWorkerTime('organisation:'.$wide, 100, CarbonImmutable::now());
+
+    $worker->work(200, 60);
+
+    expect(array_map(static fn ($request): string => $request->getHeaderLine('webhook-id'), $this->transfer->requests))
+        ->toBe(['msg_narrow_1', 'msg_wide_1', 'msg_narrow_2', 'msg_wide_2', 'msg_narrow_3', 'msg_wide_3']);
+})->with(['healthy endpoints' => [true], 'endpoints in the slow lane' => [false]]);

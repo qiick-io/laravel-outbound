@@ -55,21 +55,6 @@ final class DatabaseDeliveryStore
     /** The worker's time account per fairness unit. */
     public const WORKER_TIME_TABLE = 'webhook_worker_time';
 
-    /** An attempt this long (whatever its outcome) is slow and strikes its endpoint. */
-    private const SLOW_SEND_MILLISECONDS = 2_000;
-
-    /** The first pause after a timeout; each further strike doubles it. */
-    private const PAUSE_BASE_SECONDS = 30;
-
-    /** Caps the pause at 32 minutes, so auto-disable is still reached within hours. */
-    private const MAX_SLOW_STRIKES = 7;
-
-    /** A strike lapses an hour after the endpoint's last pause or slow attempt. */
-    private const STRIKE_LAPSE_SECONDS = 3_600;
-
-    /** Worker time is added up per unit in clock-aligned ten-minute windows. */
-    private const WORKER_TIME_WINDOW_SECONDS = 600;
-
     /** The unit of endpoints without an organisation, scope value or creator. */
     private const UNOWNED_FAIRNESS_KEY = 'unowned';
 
@@ -314,21 +299,23 @@ final class DatabaseDeliveryStore
         $deliveriesByOrganisation = [];
         // Up to $limit contributing endpoints per lane, so endpoints in the
         // slow lane, however many, never crowd healthy ones out of the batch.
-        $laneRoom = [0 => $limit, 1 => $shouldSkipSlow ? 0 : $limit];
+        $laneRoom = ['fast' => $limit, 'slow' => $shouldSkipSlow ? 0 : $limit];
         // A unit's further endpoints wait until every unit had its first, so
         // one scope value with many endpoints cannot fill the batch either.
         $laterEndpoints = [];
         $slowEndpointIds = [];
 
         foreach ($endpoints as $endpoint) {
-            $lane = (int) self::isInSlowLane($endpoint, $now);
+            $lane = self::isInSlowLane($endpoint, $now) ? 'slow' : 'fast';
 
+            // A full lane takes no further endpoint. The scan goes on, for
+            // the other lane; it costs only the rows already streamed.
             if ($laneRoom[$lane] === 0) {
                 continue;
             }
 
-            if ($lane === 1) {
-                $slowEndpointIds[$endpoint->id] = true;
+            if ($lane === 'slow') {
+                $slowEndpointIds[$endpoint->id] = $endpoint->id;
             }
 
             $organisationKey = $this->fairnessKeyOf($endpoint);
@@ -342,8 +329,8 @@ final class DatabaseDeliveryStore
                 continue;
             }
 
-            if ($this->addDueDeliveries($deliveriesByOrganisation, $organisationKey, $endpoint, $now, $limit, $defaultMaxConcurrency) && --$laneRoom[$lane] + $laneRoom[1 - $lane] === 0) {
-                break;
+            if ($this->addDueDeliveries($deliveriesByOrganisation, $organisationKey, $endpoint, $now, $limit, $defaultMaxConcurrency)) {
+                $laneRoom[$lane]--;
             }
         }
 
@@ -392,19 +379,19 @@ final class DatabaseDeliveryStore
      *
      * @param  array<string, list<WebhookDelivery>>  $deliveriesByOrganisation
      * @param  list<WebhookEndpoint>  $laterEndpoints
-     * @param  array<int, true>  $slowEndpointIds
-     * @param  array{0: int, 1: int}  $laneRoom
+     * @param  array<int, int>  $slowEndpointIds
+     * @param  array{fast: int, slow: int}  $laneRoom
      */
     private function addLaterDueDeliveries(array &$deliveriesByOrganisation, array $laterEndpoints, array $slowEndpointIds, array $laneRoom, CarbonImmutable $now, int $limit, int $defaultMaxConcurrency): void
     {
         $candidateLimits = [];
 
         foreach ($laterEndpoints as $endpoint) {
-            $lane = (int) isset($slowEndpointIds[$endpoint->id]);
-            $candidateLimit = $this->candidateLimitOf($endpoint, $now, $limit, $defaultMaxConcurrency);
+            $lane = isset($slowEndpointIds[$endpoint->id]) ? 'slow' : 'fast';
 
-            if ($laneRoom[$lane] > 0 && $candidateLimit > 0) {
-                $candidateLimits[$endpoint->id] = [$endpoint, $candidateLimit];
+            // The ranked query already left out endpoints without a free slot or rate window.
+            if ($laneRoom[$lane] > 0) {
+                $candidateLimits[$endpoint->id] = [$endpoint, $this->candidateLimitOf($endpoint, $now, $limit, $defaultMaxConcurrency)];
                 $laneRoom[$lane]--;
             }
         }
@@ -422,7 +409,8 @@ final class DatabaseDeliveryStore
         $deliveries = WebhookDelivery::onWriteConnection()
             ->withoutGlobalScopes()
             ->fromSub($dueByEndpoint, 'webhook_deliveries')
-            ->where('endpoint_turn', '<=', max(array_column($candidateLimits, 1)))
+            // No endpoint may contribute more than $limit; each one's own limit is applied below.
+            ->where('endpoint_turn', '<=', $limit)
             ->get(['id', 'endpoint_id', 'next_attempt_at', 'endpoint_turn']);
 
         foreach ($deliveries as $delivery) {
@@ -468,20 +456,20 @@ final class DatabaseDeliveryStore
     public function workerTimeOf(array $fairnessKeys, CarbonImmutable $now): array
     {
         $windowStart = self::workerTimeWindowStart($now);
-        $previousShare = 1 - ($now->getTimestamp() - $windowStart) / self::WORKER_TIME_WINDOW_SECONDS;
+        $previousShare = 1 - ($now->getTimestamp() - $windowStart) / self::workerTimeWindowSeconds();
         $windowsByKey = [];
 
         foreach ($fairnessKeys as $fairnessKey) {
             $windowsByKey[self::workerTimeKey($windowStart, $fairnessKey)] = [$fairnessKey, 1];
-            $windowsByKey[self::workerTimeKey($windowStart - self::WORKER_TIME_WINDOW_SECONDS, $fairnessKey)] = [$fairnessKey, $previousShare];
+            $windowsByKey[self::workerTimeKey($windowStart - self::workerTimeWindowSeconds(), $fairnessKey)] = [$fairnessKey, $previousShare];
         }
 
         $workerTime = array_fill_keys($fairnessKeys, 0.0);
 
         foreach ($this->workerTimeTable()->useWritePdo()->whereIn('fairness_key', array_keys($windowsByKey))->get() as $account) {
-            /** @var object{fairness_key: string, used_milliseconds: int|string} $account */
+            /** @var object{fairness_key: string, used_milliseconds: int|numeric-string} $account */
             [$fairnessKey, $share] = $windowsByKey[$account->fairness_key];
-            $workerTime[$fairnessKey] += (int) $account->used_milliseconds * $share;
+            $workerTime[$fairnessKey] += $account->used_milliseconds * $share;
         }
 
         return array_map(static fn (float $milliseconds): int => (int) round($milliseconds), $workerTime);
@@ -495,7 +483,7 @@ final class DatabaseDeliveryStore
     public function deleteIdleWorkerTime(CarbonImmutable $now): int
     {
         return $this->workerTimeTable()
-            ->where('measured_at', '<', $now->subSeconds(2 * self::WORKER_TIME_WINDOW_SECONDS)->format('Y-m-d H:i:s'))
+            ->where('measured_at', '<', $now->subSeconds(2 * self::workerTimeWindowSeconds())->format('Y-m-d H:i:s'))
             ->delete();
     }
 
@@ -520,9 +508,9 @@ final class DatabaseDeliveryStore
             return;
         }
 
-        $this->workerTimeTable()->insertOrIgnore(['fairness_key' => $key, 'used_milliseconds' => 0, 'measured_at' => CarbonImmutable::createFromTimestampUTC($windowStart)->format('Y-m-d H:i:s')]);
+        $this->createWorkerTimeRow($key, CarbonImmutable::createFromTimestampUTC($windowStart)->format('Y-m-d H:i:s'));
         $this->workerTimeTable()->where('fairness_key', $key)->increment('used_milliseconds', $usedMilliseconds);
-        $this->workerTimeTable()->where('fairness_key', self::workerTimeKey($windowStart - 2 * self::WORKER_TIME_WINDOW_SECONDS, $fairnessKey))->delete();
+        $this->workerTimeTable()->where('fairness_key', self::workerTimeKey($windowStart - 2 * self::workerTimeWindowSeconds(), $fairnessKey))->delete();
     }
 
     /**
@@ -541,12 +529,51 @@ final class DatabaseDeliveryStore
     {
         $key = hash('sha256', self::SLOW_LANE_KEY);
         $measuredAt = $opensAt->utc()->format('Y-m-d H:i:s');
-        $moveLater = fn (): int => $this->workerTimeTable()->where('fairness_key', $key)->where('measured_at', '<', $measuredAt)->update(['measured_at' => $measuredAt]);
 
-        if ($moveLater() === 0) {
-            $this->workerTimeTable()->insertOrIgnore(['fairness_key' => $key, 'used_milliseconds' => 0, 'measured_at' => $measuredAt]);
-            $moveLater();
-        }
+        // Slow-lane sends are rare: two statements each, no read.
+        $this->createWorkerTimeRow($key, $measuredAt);
+        $this->workerTimeTable()->where('fairness_key', $key)->where('measured_at', '<', $measuredAt)->update(['measured_at' => $measuredAt]);
+    }
+
+    /** An empty row; nothing when it exists, without an error that would abort a PostgreSQL transaction. */
+    private function createWorkerTimeRow(string $key, string $measuredAt): void
+    {
+        $this->workerTimeTable()->insertOrIgnore(['fairness_key' => $key, 'used_milliseconds' => 0, 'measured_at' => $measuredAt]);
+    }
+
+    /*
+     * The values below are methods rather than constants, as elsewhere in
+     * this class: a constant's lines have no coverage for the mutation gate.
+     */
+
+    /** An attempt this long (whatever its outcome) is slow and strikes its endpoint. */
+    private static function slowSendMilliseconds(): int
+    {
+        return 2_000;
+    }
+
+    /** The first pause after a timeout; each further strike doubles it. */
+    private static function pauseBaseSeconds(): int
+    {
+        return 30;
+    }
+
+    /** Caps the pause at 32 minutes, so auto-disable is still reached within hours. */
+    private static function maxSlowStrikes(): int
+    {
+        return 7;
+    }
+
+    /** A strike lapses an hour after the endpoint's last pause or slow attempt. */
+    private static function strikeLapseSeconds(): int
+    {
+        return 3_600;
+    }
+
+    /** Worker time is added up per unit in clock-aligned ten-minute windows. */
+    private static function workerTimeWindowSeconds(): int
+    {
+        return 600;
     }
 
     private function workerTimeTable(): QueryBuilder
@@ -559,7 +586,7 @@ final class DatabaseDeliveryStore
     {
         $timestamp = $now->getTimestamp();
 
-        return $timestamp - $timestamp % self::WORKER_TIME_WINDOW_SECONDS;
+        return $timestamp - $timestamp % self::workerTimeWindowSeconds();
     }
 
     private static function workerTimeKey(int $windowStart, string $fairnessKey): string
@@ -578,7 +605,8 @@ final class DatabaseDeliveryStore
             return $endpoint->slow_strikes;
         }
 
-        $lapsedStrikes = intdiv(max(0, $now->getTimestamp() - $endpoint->paused_until->getTimestamp()), self::STRIKE_LAPSE_SECONDS);
+        // A pause never ends more than 32 minutes ahead, so an hour cannot be negative.
+        $lapsedStrikes = intdiv($now->getTimestamp() - $endpoint->paused_until->getTimestamp(), self::strikeLapseSeconds());
 
         return max(0, $endpoint->slow_strikes - $lapsedStrikes);
     }
@@ -603,7 +631,7 @@ final class DatabaseDeliveryStore
      */
     private static function slowStandingChanges(WebhookEndpoint $endpoint, ?string $errorCode, int $durationMilliseconds, CarbonImmutable $attemptedAt, CarbonImmutable $now): array
     {
-        $isSlow = $durationMilliseconds >= self::SLOW_SEND_MILLISECONDS;
+        $isSlow = $durationMilliseconds >= self::slowSendMilliseconds();
         // A stalled name server is in the endpoint owner's hands too.
         $isTimedOut = $errorCode === OutboundTransportErrorKindEnum::Timeout->value || ($errorCode === 'dns' && $isSlow);
 
@@ -615,11 +643,11 @@ final class DatabaseDeliveryStore
             return [];
         }
 
-        $strikes = min(self::MAX_SLOW_STRIKES, self::effectiveSlowStrikes($endpoint, $now) + 1);
+        $strikes = min(self::maxSlowStrikes(), self::effectiveSlowStrikes($endpoint, $now) + 1);
 
         return [
             'slow_strikes' => $strikes,
-            'paused_until' => $isTimedOut ? $now->addSeconds(self::PAUSE_BASE_SECONDS * 2 ** ($strikes - 1)) : $now,
+            'paused_until' => $isTimedOut ? $now->addSeconds(self::pauseBaseSeconds() * 2 ** ($strikes - 1)) : $now,
         ];
     }
 
@@ -801,7 +829,7 @@ final class DatabaseDeliveryStore
         $isRecorded = WebhookDelivery::query()->getConnection()->transaction(function () use ($delivery, $attemptAttributes, $deliveryChanges, $isSuccess, $isReceiverOutcome, $shouldRequireLiveDelivery): bool {
             // Claims take the endpoint lock first. Match that order when
             // recording an attempt and updating the endpoint's streak.
-            $endpoint = WebhookEndpoint::withTrashed()->whereKey($delivery->endpoint_id)->lockForUpdate()->first(['id', 'consecutive_failures', 'slow_strikes', 'paused_until']);
+            $endpoint = WebhookEndpoint::withTrashed()->whereKey($delivery->endpoint_id)->lockForUpdate()->first(['consecutive_failures', 'slow_strikes', 'paused_until']);
 
             // Purged while the attempt was on the wire, with its deliveries.
             if ($endpoint === null) {
@@ -864,10 +892,11 @@ final class DatabaseDeliveryStore
             ])->save();
 
             $errorCode = $attemptAttributes['error_code'] ?? null;
-            $durationMilliseconds = $attemptAttributes['duration_ms'] ?? 0;
+            $durationMilliseconds = $attemptAttributes['duration_ms'] ?? null;
             $attemptedAt = $attemptAttributes['attempted_at'] ?? null;
-            $standingChanges = $attemptedAt instanceof CarbonImmutable
-                ? self::slowStandingChanges($endpoint, is_string($errorCode) ? $errorCode : null, is_int($durationMilliseconds) ? $durationMilliseconds : 0, $attemptedAt, CarbonImmutable::now('UTC'))
+            // An attempt without its duration (as written by tests) says nothing about speed.
+            $standingChanges = is_int($durationMilliseconds) && $attemptedAt instanceof CarbonImmutable
+                ? self::slowStandingChanges($endpoint, is_string($errorCode) ? $errorCode : null, $durationMilliseconds, $attemptedAt, CarbonImmutable::now('UTC'))
                 : [];
 
             if ($isReceiverOutcome) {

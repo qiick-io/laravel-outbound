@@ -222,7 +222,8 @@ it('counts the previous window of worker time in proportion to what is left of i
 })->with([
     'at the window start' => [0, 9_000],
     'a quarter in' => [150, 7_000],
-    'rounding to the millisecond' => [598, 1_027],
+    'rounding up' => [598, 1_027],
+    'rounding down' => [599, 1_013],
     'a window later' => [600, 1_000],
     'two windows later' => [1_200, 0],
 ]);
@@ -236,12 +237,13 @@ it('adds the worker time of every writer, and skips a send that took no time', f
 
     $second->recordWorkerTime('organisation:a', 300, CarbonImmutable::now());
     $first->recordWorkerTime('organisation:a', 200, CarbonImmutable::now());
+    $first->recordWorkerTime('organisation:b', 1, CarbonImmutable::now());
     $first->recordWorkerTime('organisation:zero', 0, CarbonImmutable::now());
     $first->recordWorkerTime('organisation:negative', -5, CarbonImmutable::now());
 
-    expect($first->workerTimeOf(['organisation:a', 'organisation:zero', 'organisation:negative'], CarbonImmutable::now()))
-        ->toBe(['organisation:a' => 500, 'organisation:zero' => 0, 'organisation:negative' => 0])
-        ->and(DB::table('webhook_worker_time')->count())->toBe(1);
+    expect($first->workerTimeOf(['organisation:a', 'organisation:b', 'organisation:zero', 'organisation:negative'], CarbonImmutable::now()))
+        ->toBe(['organisation:a' => 500, 'organisation:b' => 1, 'organisation:zero' => 0, 'organisation:negative' => 0])
+        ->and(DB::table('webhook_worker_time')->count())->toBe(2);
 });
 
 it('deletes a unit\'s window before the previous one on its first write of a new window', function (): void {
@@ -254,6 +256,13 @@ it('deletes a unit\'s window before the previous one on its first write of a new
 
     expect(DB::table('webhook_worker_time')->pluck('measured_at')->sort()->values()->all())
         ->toBe(['2026-11-23 09:40:00', '2026-11-23 09:50:00', '2026-11-23 10:00:00']);
+});
+
+it('keys a window by its start and the unit, so every worker finds the same row', function (): void {
+    // 10:00:00 UTC on 2026-11-23.
+    DB::table('webhook_worker_time')->insert(['fairness_key' => hash('sha256', '1795428000|organisation:a'), 'used_milliseconds' => 700, 'measured_at' => '2026-11-23 10:00:00']);
+
+    expect(app(DatabaseDeliveryStore::class)->workerTimeOf(['organisation:a'], CarbonImmutable::now()))->toBe(['organisation:a' => 700]);
 });
 
 it('ignores an account written by an earlier version without a window', function (): void {

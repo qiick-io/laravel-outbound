@@ -190,3 +190,18 @@ it('shares when the slow lane opens again across stores, never moving it backwar
     expect($first->slowLaneOpensAt()?->format('H:i:s'))->toBe('10:01:00')
         ->and(WebhookDelivery::query()->getConnection()->table('webhook_worker_time')->count())->toBe(1);
 });
+
+it('records nothing for an endpoint purged while its attempt was on the wire', function (): void {
+    $endpoint = standingEndpoint();
+    $delivery = $endpoint->deliveries()->make([
+        'event_id' => 'msg_purged', 'event_type' => 'invoice.paid', 'occurred_at' => now(), 'payload_version' => '1', 'max_attempts' => 10,
+    ])->usePayload('{}')->forceFill(['next_attempt_at' => now(), 'payload_expires_at' => now()->addDays(30)]);
+    $delivery->save();
+    $store = app(DatabaseDeliveryStore::class);
+    $claim = $store->claim($delivery->id, 60, 2);
+    $store->purgeEndpoint($endpoint->id);
+
+    expect($claim)->not->toBeNull()
+        ->and($store->recordAttempt($claim, ['attempt' => 1, 'webhook_timestamp' => now()->getTimestamp(), 'signature_schemes' => 'v1', 'attempted_at' => CarbonImmutable::now('UTC'),
+            'status' => WebhookAttemptStatusEnum::Failed, 'error_code' => 'timeout', 'duration_ms' => 10_000], ['next_attempt_at' => now()->addMinute()], false, true))->toBeFalse();
+});
