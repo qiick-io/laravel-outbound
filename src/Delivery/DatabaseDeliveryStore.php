@@ -306,10 +306,15 @@ final class DatabaseDeliveryStore
         $slowEndpointIds = [];
 
         foreach ($endpoints as $endpoint) {
+            // The rest of the scan could add only slow endpoints: stop, so a
+            // large backlog is not streamed in full at every refill.
+            if ($laneRoom['fast'] === 0) {
+                break;
+            }
+
             $lane = self::isInSlowLane($endpoint, $now) ? 'slow' : 'fast';
 
-            // A full lane takes no further endpoint. The scan goes on, for
-            // the other lane; it costs only the rows already streamed.
+            // A full slow lane takes no further endpoint; the scan goes on for healthy ones.
             if ($laneRoom[$lane] === 0) {
                 continue;
             }
@@ -547,7 +552,7 @@ final class DatabaseDeliveryStore
      */
 
     /** An attempt this long (whatever its outcome) is slow and strikes its endpoint. */
-    private static function slowSendMilliseconds(): int
+    public static function slowSendMilliseconds(): int
     {
         return 2_000;
     }

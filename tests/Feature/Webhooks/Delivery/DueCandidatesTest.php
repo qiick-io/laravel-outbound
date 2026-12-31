@@ -156,6 +156,17 @@ it('keeps room for healthy endpoints however many slow ones are due', function (
         ->and(array_column($candidates, 'endpointId'))->toContain($healthy->id);
 });
 
+it('stops the scan once the healthy lane is full', function (): void {
+    $healthy = candidateEndpoint(['organisation_id' => (string) Str::uuid(), 'last_success_at' => '2026-11-23 09:00:00']);
+    $struck = candidateEndpoint(['organisation_id' => (string) Str::uuid(), 'last_success_at' => '2026-11-23 09:30:00', 'slow_strikes' => 1, 'paused_until' => '2026-11-23 09:59:00']);
+    dueDelivery($healthy);
+    dueDelivery($struck);
+
+    // The struck endpoint ranks after the healthy one, which fills the lane.
+    expect(array_column(batch(1), 'endpointId'))->toBe([$healthy->id])
+        ->and(array_column(batch(2), 'endpointId'))->toEqualCanonicalizing([$healthy->id, $struck->id]);
+});
+
 it('reads the further endpoints of a unit in one query, each within its free slots', function (): void {
     $organisation = (string) Str::uuid();
     $first = candidateEndpoint(['organisation_id' => $organisation]);

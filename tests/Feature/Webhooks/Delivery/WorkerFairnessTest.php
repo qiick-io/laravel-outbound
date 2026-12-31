@@ -67,6 +67,11 @@ function fairnessWorker(object $test, int $answerNanoseconds = 100_000_000): Web
         function ($request, array $options) use ($test, $answerNanoseconds) {
             $sendBudget = (int) round($options['timeout'] * 1_000_000_000);
             $test->sendStarts[] = [$request->getUri()->getHost(), $test->elapsedNanoseconds];
+
+            // Something the test makes happen while this send is on the wire.
+            if (isset($test->duringSend)) {
+                ($test->duringSend)($request);
+            }
             $test->longestSendNanoseconds = max($test->longestSendNanoseconds, $sendBudget);
 
             if ($request->getUri()->getHost() === 'silent.example.com' || $sendBudget < $answerNanoseconds) {
@@ -519,3 +524,54 @@ it('ends a batch once a unit with less time has run out, in either lane', functi
     expect(array_map(static fn ($request): string => $request->getHeaderLine('webhook-id'), $this->transfer->requests))
         ->toBe(['msg_narrow_1', 'msg_wide_1', 'msg_narrow_2', 'msg_wide_2', 'msg_narrow_3', 'msg_wide_3']);
 })->with(['healthy endpoints' => [true], 'endpoints in the slow lane' => [false]]);
+
+it('lets healthy work that becomes due during a slow-lane send go next', function (): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $healthy = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $healthy, 'url' => 'https://healthy.example.com/1', 'last_success_at' => '2026-11-23 09:00:00'], 'invoice.voided');
+
+    foreach (range(1, 3) as $n) {
+        $organisation = (string) Str::uuid();
+        fairnessEndpoint(['organisation_id' => $organisation, 'url' => "https://silent.example.com/{$n}"], 'invoice.paid');
+        $coordinator->dispatch(fairnessMessage("msg_slow_{$n}"), organisationId: $organisation);
+    }
+
+    // The healthy event arrives while the first slow send is on the wire.
+    $this->duringSend = function () use ($coordinator, $healthy): void {
+        $this->duringSend = null;
+        $coordinator->dispatch(fairnessMessage('msg_healthy', 'invoice.voided'), organisationId: $healthy);
+    };
+
+    $worker->work(200, 60);
+
+    // It waits for that one send (10 s), not for the batch.
+    expect(array_column($this->sendStarts, 0))->toBe(['silent.example.com', 'healthy.example.com', 'silent.example.com', 'silent.example.com'])
+        ->and($this->sendStarts[1][1])->toBe(10_000_000_000);
+});
+
+it('ends a batch of slow-lane sends only after a slow one', function (int $answerNanoseconds, array $expectedOrder): void {
+    $worker = fairnessWorker($this, answerNanoseconds: $answerNanoseconds);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $healthy = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $healthy, 'url' => 'https://healthy.example.com/proven', 'last_success_at' => '2026-11-23 09:00:00'], 'invoice.voided');
+
+    foreach (range(1, 2) as $n) {
+        $organisation = (string) Str::uuid();
+        fairnessEndpoint(['organisation_id' => $organisation, 'url' => "https://healthy.example.com/new{$n}"], 'invoice.paid');
+        $coordinator->dispatch(fairnessMessage("msg_new_{$n}"), organisationId: $organisation);
+    }
+
+    $this->duringSend = function () use ($coordinator, $healthy): void {
+        $this->duringSend = null;
+        $coordinator->dispatch(fairnessMessage('msg_proven', 'invoice.voided'), organisationId: $healthy);
+    };
+
+    $worker->work(200, 60);
+
+    expect(array_map(static fn ($request): string => $request->getHeaderLine('webhook-id'), $this->transfer->requests))->toBe($expectedOrder);
+})->with([
+    'a 2 s answer' => [2_000_000_000, ['msg_new_1', 'msg_proven', 'msg_new_2']],
+    // A faster answer keeps the batch: the proven endpoint comes after both.
+    'a faster answer' => [1_999_000_000, ['msg_new_1', 'msg_new_2', 'msg_proven']],
+]);

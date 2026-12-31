@@ -314,6 +314,12 @@ final class WebhookDeliveryCoordinator
                     return $attemptCount;
                 }
 
+                // A batch without healthy work ends after a slow send, so the
+                // refill sees healthy work that became due meanwhile.
+                if ($lane === self::SLOW_LANE && $candidatesByLane[self::FAST_LANE] === [] && $sendMilliseconds >= DatabaseDeliveryStore::slowSendMilliseconds()) {
+                    break;
+                }
+
                 // The unit's other endpoints come back with the next batch.
                 if ($hasTimedOut) {
                     continue;
@@ -336,7 +342,8 @@ final class WebhookDeliveryCoordinator
 
     /**
      * The lane of the next turn, or null when the batch has none left. The
-     * slow lane runs freely when the batch holds no healthy work. Otherwise
+     * slow lane runs freely when the batch holds no healthy work (the batch
+     * then ends after each slow send, see {@see work()}). Otherwise
      * its turn goes only once the lane is open, and before a healthy turn
      * only when its unit has used less time (or is due earlier); a batch
      * whose healthy turns ran out ends, so the refill brings more of them.
