@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Schema\Blueprint;
@@ -44,6 +45,7 @@ beforeEach(function (): void {
     config()->set('outbound.webhooks.retry_jitter_seconds', 0);
     $this->elapsedNanoseconds = 0;
     $this->longestSendNanoseconds = 0;
+    $this->sendStarts = [];
     $this->transfer = new RecordingTransferHandler;
 });
 
@@ -64,6 +66,7 @@ function fairnessWorker(object $test, int $answerNanoseconds = 100_000_000): Web
         static fn (): float => 1_000.0,
         function ($request, array $options) use ($test, $answerNanoseconds) {
             $sendBudget = (int) round($options['timeout'] * 1_000_000_000);
+            $test->sendStarts[] = [$request->getUri()->getHost(), $test->elapsedNanoseconds];
             $test->longestSendNanoseconds = max($test->longestSendNanoseconds, $sendBudget);
 
             if ($request->getUri()->getHost() === 'silent.example.com' || $sendBudget < $answerNanoseconds) {
@@ -151,8 +154,10 @@ it('delivers for another tenant while silent endpoints of other tenants hold old
 })->with([
     'four organisations' => ['organisation', 4, 1],
     'eight organisations, from the second run on' => ['organisation', 8, 2],
-    'four endpoints without an organisation' => ['endpoint', 4, 1],
-    'eight endpoints without an organisation' => ['endpoint', 8, 2],
+    // Endpoints with no owner share one unit with the quiet endpoint, so it
+    // waits behind their older deliveries until their pauses grow.
+    'four endpoints without an owner' => ['endpoint', 4, 4],
+    'eight endpoints without an owner' => ['endpoint', 8, 8],
     'eight endpoints of one scope value' => ['scope', 8, 1],
 ]);
 
@@ -179,14 +184,6 @@ it('keeps a unit that used much worker time behind the others in the next run', 
     expect($this->transfer->requests[0]->getUri()->getHost())->toBe('healthy.example.com');
 });
 
-it('halves a unit\'s worker time every ten minutes', function (): void {
-    $store = app(DatabaseDeliveryStore::class);
-    $store->recordWorkerTime('organisation:a', 8_000, CarbonImmutable::now());
-
-    expect($store->workerTimeOf(['organisation:a', 'organisation:b'], CarbonImmutable::now()->addMinutes(10)))->toBe(['organisation:a' => 4_000, 'organisation:b' => 0])
-        ->and($store->workerTimeOf(['organisation:a'], CarbonImmutable::now()->addMinutes(30)))->toBe(['organisation:a' => 1_000]);
-});
-
 it('caps each send of a shared run at a sixth of the budget and starts none it cannot finish', function (): void {
     $worker = fairnessWorker($this, answerNanoseconds: 9_000_000_000);
     $coordinator = app(WebhookDeliveryCoordinator::class);
@@ -207,10 +204,11 @@ it('caps each send of a shared run at a sixth of the budget and starts none it c
         ->and($this->longestSendNanoseconds)->toBeLessThanOrEqual(10_000_000_000);
 });
 
-it('prunes worker time accounts idle for ten half-lives, and keeps them in a dry run', function (): void {
+it('prunes worker time windows no worker reads any more, and keeps them in a dry run', function (): void {
     $store = app(DatabaseDeliveryStore::class);
-    $store->recordWorkerTime('organisation:idle', 8_000, CarbonImmutable::now()->subMinutes(101));
-    $store->recordWorkerTime('organisation:recent', 8_000, CarbonImmutable::now()->subMinutes(99));
+    // The windows of 09:30 and 09:50; at 10:00 only 09:50 is still read.
+    $store->recordWorkerTime('organisation:idle', 8_000, CarbonImmutable::now()->subMinutes(21));
+    $store->recordWorkerTime('organisation:recent', 8_000, CarbonImmutable::now()->subMinutes(10));
 
     $this->artisan('outbound:prune-deliveries --dry-run')->assertSuccessful();
     expect(DB::table('webhook_worker_time')->count())->toBe(2);
@@ -219,7 +217,7 @@ it('prunes worker time accounts idle for ten half-lives, and keeps them in a dry
         ->expectsOutput('Deleted 1 idle webhook worker time accounts.')
         ->assertSuccessful();
 
-    expect($store->workerTimeOf(['organisation:idle', 'organisation:recent'], CarbonImmutable::now()->subMinutes(99)))->toBe(['organisation:idle' => 0, 'organisation:recent' => 8_000]);
+    expect($store->workerTimeOf(['organisation:idle', 'organisation:recent'], CarbonImmutable::now()))->toBe(['organisation:idle' => 0, 'organisation:recent' => 8_000]);
 });
 
 it('keeps a unit with at least --limit silent endpoints from filling the batch', function (string $unit): void {
@@ -370,4 +368,128 @@ it('treats a run as shared once it has seen two units, also across batches', fun
     // The first send had the run to itself; the second gets the shared share.
     expect($worker->work(200, 60))->toBe(2)
         ->and(array_column($this->transfer->transportOptions, 'timeout'))->toEqual([15, 10]);
+});
+
+it('lets healthy work go first for four times as long as a slow-lane send took', function (): void {
+    $worker = fairnessWorker($this, answerNanoseconds: 1_000_000_000);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $slow = (string) Str::uuid();
+    $healthy = (string) Str::uuid();
+    // Two new endpoints that never answer: the second is tried once the lane opens again.
+    fairnessEndpoint(['organisation_id' => $slow, 'url' => 'https://silent.example.com/1'], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $slow, 'url' => 'https://silent.example.com/2'], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $healthy, 'url' => 'https://healthy.example.com/1', 'max_concurrency' => 100, 'last_success_at' => '2026-11-23 09:00:00'], 'invoice.voided');
+    $coordinator->dispatch(fairnessMessage('msg_slow'), organisationId: $slow);
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+
+    foreach (range(1, 90) as $m) {
+        $coordinator->dispatch(fairnessMessage("msg_healthy_{$m}", 'invoice.voided'), organisationId: $healthy);
+    }
+
+    $worker->work(200, 120);
+    $silentStarts = array_values(array_filter($this->sendStarts, static fn (array $start): bool => $start[0] === 'silent.example.com'));
+
+    // 15 s for the first silent send, then 60 one-second healthy sends.
+    expect(array_column($silentStarts, 1))->toBe([0, 75_000_000_000])
+        ->and(count(array_filter(array_slice($this->sendStarts, 1, 60), static fn (array $start): bool => $start[0] === 'healthy.example.com')))->toBe(60)
+        ->and(app(DatabaseDeliveryStore::class)->slowLaneOpensAt()?->format('H:i:s'))->toBe('10:02:30');
+});
+
+it('keeps the slow lane closed in the next run, and runs it freely without healthy work', function (bool $hasHealthyWork, string $expectedFirstHost): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $slow = (string) Str::uuid();
+    $healthy = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $slow, 'url' => 'https://silent.example.com/1'], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $healthy, 'url' => 'https://healthy.example.com/1', 'last_success_at' => '2026-11-23 09:00:00'], 'invoice.voided');
+    $coordinator->dispatch(fairnessMessage('msg_slow'), organisationId: $slow);
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    $hasHealthyWork && $coordinator->dispatch(fairnessMessage('msg_healthy', 'invoice.voided'), organisationId: $healthy);
+    // Another worker's slow-lane send closed it until 10:00:01.
+    app(DatabaseDeliveryStore::class)->closeSlowLaneUntil(CarbonImmutable::parse('2026-11-23 10:00:01'));
+
+    $worker->work(200, 60);
+
+    expect($this->sendStarts[0][0])->toBe($expectedFirstHost);
+})->with([
+    'with healthy work' => [true, 'healthy.example.com'],
+    'without healthy work' => [false, 'silent.example.com'],
+]);
+
+it('gives the endpoints without an owner one share between them', function (): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+
+    foreach (range(1, 200) as $n) {
+        fairnessEndpoint(['url' => "https://silent.example.com/{$n}"], 'invoice.paid');
+    }
+
+    $coordinator->dispatch(fairnessMessage('msg_unowned'));
+    WebhookDelivery::query()->update(['next_attempt_at' => '2026-11-23 09:00:00']);
+    $tenant = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $tenant, 'url' => 'https://healthy.example.com/hook'], 'invoice.voided');
+    $coordinator->dispatch(fairnessMessage('msg_tenant', 'invoice.voided'), organisationId: $tenant);
+
+    $worker->work(200, 60);
+
+    expect(WebhookDelivery::query()->where('event_id', 'msg_tenant')->value('status'))->toBe(WebhookDeliveryStatusEnum::Delivered);
+});
+
+it('costs a dead endpoint a few sends, not one per run, beside its unit\'s healthy endpoint', function (): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $tenant = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $tenant, 'url' => 'https://silent.example.com/down'], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $tenant, 'url' => 'https://healthy.example.com/up'], 'invoice.voided');
+
+    // Ten minutes of the README schedule, one event to each endpoint every five seconds.
+    for ($run = 1; $run <= 120; $run++) {
+        $coordinator->dispatch(fairnessMessage("msg_down_{$run}"), organisationId: $tenant);
+        $coordinator->dispatch(fairnessMessage("msg_up_{$run}", 'invoice.voided'), organisationId: $tenant);
+        $worker->work(200, 60);
+        CarbonImmutable::setTestNow(CarbonImmutable::now()->addSeconds(5));
+    }
+
+    // Pauses of 30 s, 1, 2 and 4 min fit in ten minutes.
+    expect(count(array_filter($this->sendStarts, static fn (array $start): bool => $start[0] === 'silent.example.com')))->toBeLessThanOrEqual(5)
+        ->and(WebhookDelivery::query()->where('event_id', 'like', 'msg_up_%')->where('status', WebhookDeliveryStatusEnum::Delivered)->count())->toBe(120);
+});
+
+it('sends nothing to the slow lane with --skip-slow, and still delivers the rest', function (): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $struck = (string) Str::uuid();
+    $healthy = (string) Str::uuid();
+    fairnessEndpoint(['organisation_id' => $struck, 'url' => 'https://healthy.example.com/struck', 'slow_strikes' => 1, 'paused_until' => '2026-11-23 09:59:00', 'last_success_at' => '2026-11-23 09:00:00'], 'invoice.paid');
+    fairnessEndpoint(['organisation_id' => $healthy, 'url' => 'https://healthy.example.com/ok', 'last_success_at' => '2026-11-23 09:00:00'], 'invoice.voided');
+    $coordinator->dispatch(fairnessMessage('msg_struck'), organisationId: $struck);
+    $coordinator->dispatch(fairnessMessage('msg_ok', 'invoice.voided'), organisationId: $healthy);
+
+    expect($worker->work(200, 60, shouldSkipSlow: true))->toBe(1)
+        ->and(WebhookDelivery::query()->where('event_id', 'msg_ok')->value('status'))->toBe(WebhookDeliveryStatusEnum::Delivered)
+        ->and(WebhookDelivery::query()->where('event_id', 'msg_struck')->value('attempts_count'))->toBe(0);
+
+    app()->forgetInstance(WebhookDeliveryCoordinator::class);
+    $this->artisan('outbound:work-deliveries --skip-slow')->expectsOutput('Sent 0 webhook delivery attempt(s).')->assertSuccessful();
+    $this->artisan('outbound:work-deliveries')->expectsOutput('Sent 1 webhook delivery attempt(s).')->assertSuccessful();
+});
+
+it('gives a --skip-slow worker its own overlap lock in the schedule', function (): void {
+    $schedule = app(Schedule::class);
+
+    expect($schedule->command('outbound:work-deliveries --limit=200 --max-seconds=60 --skip-slow')->withoutOverlapping(5)->mutexName())
+        ->not->toBe($schedule->command('outbound:work-deliveries --limit=200 --max-seconds=60')->withoutOverlapping(5)->mutexName());
+});
+
+it('ends an endpoint\'s pause with a manual redelivery, keeping its strikes', function (): void {
+    $worker = fairnessWorker($this);
+    $coordinator = app(WebhookDeliveryCoordinator::class);
+    $endpoint = fairnessEndpoint(['url' => 'https://healthy.example.com/fixed', 'slow_strikes' => 3, 'paused_until' => '2026-11-23 10:30:00'], 'invoice.paid');
+    [$delivery] = $coordinator->dispatch(fairnessMessage('msg_fixed'))->all();
+
+    expect($worker->work(200, 60))->toBe(0)
+        ->and($coordinator->redeliver($delivery))->toBeTrue()
+        ->and($endpoint->refresh()->paused_until?->format('H:i:s'))->toBe('10:00:00')
+        ->and($endpoint->slow_strikes)->toBe(3)
+        ->and($worker->work(200, 60))->toBe(1);
 });

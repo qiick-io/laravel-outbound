@@ -4,6 +4,24 @@ Start with the release's section of [CHANGELOG.md](CHANGELOG.md) and use a
 tagged release. Starting with `1.0.0-rc.1`, the
 [public API](docs/public-api.md) and published migrations are frozen.
 
+## Unreleased
+
+- **Migration:** `2026_12_31_000002_add_slow_state_to_webhook_endpoints_table`
+  adds `webhook_endpoints.slow_strikes` (default 0) and
+  `webhook_endpoints.paused_until` (nullable). It changes no existing column
+  or row. Run `php artisan migrate`, then restart the delivery workers: the
+  new worker reads both columns and sends nothing until they exist.
+  `outbound:check` reports them when they are missing. The previous release
+  ignores them, so old and new workers can run side by side during a deploy.
+- **Worker time:** `webhook_worker_time` rows now hold one unit's time per
+  ten-minute window, added up across workers. Rows of earlier versions are no
+  longer read and `outbound:prune-deliveries` deletes them; every unit starts
+  once from zero.
+- **Endpoints without an owner:** endpoints with no `organisation_id`, scope
+  value or `created_by` now share one fairness unit instead of one each.
+- **Optional:** schedule a second worker with
+  `outbound:work-deliveries --skip-slow` (see the README schedule).
+
 ## Upgrading from a beta
 
 This procedure applies to `0.2.0-beta.2` through `0.2.0-beta.5` and earlier

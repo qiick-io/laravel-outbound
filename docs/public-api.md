@@ -279,7 +279,7 @@ honours `Retry-After` on 429, 502, 503 and 504 within its retry budget.
 
 ## Commands
 
-- `outbound:work-deliveries {--limit=50} {--max-seconds=}`: sends the due attempts.
+- `outbound:work-deliveries {--limit=50} {--max-seconds=} {--skip-slow}`: sends the due attempts; `--skip-slow` (`WebhookDeliveryCoordinator::work(int $limit, ?int $maxSeconds = null, bool $shouldSkipSlow = false)`) leaves out endpoints in the slow lane.
 - `outbound:prune-deliveries {--dry-run}`: clears expired bodies and deletes settled rows past their retention; scheduled by the package daily on one server unless `outbound.webhooks.schedule` is off.
 - `outbound:reencrypt {--dry-run}`: rewrites encrypted secrets, headers and bodies that are not under the current envelope, `APP_KEY` and `app.cipher`; exit `1` when a row cannot be decrypted, is in a refused legacy format, holds a body that does not match its digest or a legacy value that is no valid secret or header map (README, "Encryption at rest and key rotation"). The first complete run records the legacy conversion, together with the rewritten rows and only when `outbound:check` passes; until then a failed run changes nothing, and after that a legacy row is always refused. Exit `1` when the migrations have not run.
 - `outbound:check` exits `1` on deploy problems, including old command names still scheduled, encrypted columns in a refused legacy format, and the legacy encryption switch left on after the upgrade. It reports active private-network and plain-HTTP exceptions as warnings, and a users table without the `public_id` the default `UserPublicIdResolverContract` reads. It also names the replacements for `outbound:webhooks:work` and `outbound:webhooks:prune`.
@@ -302,7 +302,7 @@ They carry public ids, never a secret, body or internal user id. `WebhookRedeliv
 
 ## Tables
 
-`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, `webhook_encryption_conversions`, `webhook_worker_time`, with the columns of their `create_` migrations in `database/migrations/`.
+`webhook_endpoints`, `webhook_endpoint_secrets`, `webhook_subscriptions`, `webhook_deliveries`, `webhook_delivery_attempts`, `webhook_encryption_conversions`, `webhook_worker_time`, with the columns of their `create_` migrations in `database/migrations/` and of the later additive ones (`webhook_endpoints.slow_strikes` and `paused_until`, worker state that products only read).
 
 | Field | Contract |
 | --- | --- |

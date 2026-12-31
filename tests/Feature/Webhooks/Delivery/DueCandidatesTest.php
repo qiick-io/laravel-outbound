@@ -53,13 +53,10 @@ function dueDelivery(WebhookEndpoint $endpoint, string $dueAt = '2026-11-23 09:0
     return $delivery;
 }
 
-/**
- * @param  array<int, int>  $excludedEndpointIds
- * @return list<DeliveryCandidateData>
- */
-function batch(int $limit, array $excludedEndpointIds = []): array
+/** @return list<DeliveryCandidateData> */
+function batch(int $limit, bool $shouldSkipSlow = false): array
 {
-    return app(DatabaseDeliveryStore::class)->dueCandidates($limit, 10, $excludedEndpointIds);
+    return app(DatabaseDeliveryStore::class)->dueCandidates($limit, 10, $shouldSkipSlow);
 }
 
 it('lets every unit contribute its first endpoint before any unit its second, up to the limit', function (int $limit, array $expectedEndpoints): void {
@@ -115,13 +112,73 @@ it('takes no more candidates from an endpoint than it has free slots', function 
     expect(batch(10))->toHaveCount(2);
 });
 
-it('leaves out excluded endpoints without counting them towards the limit', function (): void {
-    $excluded = candidateEndpoint(['organisation_id' => (string) Str::uuid()]);
+it('leaves out paused endpoints without counting them towards the limit, until the pause ends', function (): void {
+    $paused = candidateEndpoint(['organisation_id' => (string) Str::uuid(), 'paused_until' => '2026-11-23 10:00:01']);
     $kept = candidateEndpoint(['organisation_id' => (string) Str::uuid()]);
-    dueDelivery($excluded);
+    dueDelivery($paused, '2026-11-23 08:00:00');
     dueDelivery($kept);
 
-    expect(array_column(batch(1, [$excluded->id => $excluded->id]), 'endpointId'))->toBe([$kept->id]);
+    expect(array_column(batch(1), 'endpointId'))->toBe([$kept->id]);
+
+    CarbonImmutable::setTestNow('2026-11-23 10:00:01');
+
+    expect(array_column(batch(1), 'endpointId'))->toBe([$paused->id]);
+});
+
+it('marks endpoints with a strike or no success yet as slow, and leaves them out on request', function (): void {
+    $healthy = candidateEndpoint(['organisation_id' => (string) Str::uuid(), 'last_success_at' => '2026-11-23 09:00:00']);
+    $new = candidateEndpoint(['organisation_id' => (string) Str::uuid()]);
+    $struck = candidateEndpoint(['organisation_id' => (string) Str::uuid(), 'last_success_at' => '2026-11-23 09:00:00', 'slow_strikes' => 2, 'paused_until' => '2026-11-23 08:00:01']);
+    $lapsed = candidateEndpoint(['organisation_id' => (string) Str::uuid(), 'last_success_at' => '2026-11-23 09:00:00', 'slow_strikes' => 2, 'paused_until' => '2026-11-23 08:00:00']);
+
+    foreach ([$healthy, $new, $struck, $lapsed] as $endpoint) {
+        dueDelivery($endpoint);
+    }
+
+    $isSlowByEndpoint = static fn (array $candidates): array => array_column(array_map(static fn (DeliveryCandidateData $candidate): array => [$candidate->endpointId, $candidate->isSlow], $candidates), 1, 0);
+
+    // Two strikes lapse after two full hours, not a second before.
+    expect($isSlowByEndpoint(batch(10)))->toEqual([$healthy->id => false, $new->id => true, $struck->id => true, $lapsed->id => false])
+        ->and(array_column(batch(10, shouldSkipSlow: true), 'endpointId'))->toEqualCanonicalizing([$healthy->id, $lapsed->id]);
+});
+
+it('keeps room for healthy endpoints however many slow ones are due', function (): void {
+    foreach (range(1, 3) as $n) {
+        dueDelivery(candidateEndpoint(['organisation_id' => (string) Str::uuid()]), '2026-11-23 08:00:00');
+    }
+
+    $healthy = candidateEndpoint(['organisation_id' => (string) Str::uuid(), 'last_success_at' => '2026-11-23 09:30:00']);
+    dueDelivery($healthy);
+    $candidates = batch(2);
+
+    // Two slow endpoints and the healthy one: each lane holds up to the limit.
+    expect(array_column($candidates, 'isSlow'))->toEqualCanonicalizing([true, true, false])
+        ->and(array_column($candidates, 'endpointId'))->toContain($healthy->id);
+});
+
+it('reads the further endpoints of a unit in one query, each within its free slots', function (): void {
+    $organisation = (string) Str::uuid();
+    $first = candidateEndpoint(['organisation_id' => $organisation]);
+    $narrow = candidateEndpoint(['organisation_id' => $organisation, 'max_concurrency' => 1]);
+    $wide = candidateEndpoint(['organisation_id' => $organisation, 'max_concurrency' => 3]);
+    $full = candidateEndpoint(['organisation_id' => $organisation, 'max_concurrency' => 1]);
+    dueDelivery($first, '2026-11-23 08:00:00');
+    dueDelivery($full, '2026-11-23 08:30:00')->forceFill(['claimed_until' => '2026-11-23 10:01:00'])->save();
+    dueDelivery($full);
+
+    foreach (range(1, 3) as $n) {
+        dueDelivery($narrow);
+        dueDelivery($wide);
+    }
+
+    DB::enableQueryLog();
+    $counts = array_count_values(array_column(batch(10), 'endpointId'));
+    $deliveryReads = array_filter(DB::getQueryLog(), static fn (array $query): bool => str_starts_with($query['query'], 'select "id", "endpoint_id", "next_attempt_at"'));
+    DB::disableQueryLog();
+
+    // One read for the unit's first endpoint, one for all its others.
+    expect($counts)->toEqual([$first->id => 1, $narrow->id => 1, $wide->id => 3])
+        ->and($deliveryReads)->toHaveCount(2);
 });
 
 it('names the fairness unit of each candidate', function (): void {
@@ -136,7 +193,9 @@ it('names the fairness unit of each candidate', function (): void {
         candidateEndpoint(['organisation_id' => $organisation, 'project_id' => 'p1']),
         candidateEndpoint(['project_id' => 'p1', 'created_by' => $creator]),
         candidateEndpoint(['created_by' => $creator]),
-        $alone = candidateEndpoint(),
+        // Endpoints with no owner share one unit.
+        candidateEndpoint(),
+        candidateEndpoint(),
     ];
 
     foreach ($endpoints as $endpoint) {
@@ -147,38 +206,66 @@ it('names the fairness unit of each candidate', function (): void {
         'organisation:'.$organisation,
         'scope:p1',
         'creator:'.$creator,
-        'endpoint:'.$alone->id,
+        'unowned',
+        'unowned',
     ]);
 });
 
-it('decays worker time by its half-life, rounding to the millisecond', function (int $milliseconds, int $secondsLater, int $expected): void {
+it('counts the previous window of worker time in proportion to what is left of it', function (int $secondsIntoWindow, int $expected): void {
     $store = app(DatabaseDeliveryStore::class);
-    $store->recordWorkerTime('organisation:a', $milliseconds, CarbonImmutable::now());
+    // 10:00:00 starts a window.
+    $store->recordWorkerTime('organisation:a', 8_000, CarbonImmutable::parse('2026-11-23 09:55:00'));
+    $store->recordWorkerTime('organisation:a', 1_000, CarbonImmutable::parse('2026-11-23 10:00:00'));
 
-    expect($store->workerTimeOf(['organisation:a'], CarbonImmutable::now()->addSeconds($secondsLater)))->toBe(['organisation:a' => $expected]);
+    expect($store->workerTimeOf(['organisation:a', 'organisation:b'], CarbonImmutable::parse('2026-11-23 10:00:00')->addSeconds($secondsIntoWindow)))
+        ->toBe(['organisation:a' => $expected, 'organisation:b' => 0]);
 })->with([
-    'now' => [8_000, 0, 8_000],
-    'half a half-life' => [1_000, 300, 707],
-    'rounding half up' => [3, 600, 2],
-    // A clock that went back adds nothing.
-    'measured in the future' => [8_000, -60, 8_000],
+    'at the window start' => [0, 9_000],
+    'a quarter in' => [150, 7_000],
+    'rounding to the millisecond' => [598, 1_027],
+    'a window later' => [600, 1_000],
+    'two windows later' => [1_200, 0],
 ]);
 
-it('stores the latest worker time of a unit, never below zero', function (): void {
-    $store = app(DatabaseDeliveryStore::class);
-    $store->recordWorkerTime('organisation:a', 8_000, CarbonImmutable::now()->subMinutes(10));
-    $store->recordWorkerTime('organisation:a', 100, CarbonImmutable::now());
-    $store->recordWorkerTime('organisation:zero', 0, CarbonImmutable::now());
-    $store->recordWorkerTime('organisation:negative', -5, CarbonImmutable::now());
+it('adds the worker time of every writer, and skips a send that took no time', function (): void {
+    $first = app(DatabaseDeliveryStore::class);
+    app()->forgetInstance(DatabaseDeliveryStore::class);
+    $second = app(DatabaseDeliveryStore::class);
 
-    expect($store->workerTimeOf(['organisation:a', 'organisation:zero', 'organisation:negative'], CarbonImmutable::now()))
-        ->toBe(['organisation:a' => 100, 'organisation:zero' => 0, 'organisation:negative' => 0]);
+    expect($first->workerTimeOf(['organisation:a'], CarbonImmutable::now()))->toBe(['organisation:a' => 0]);
+
+    $second->recordWorkerTime('organisation:a', 300, CarbonImmutable::now());
+    $first->recordWorkerTime('organisation:a', 200, CarbonImmutable::now());
+    $first->recordWorkerTime('organisation:zero', 0, CarbonImmutable::now());
+    $first->recordWorkerTime('organisation:negative', -5, CarbonImmutable::now());
+
+    expect($first->workerTimeOf(['organisation:a', 'organisation:zero', 'organisation:negative'], CarbonImmutable::now()))
+        ->toBe(['organisation:a' => 500, 'organisation:zero' => 0, 'organisation:negative' => 0])
+        ->and(DB::table('webhook_worker_time')->count())->toBe(1);
 });
 
-it('deletes worker time accounts idle for ten half-lives', function (): void {
+it('deletes a unit\'s window before the previous one on its first write of a new window', function (): void {
     $store = app(DatabaseDeliveryStore::class);
-    $store->recordWorkerTime('organisation:idle', 8_000, CarbonImmutable::now()->subMinutes(101));
-    $store->recordWorkerTime('organisation:recent', 8_000, CarbonImmutable::now()->subMinutes(99));
+    $store->recordWorkerTime('organisation:a', 100, CarbonImmutable::parse('2026-11-23 09:40:00'));
+    $store->recordWorkerTime('organisation:a', 100, CarbonImmutable::parse('2026-11-23 09:50:00'));
+    $store->recordWorkerTime('organisation:b', 100, CarbonImmutable::parse('2026-11-23 09:40:00'));
+    $store->recordWorkerTime('organisation:a', 100, CarbonImmutable::parse('2026-11-23 10:00:00'));
+    $store->recordWorkerTime('organisation:a', 100, CarbonImmutable::parse('2026-11-23 10:05:00'));
+
+    expect(DB::table('webhook_worker_time')->pluck('measured_at')->sort()->values()->all())
+        ->toBe(['2026-11-23 09:40:00', '2026-11-23 09:50:00', '2026-11-23 10:00:00']);
+});
+
+it('ignores an account written by an earlier version without a window', function (): void {
+    DB::table('webhook_worker_time')->insert(['fairness_key' => hash('sha256', 'organisation:a'), 'used_milliseconds' => 8_000, 'measured_at' => '2026-11-23 10:00:00']);
+
+    expect(app(DatabaseDeliveryStore::class)->workerTimeOf(['organisation:a'], CarbonImmutable::now()))->toBe(['organisation:a' => 0]);
+});
+
+it('deletes worker time windows no worker reads any more', function (): void {
+    $store = app(DatabaseDeliveryStore::class);
+    $store->recordWorkerTime('organisation:idle', 8_000, CarbonImmutable::parse('2026-11-23 09:39:59'));
+    $store->recordWorkerTime('organisation:recent', 8_000, CarbonImmutable::parse('2026-11-23 09:40:00'));
 
     expect($store->deleteIdleWorkerTime(CarbonImmutable::now()))->toBe(1)
         ->and(DB::table('webhook_worker_time')->count())->toBe(1);

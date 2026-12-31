@@ -1928,7 +1928,13 @@ it('leaves other due deliveries at a timed-out endpoint for a later run', functi
     expect(coordinator()->work(10))->toBe(2)
         ->and($timedOutEndpoint->deliveries()->where('event_id', 'msg_second')->sole()->attempts_count)->toBe(0)
         ->and($healthyEndpoint->deliveries()->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered)
-        ->and(coordinator()->work(10))->toBe(1)
+        // Paused for 30 seconds after the timeout.
+        ->and(coordinator()->work(10))->toBe(0);
+
+    CarbonImmutable::setTestNow(CarbonImmutable::now()->addSeconds(30));
+
+    // The second delivery, and the first one's retry.
+    expect(coordinator()->work(10))->toBe(2)
         ->and($timedOutEndpoint->deliveries()->where('event_id', 'msg_second')->sole()->status)->toBe(WebhookDeliveryStatusEnum::Delivered);
 });
 

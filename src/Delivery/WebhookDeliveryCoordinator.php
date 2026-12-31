@@ -79,6 +79,13 @@ final class WebhookDeliveryCoordinator
     /** In a shared run, a single send may use at most a sixth of the run budget. */
     private const SHARED_SEND_BUDGET_DIVISOR = 6;
 
+    /** After a slow-lane send, healthy work goes first for four times as long: it keeps four fifths. */
+    private const SLOW_LANE_DIVISOR = 5;
+
+    private const FAST_LANE = 0;
+
+    private const SLOW_LANE = 1;
+
     /**
      * @param  int  $timeoutSeconds  `outbound.webhooks.timeout_seconds` (15)
      * @param  int  $connectTimeoutSeconds  `outbound.http.connect_timeout_seconds`
@@ -165,11 +172,19 @@ final class WebhookDeliveryCoordinator
      * Send one attempt for each of up to `$limit` due deliveries, and, with
      * `$maxSeconds`, start none once that long has passed since the run
      * began. Each turn goes to the unit (the organisation, else the scope
-     * value, else the creator, else the endpoint) that has used the least
-     * worker time, counted across runs with a ten-minute half-life, with ties
-     * going to the oldest due delivery. A timed-out endpoint waits until the
-     * next run. Candidates come in batches of one per free slot;
+     * value, else the creator, else the one unit of endpoints with none of
+     * them) that has used the least worker time over about the last ten
+     * minutes, added up across runs and workers, with ties going to the
+     * oldest due delivery. Candidates come in batches of one per free slot;
      * the next batch is taken once a unit with less time used has run out.
+     *
+     * A timed-out endpoint is paused (30 s, doubling to 32 min) and gets no
+     * further turn until then. Endpoints with a recent slow attempt, or no
+     * success yet, are in the slow lane: while other work is due, a slow-lane
+     * send goes only once healthy work has gone first for four times as long
+     * as the previous slow-lane send took, across workers. With
+     * `$shouldSkipSlow` the worker never sends to the slow lane, so a second
+     * worker run that way keeps healthy endpoints clear of slow sends.
      *
      * When several units share a run with `$maxSeconds`, each send may use a
      * sixth of it (at most the webhook timeout, at least the connect
@@ -192,7 +207,7 @@ final class WebhookDeliveryCoordinator
      *
      * @throws InvalidArgumentException when `$limit` or `$maxSeconds` is below 1
      */
-    public function work(int $limit, ?int $maxSeconds = null): int
+    public function work(int $limit, ?int $maxSeconds = null, bool $shouldSkipSlow = false): int
     {
         if ($limit < 1) {
             throw new InvalidArgumentException('The work limit must be at least 1.');
@@ -204,44 +219,53 @@ final class WebhookDeliveryCoordinator
 
         $attemptCount = 0;
         $deadline = $maxSeconds === null ? PHP_INT_MAX : $this->nanoseconds() + $maxSeconds * self::NANOSECONDS_PER_SECOND;
-        $timedOutEndpoints = [];
         $attemptedDeliveries = [];
         $sendBudget = null;
         $seenUnits = [];
+        $slowLaneOpensAt = 0;
+        // The wall clock the slow lane's shared time is compared with,
+        // advanced by each send's monotonic time and caught up at each refill.
+        $nowMilliseconds = 0;
 
         // A batch holds at most one turn per free slot, so it is refilled
-        // until the budget, the limit or the due work runs out. An endpoint
-        // that timed out waits for the next run; its unit's others go on.
+        // until the budget, the limit or the due work runs out. A paused
+        // endpoint is not among the candidates; its unit's others go on.
         do {
             $attemptsBefore = $attemptCount;
-            $candidatesByOrganisation = [];
+            $candidatesByLane = [self::FAST_LANE => [], self::SLOW_LANE => []];
 
-            foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency, $timedOutEndpoints) as $candidate) {
+            foreach ($this->store->dueCandidates($limit, $this->defaultMaxConcurrency, $shouldSkipSlow) as $candidate) {
                 if (! isset($attemptedDeliveries[$candidate->deliveryId])) {
-                    $candidatesByOrganisation[$candidate->fairnessKey][] = $candidate;
+                    $candidatesByLane[$candidate->isSlow ? self::SLOW_LANE : self::FAST_LANE][$candidate->fairnessKey][] = $candidate;
                 }
             }
 
-            // Each unit starts from the worker time it used so far, in this
-            // run and earlier ones, so a unit whose sends were slow waits
-            // behind the others.
-            $workerTime = $this->store->workerTimeOf(array_keys($candidatesByOrganisation), CarbonImmutable::now('UTC'));
+            $units = array_keys($candidatesByLane[self::FAST_LANE] + $candidatesByLane[self::SLOW_LANE]);
+
+            // Each unit starts from the worker time it used lately, in this
+            // run, earlier ones and other workers, so a unit whose sends
+            // were slow waits behind the others.
+            $unitTime = array_map(static fn (int $milliseconds): int => $milliseconds * self::NANOSECONDS_PER_MILLISECOND, $this->store->workerTimeOf($units, CarbonImmutable::now('UTC')));
+            $slowLaneOpensAt = max($slowLaneOpensAt, $this->store->slowLaneOpensAt()?->getTimestampMs() ?? 0);
+            $nowMilliseconds = max($nowMilliseconds, CarbonImmutable::now('UTC')->getTimestampMs());
 
             // A run is shared once it has seen two units, in one batch or across batches.
-            $seenUnits += $candidatesByOrganisation;
+            $seenUnits += array_flip($units);
 
             if ($maxSeconds !== null && count($seenUnits) > 1) {
                 $sendBudget ??= $this->sharedSendBudget($maxSeconds);
             }
 
-            // Sorting one head per unit keeps all its other deliveries in due
-            // order while its position changes after each attempt.
-            /** @var SplMinHeap<array{int, int, int, string, int}> $turns */
-            $turns = new SplMinHeap;
+            // Sorting one head per unit and lane keeps all its other
+            // deliveries in due order while its position changes after each
+            // attempt.
+            /** @var array<int, SplMinHeap<array{int, int, int, string, int}>> $turns */
+            $turns = [self::FAST_LANE => new SplMinHeap, self::SLOW_LANE => new SplMinHeap];
 
-            foreach ($candidatesByOrganisation as $deliveries) {
-                $first = $deliveries[0];
-                $turns->insert([$workerTime[$first->fairnessKey] * self::NANOSECONDS_PER_MILLISECOND, $first->nextAttemptAt, $first->deliveryId, $first->fairnessKey, 0]);
+            foreach ($candidatesByLane as $lane => $candidatesByUnit) {
+                foreach ($candidatesByUnit as $unit => $candidates) {
+                    $turns[$lane]->insert([$unitTime[$unit], $candidates[0]->nextAttemptAt, $candidates[0]->deliveryId, (string) $unit, 0]);
+                }
             }
 
             // The least time of a unit that used up its candidates in this
@@ -249,11 +273,12 @@ final class WebhookDeliveryCoordinator
             // batch size does not hand the rest of the run to slow units.
             $exhaustedUnitTime = PHP_INT_MAX;
 
-            while (! $turns->isEmpty() && $turns->top()[0] <= $exhaustedUnitTime) {
-                [$timeUsed, , , $organisationKey, $position] = $turns->extract();
-                $candidate = $candidatesByOrganisation[$organisationKey][$position];
+            while (($lane = self::nextLane($turns, $candidatesByLane[self::FAST_LANE] !== [], $exhaustedUnitTime, $slowLaneOpensAt, $nowMilliseconds)) !== null) {
+                [, , , $unit, $position] = $turns[$lane]->extract();
+                $candidate = $candidatesByLane[$lane][$unit][$position];
                 $attemptedDeliveries[$candidate->deliveryId] = $candidate->deliveryId;
                 $startedAt = $this->nanoseconds();
+                $hasTimedOut = false;
 
                 // A send cut short by the run's end would be recorded as the
                 // receiver's timeout: in a shared run, start none without its
@@ -267,10 +292,7 @@ final class WebhookDeliveryCoordinator
 
                     if ($delivery !== null) {
                         $attemptCount++;
-
-                        if ($this->attempt($delivery, $sendBudget === null ? null : $startedAt + $sendBudget)) {
-                            $timedOutEndpoints[$candidate->endpointId] = $candidate->endpointId;
-                        }
+                        $hasTimedOut = $this->attempt($delivery, $sendBudget === null ? null : $startedAt + $sendBudget);
                     }
                 } catch (Throwable $exception) {
                     // A failed claim leaves the delivery due. A failed write after
@@ -278,33 +300,62 @@ final class WebhookDeliveryCoordinator
                     $this->exceptionHandler->report($exception);
                 }
 
-                $timeUsed += $this->nanoseconds() - $startedAt;
+                $sendNanoseconds = $this->nanoseconds() - $startedAt;
+                $sendMilliseconds = intdiv($sendNanoseconds, self::NANOSECONDS_PER_MILLISECOND);
+                $unitTime[$unit] += $sendNanoseconds;
+                $nowMilliseconds += $sendMilliseconds;
                 // A failed write ends the run with the exception: the attempt
                 // is already recorded, and the next scheduled run goes on.
-                $this->store->recordWorkerTime($organisationKey, intdiv($timeUsed, self::NANOSECONDS_PER_MILLISECOND), CarbonImmutable::now('UTC'));
+                $this->store->recordWorkerTime($unit, $sendMilliseconds, CarbonImmutable::now('UTC'));
+
+                if ($lane === self::SLOW_LANE) {
+                    $slowLaneOpensAt = max($slowLaneOpensAt, $nowMilliseconds + (self::SLOW_LANE_DIVISOR - 1) * $sendMilliseconds);
+                    $this->store->closeSlowLaneUntil(CarbonImmutable::createFromTimestampMsUTC($slowLaneOpensAt));
+                }
 
                 if ($attemptCount === $limit) {
                     return $attemptCount;
                 }
 
                 // The unit's other endpoints come back with the next batch.
-                if (isset($timedOutEndpoints[$candidate->endpointId])) {
+                if ($hasTimedOut) {
                     continue;
                 }
 
                 $nextPosition = $position + 1;
-                $next = $candidatesByOrganisation[$organisationKey][$nextPosition] ?? null;
+                $next = $candidatesByLane[$lane][$unit][$nextPosition] ?? null;
 
                 if ($next === null) {
-                    $exhaustedUnitTime = min($exhaustedUnitTime, $timeUsed);
+                    $exhaustedUnitTime = min($exhaustedUnitTime, $unitTime[$unit]);
                 } else {
-                    $turns->insert([$timeUsed, $next->nextAttemptAt, $next->deliveryId, $organisationKey, $nextPosition]);
+                    $turns[$lane]->insert([$unitTime[$unit], $next->nextAttemptAt, $next->deliveryId, $unit, $nextPosition]);
                 }
             }
             // Nothing could be claimed: the rest belongs to another worker.
         } while ($attemptCount > $attemptsBefore);
 
         return $attemptCount;
+    }
+
+    /**
+     * The lane of the next turn, or null when the batch has none left. The
+     * slow lane runs freely when the batch holds no healthy work. Otherwise
+     * its turn goes only once the lane is open, and before a healthy turn
+     * only when its unit has used less time (or is due earlier); a batch
+     * whose healthy turns ran out ends, so the refill brings more of them.
+     *
+     * @param  array<int, SplMinHeap<array{int, int, int, string, int}>>  $turns
+     */
+    private static function nextLane(array $turns, bool $hasFastWork, int $exhaustedUnitTime, int $slowLaneOpensAt, int $nowMilliseconds): ?int
+    {
+        $hasFastTurn = ! $turns[self::FAST_LANE]->isEmpty() && $turns[self::FAST_LANE]->top()[0] <= $exhaustedUnitTime;
+        $hasSlowTurn = ! $turns[self::SLOW_LANE]->isEmpty() && $turns[self::SLOW_LANE]->top()[0] <= $exhaustedUnitTime;
+
+        if ($hasSlowTurn && (! $hasFastWork || ($nowMilliseconds >= $slowLaneOpensAt && (! $hasFastTurn || $turns[self::SLOW_LANE]->top() < $turns[self::FAST_LANE]->top())))) {
+            return self::SLOW_LANE;
+        }
+
+        return $hasFastTurn ? self::FAST_LANE : null;
     }
 
     /**
@@ -521,6 +572,9 @@ final class WebhookDeliveryCoordinator
         if ($scheduledCount === 0) {
             return false;
         }
+
+        // The owner may have fixed their receiver: try it on the next run, in the slow lane.
+        $this->store->endPause($delivery->endpoint_id);
 
         $this->events->dispatch(new WebhookRedeliveryRequestedEvent(
             $delivery->endpoint->public_id,

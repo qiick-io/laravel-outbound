@@ -49,6 +49,8 @@ use Qiick\Outbound\Models\Concerns\PackageModelTrait;
  * @property CarbonImmutable|null $rate_window_started_at
  * @property int $rate_window_attempts
  * @property CarbonImmutable|null $throttled_at
+ * @property int $slow_strikes
+ * @property CarbonImmutable|null $paused_until
  * @property string|null $retry_preset
  * @property int|null $max_attempts
  * @property bool|null $auto_disable
@@ -199,6 +201,7 @@ class WebhookEndpoint extends Model
             'is_active' => true,
             'consecutive_failures' => 0,
             'rate_window_attempts' => 0,
+            'slow_strikes' => 0,
             'allow_private_hosts' => false,
             'payload_version' => '1',
         ];
@@ -217,6 +220,7 @@ class WebhookEndpoint extends Model
             'last_success_at' => 'immutable_datetime',
             'rate_window_started_at' => 'immutable_datetime',
             'throttled_at' => 'immutable_datetime',
+            'paused_until' => 'immutable_datetime',
             'last_failure_at' => 'immutable_datetime',
             'https_only' => 'boolean',
             'allow_private_hosts' => 'boolean',
