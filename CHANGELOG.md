@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.10] - 2026-12-31
+
+### Added
+
+- **`outbound:work-deliveries --skip-slow`.** A worker that never sends to slow-lane endpoints, for a second schedule entry beside the main worker.
+
+### Fixed
+
+- **Webhook delivery fairness.** A timed-out endpoint is paused with backoff (30 s, doubling to 32 min) instead of being tried again every run. Endpoints with a recent slow attempt, or no success yet, go to a slow lane that is paced behind healthy work. Worker time accounts now add up across parallel workers instead of overwriting each other. Endpoints without an organisation, scope value or creator share one fairness unit. The worker reads the due deliveries of a unit's further endpoints in one query.
+
+- **Webhook delivery.** A run counts as shared once it has seen two fairness units, also when they arrive in different batches. Each send after that gets the shared per-send share. The candidate batch again keeps at most `--limit` further endpoints in memory.
+
+### Upgrade notes
+
+- Run `php artisan migrate` before restarting the delivery workers: a new migration adds `webhook_endpoints.slow_strikes` and `webhook_endpoints.paused_until`. See [UPGRADING.md](UPGRADING.md#to-100-rc10).
+
 ## [1.0.0-rc.9] - 2026-12-31
 
 ### Changed
@@ -837,7 +853,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.9...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.10...develop
+[1.0.0-rc.10]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.9...v1.0.0-rc.10
 [1.0.0-rc.9]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.7...v1.0.0-rc.8
 [1.0.0-rc.7]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.6...v1.0.0-rc.7

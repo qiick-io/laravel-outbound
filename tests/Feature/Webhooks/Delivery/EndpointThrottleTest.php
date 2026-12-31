@@ -225,14 +225,18 @@ it('throttles on consecutive timeouts and lifts the throttle on success', functi
     $this->transfer->failWithCurlError(28)->respond(500)->failWithCurlError(28)->failWithCurlError(28)->respond(200);
     dispatchInvoices(5);
 
+    // Each turn comes after the pause a timeout starts.
     foreach (range(1, 3) as $turn) {
         expect(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
             ->and($endpoint->refresh()->throttled_at)->toBeNull();
+        CarbonImmutable::setTestNow(CarbonImmutable::now()->addHour());
     }
 
     expect(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
-        ->and($endpoint->refresh()->throttled_at)->not->toBeNull()
-        ->and(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->not->toBeNull();
+    CarbonImmutable::setTestNow(CarbonImmutable::now()->addHour());
+
+    expect(app(WebhookDeliveryCoordinator::class)->work(1))->toBe(1)
         ->and($endpoint->refresh()->throttled_at)->toBeNull();
 });
 
@@ -246,8 +250,11 @@ it('starts a new timeout streak when an endpoint is re-enabled', function (): vo
         ->and($coordinator->disableEndpoint($endpoint))->toBeTrue()
         ->and($coordinator->enableEndpoint($endpoint))->toBeTrue()
         ->and($coordinator->work(1))->toBe(1)
-        ->and($endpoint->refresh()->throttled_at)->toBeNull()
-        ->and($coordinator->work(1))->toBe(1)
+        ->and($endpoint->refresh()->throttled_at)->toBeNull();
+    // After the pause the timeout started.
+    CarbonImmutable::setTestNow(CarbonImmutable::now()->addHour());
+
+    expect($coordinator->work(1))->toBe(1)
         ->and($endpoint->refresh()->throttled_at)->not->toBeNull();
 });
 

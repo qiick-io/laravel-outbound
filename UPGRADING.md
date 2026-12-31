@@ -39,6 +39,31 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
+## To 1.0.0-rc.10
+
+From `1.0.0-rc.9`, run `composer update qiick/laravel-outbound`, then
+`php artisan migrate`. If you publish the package migrations
+(`OUTBOUND_MIGRATIONS_LOAD=false`), copy
+`2026_12_31_000002_add_slow_state_to_webhook_endpoints_table.php` from the
+package first. Run `php artisan outbound:check` and restart the delivery
+workers once it passes.
+
+- **Migration:** `2026_12_31_000002_add_slow_state_to_webhook_endpoints_table`
+  adds `webhook_endpoints.slow_strikes` (default 0) and
+  `webhook_endpoints.paused_until` (nullable). It changes no existing column
+  or row. Run `php artisan migrate`, then restart the delivery workers: the
+  new worker reads both columns and sends nothing until they exist.
+  `outbound:check` reports them when they are missing. The previous release
+  ignores them, so old and new workers can run side by side during a deploy.
+- **Worker time:** `webhook_worker_time` rows now hold one unit's time per
+  ten-minute window, added up across workers. Rows of earlier versions are no
+  longer read and `outbound:prune-deliveries` deletes them; every unit starts
+  once from zero.
+- **Endpoints without an owner:** endpoints with no `organisation_id`, scope
+  value or `created_by` now share one fairness unit instead of one each.
+- **Optional:** schedule a second worker with
+  `outbound:work-deliveries --skip-slow` (see the README schedule).
+
 ## To 1.0.0-rc.9
 
 From `1.0.0-rc.8`, run `composer update qiick/laravel-outbound`, then

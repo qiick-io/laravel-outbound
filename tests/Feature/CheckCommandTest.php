@@ -243,6 +243,16 @@ it('fails on a missing webhook table, naming it', function (): void {
         ->assertFailed();
 })->group('schema-validation');
 
+it('fails when the endpoint slow-state columns are missing', function (): void {
+    Schema::table('webhook_endpoints', static function (Blueprint $table): void {
+        $table->dropColumn(['slow_strikes', 'paused_until']);
+    });
+
+    $this->artisan('outbound:check')
+        ->expectsOutput('database: columns webhook_endpoints.slow_strikes and paused_until are missing (run the migrations).')
+        ->assertFailed();
+})->group('schema-validation');
+
 it('inspects every package model table on its connection', function (string $table): void {
     $originalConnection = DB::getDefaultConnection();
     config()->set('database.connections.outbound_probe', ['driver' => 'sqlite', 'database' => ':memory:']);
