@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Laravel;
 
+use Closure;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -40,15 +41,21 @@ use Qiick\Outbound\Listeners\NotifyWebhookEndpointOwnerListener;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Retry\RetryPolicy;
 use Qiick\Outbound\Retry\SystemRandomizer;
+use Qiick\Outbound\Ssrf\AuthorizedDestination;
 use Qiick\Outbound\Ssrf\DnsHostResolver;
 use Qiick\Outbound\Ssrf\RemoteUrlGuard;
 use Qiick\Outbound\Webhooks\CacheSeenWebhookIdStore;
 use Qiick\Outbound\Webhooks\DatabaseWebhookSecretResolver;
 use Qiick\Outbound\Webhooks\EndpointCreatorRecipients;
 use Qiick\Outbound\Webhooks\SecretRotator;
+use Qiick\Outbound\Webhooks\SignedWebhook;
 use Qiick\Outbound\Webhooks\StandardWebhookSigner;
 use Qiick\Outbound\Webhooks\StandardWebhookVerifier;
 use Qiick\Outbound\Webhooks\WebhookException;
+use Qiick\Outbound\Webhooks\WebhookIdClaim;
+use ReflectionFunction;
+use Symfony\Component\VarDumper\Cloner\AbstractCloner;
+use Symfony\Component\VarDumper\VarDumper;
 
 /**
  * Auto-discovered Laravel service provider for qiick/laravel-outbound.
@@ -68,9 +75,41 @@ final class OutboundServiceProvider extends ServiceProvider
     {
         $this->mergeConfigFrom(__DIR__.'/../../config/outbound.php', 'outbound');
 
+        $this->registerDumpCasters();
         $this->registerHttpStack();
         $this->registerWebhookVerification();
         $this->registerDeliveryWorkers();
+    }
+
+    /**
+     * Symfony inspects public properties even when the object supplies
+     * __debugInfo(). These stateless casters replace the raw properties with
+     * the same projection used by native dumps.
+     */
+    private function registerDumpCasters(): void
+    {
+        if (! class_exists(AbstractCloner::class)) {
+            return;
+        }
+
+        $casters = array_fill_keys(
+            [HttpRequestOptions::class, AuthorizedDestination::class, SignedWebhook::class, WebhookIdClaim::class],
+            static fn (#[\SensitiveParameter] HttpRequestOptions|AuthorizedDestination|SignedWebhook|WebhookIdClaim $holder): array => $holder->__debugInfo(),
+        );
+        AbstractCloner::$defaultCasters = array_replace(AbstractCloner::$defaultCasters, $casters);
+
+        // Laravel may have created its dump handler before this provider ran.
+        // Add the casters to any captured cloner and keep the original handler.
+        $handler = VarDumper::setHandler(null);
+        VarDumper::setHandler($handler);
+
+        if ($handler instanceof Closure) {
+            foreach ((new ReflectionFunction($handler))->getClosureUsedVariables() as $capturedValue) {
+                if ($capturedValue instanceof AbstractCloner) {
+                    $capturedValue->addCasters($casters);
+                }
+            }
+        }
     }
 
     /**

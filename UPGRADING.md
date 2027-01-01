@@ -17,6 +17,10 @@ tagged release. Starting with `1.0.0-rc.1`, the
   full authorised destination URL, signed webhook wire data and the claim
   token. Endpoint arrays and JSON omit `url`. Use the public properties for
   explicit transport reads or `displayHost()` for endpoint log context.
+- **Debug output.** The Laravel provider registers Symfony VarDumper casters
+  for request options, authorised destinations, signed webhooks and ID claims.
+  Raw property inspection through `var_export()`, array casts,
+  `get_object_vars()` and reflection still reads their public values.
 
 ## Upgrading from a beta
 

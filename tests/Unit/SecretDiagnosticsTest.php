@@ -8,6 +8,7 @@ use Monolog\Logger;
 use Qiick\Outbound\Http\HttpRequestOptions;
 use Qiick\Outbound\Http\OutboundRequest;
 use Qiick\Outbound\Http\PinnedHttpClient;
+use Qiick\Outbound\Laravel\OutboundServiceProvider;
 use Qiick\Outbound\Models\WebhookDelivery;
 use Qiick\Outbound\Models\WebhookEndpoint;
 use Qiick\Outbound\Models\WebhookEndpointSecret;
@@ -19,6 +20,7 @@ use Qiick\Outbound\Webhooks\WebhookSecret;
 use Qiick\Outbound\Webhooks\WebhookSigningSet;
 use Symfony\Component\VarDumper\Cloner\VarCloner;
 use Symfony\Component\VarDumper\Dumper\CliDumper;
+use Symfony\Component\VarDumper\VarDumper;
 
 /** @return array<string, object> */
 function wireDiagnosticHolders(string $marker): array
@@ -62,9 +64,9 @@ it('keeps secrets out of outbound diagnostic dumps', function (): void {
     $wireHolders = wireDiagnosticHolders($marker);
     $modelHolders = modelDiagnosticHolders($marker);
     $holders = [$wireHolders, $modelHolders];
-    // Symfony and var_export inspect the frozen public wire properties directly.
+    // var_export still inspects the frozen public wire properties directly.
     $opaqueWireHolders = array_intersect_key($wireHolders, array_flip(['secret', 'set', 'request']));
-    $symfonyDump = (new CliDumper)->dump((new VarCloner)->cloneVar([$opaqueWireHolders, $modelHolders]), true);
+    $symfonyDump = (new CliDumper)->dump((new VarCloner)->cloneVar($holders), true);
 
     ob_start();
 
@@ -85,6 +87,32 @@ it('keeps secrets out of outbound diagnostic dumps', function (): void {
         expect($nativeDump)->not->toContain($envelope)
             ->and($symfonyDump)->not->toContain($envelope);
     }
+});
+
+it('redacts dump output when the dump handler already has a cloner', function (): void {
+    // Laravel creates and captures its cloner before package providers register.
+    $cloner = new VarCloner([]);
+    $dumper = new CliDumper;
+    $handler = static function (mixed $value) use ($cloner, $dumper): void {
+        echo $dumper->dump($cloner->cloneVar($value), true);
+    };
+    $previousHandler = VarDumper::setHandler($handler);
+    $marker = 'diagnostics-handler-token';
+    $holders = wireDiagnosticHolders($marker);
+
+    ob_start();
+
+    try {
+        (new OutboundServiceProvider($this->app))->register();
+        dump($holders);
+        $output = (string) ob_get_contents();
+    } finally {
+        ob_end_clean();
+        $registeredHandler = VarDumper::setHandler($previousHandler);
+    }
+
+    expect($registeredHandler)->toBe($handler)
+        ->and($output)->toContain('hooks.example.test', 'msg_diagnostics')->not->toContain($marker);
 });
 
 it('keeps secrets out of outbound diagnostic serialization and preserves deliberate access', function (): void {
