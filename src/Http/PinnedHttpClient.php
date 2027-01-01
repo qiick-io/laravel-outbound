@@ -68,7 +68,7 @@ final class PinnedHttpClient
         private OutboundHttpLimits $limits = new OutboundHttpLimits,
         private ?EgressProxy $egressProxy = null,
         private ?Dispatcher $events = null,
-        private HttpRequestOptions $defaultOptions = new HttpRequestOptions,
+        #[\SensitiveParameter] private HttpRequestOptions $defaultOptions = new HttpRequestOptions,
     ) {}
 
     /**
@@ -390,7 +390,7 @@ final class PinnedHttpClient
     /**
      * @return array<string, mixed>
      */
-    private function transportOptions(AuthorizedDestination $destination): array
+    private function transportOptions(#[\SensitiveParameter] AuthorizedDestination $destination): array
     {
         // allow_redirects must be false on the PendingRequest options so Guzzle's
         // RedirectMiddleware (wrapped outside our handler by HandlerStack::create)
@@ -537,7 +537,7 @@ final class PinnedHttpClient
             : $reason;
     }
 
-    private function shouldFollowRedirect(#[\SensitiveParameter] Response $response, HttpRequestOptions $options): bool
+    private function shouldFollowRedirect(#[\SensitiveParameter] Response $response, #[\SensitiveParameter] HttpRequestOptions $options): bool
     {
         if (! $options->followRedirects || $options->maxRedirects < 1) {
             return false;

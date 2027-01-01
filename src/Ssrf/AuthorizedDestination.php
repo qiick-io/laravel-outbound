@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Ssrf;
 
-use Error;
+use JsonSerializable;
+use LogicException;
 use RuntimeException;
-use SensitiveParameterValue;
 
 /**
  * A URL the SSRF guard accepted, with the single address to pin via
@@ -17,38 +17,43 @@ use SensitiveParameterValue;
  * PendingRequest. Do not call guzzleCurlOptions() from a client that still
  * honours those proxies.
  *
- * @property-read string $normalizedUrl
- *
  * @api
  */
-final readonly class AuthorizedDestination
+final readonly class AuthorizedDestination implements JsonSerializable
 {
-    /** @var SensitiveParameterValue<string> */
-    private SensitiveParameterValue $normalizedUrl;
-
     public function __construct(
-        #[\SensitiveParameter] string $normalizedUrl,
+        #[\SensitiveParameter] public string $normalizedUrl,
         public string $host,
         public int $port,
         public string $pinnedAddress,
         public string $curlConnectToEntry,
-    ) {
-        $this->normalizedUrl = new SensitiveParameterValue($normalizedUrl);
+    ) {}
+
+    /** @return array{host: string, port: int, pinnedAddress: string, curlConnectToEntry: string} */
+    public function __debugInfo(): array
+    {
+        return [
+            'host' => $this->host,
+            'port' => $this->port,
+            'pinnedAddress' => $this->pinnedAddress,
+            'curlConnectToEntry' => $this->curlConnectToEntry,
+        ];
     }
 
-    /** The full URL is available to the transport through explicit property reads. */
-    public function __get(string $name): string
+    /** @return array{host: string, port: int, pinnedAddress: string, curlConnectToEntry: string} */
+    public function jsonSerialize(): array
     {
-        if ($name !== 'normalizedUrl') {
-            throw new Error('Undefined property '.self::class.'::$'.$name);
-        }
-
-        return $this->normalizedUrl->getValue();
+        return $this->__debugInfo();
     }
 
-    public function __isset(string $name): bool
+    /**
+     * @return never
+     *
+     * @throws LogicException because the full URL can contain credentials
+     */
+    public function __serialize(): array
     {
-        return $name === 'normalizedUrl';
+        throw new LogicException('An authorized destination must not be serialized.');
     }
 
     /**

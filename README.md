@@ -354,6 +354,13 @@ secrets store. Request builders and objects holding wire credentials also
 refuse PHP serialization. Explicit access to signing keys, request snapshots
 and wire properties is for the signing and transport paths.
 
+`HttpRequestOptions`, `AuthorizedDestination`, `SignedWebhook` and
+`WebhookIdClaim` keep their public wire properties. Native `var_dump()`,
+`print_r()` and JSON omit those sensitive properties. Symfony VarDumper,
+`var_export()` and raw property readers such as `get_object_vars()` and an
+array cast still see the public values. Use the redacted JSON representation
+or log specific operational fields.
+
 Webhook models hide secret-bearing columns, including endpoint URLs, from
 their default array and JSON output and redact them in native and Symfony
 dumps. PHP serialization refuses a model containing those attributes. For

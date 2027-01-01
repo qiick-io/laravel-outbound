@@ -4,6 +4,20 @@ Start with the release's section of [CHANGELOG.md](CHANGELOG.md) and use a
 tagged release. Starting with `1.0.0-rc.1`, the
 [public API](docs/public-api.md) and published migrations are frozen.
 
+## Unreleased
+
+- **PHP serialization.** `OutboundRequest`, `HttpRequestOptions`,
+  `AuthorizedDestination`, `SignedWebhook` and `WebhookIdClaim` refuse
+  `serialize()`. Build request and signing objects where you use them.
+  `WebhookEndpoint`, `WebhookDelivery` and `WebhookEndpointSecret` also
+  refuse serialization when a sensitive attribute is loaded. Cache model
+  identifiers and reload the models when needed. For Laravel jobs, use
+  `SerializesModels` or pass identifiers.
+- **Default JSON and model arrays.** JSON omits request option headers, the
+  full authorised destination URL, signed webhook wire data and the claim
+  token. Endpoint arrays and JSON omit `url`. Use the public properties for
+  explicit transport reads or `displayHost()` for endpoint log context.
+
 ## Upgrading from a beta
 
 This procedure applies to `0.2.0-beta.2` through `0.2.0-beta.5` and earlier

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Webhooks;
 
-use Error;
+use JsonSerializable;
+use LogicException;
 use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
-use SensitiveParameterValue;
 
 /**
  * Proof that one request won the claim on a `(scope, webhook-id)`.
@@ -16,36 +16,36 @@ use SensitiveParameterValue;
  * a generic `catch` has nothing to give back, and the random token stops a
  * request from releasing a claim another one holds.
  *
- * @property-read string $token
- *
  * @api
  */
-final readonly class WebhookIdClaim
+final readonly class WebhookIdClaim implements JsonSerializable
 {
-    /** @var SensitiveParameterValue<string> */
-    private SensitiveParameterValue $token;
-
     public function __construct(
         public string $scope,
         public string $webhookId,
-        #[\SensitiveParameter] string $token,
-    ) {
-        $this->token = new SensitiveParameterValue($token);
+        #[\SensitiveParameter] public string $token,
+    ) {}
+
+    /** @return array{scope: string, webhookId: string} */
+    public function __debugInfo(): array
+    {
+        return ['scope' => $this->scope, 'webhookId' => $this->webhookId];
     }
 
-    /** The lease token is accessible to claim stores through explicit reads. */
-    public function __get(string $name): string
+    /** @return array{scope: string, webhookId: string} */
+    public function jsonSerialize(): array
     {
-        if ($name !== 'token') {
-            throw new Error('Undefined property '.self::class.'::$'.$name);
-        }
-
-        return $this->token->getValue();
+        return $this->__debugInfo();
     }
 
-    public function __isset(string $name): bool
+    /**
+     * @return never
+     *
+     * @throws LogicException because the claim carries a lease token
+     */
+    public function __serialize(): array
     {
-        return $name === 'token';
+        throw new LogicException('A webhook ID claim must not be serialized.');
     }
 
     public static function generate(string $scope, string $webhookId): self

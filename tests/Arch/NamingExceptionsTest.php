@@ -34,7 +34,7 @@ const UNSUFFIXED_CLASSES = [
 /** Public boolean properties without an is, has, can or should prefix. */
 const UNPREFIXED_BOOLEAN_PROPERTIES = [
     'ErasureReport::$dryRun', 'HttpRequestOptions::$allowCrossOriginRedirects', 'HttpRequestOptions::$followRedirects',
-    'UrlGuardOptions::$enforceHostAllowlist', 'UrlGuardOptions::$httpsOnly',
+    'UrlGuardOptions::$enforceHostAllowlist', 'UrlGuardOptions::$httpsOnly', 'VersionedEncryptedCast::$withoutObjectCaching',
 ];
 
 /** Boolean config keys without an is_, has_, can_ or should_ prefix. */

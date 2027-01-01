@@ -21,6 +21,9 @@ The names above stay as they are; most are `@api` and listed in `docs/public-api
 - New internal DTOs take the `Data` suffix, as `DeliveryOutcomeData` and `OutboundHttpStackData` do. Interfaces, enums, events, exceptions, commands, listeners and notifications already follow the table, and the shared architecture test enforces them.
 - Boolean options keep the verb form adopters already pass as named arguments and mirror in config: `UrlGuardOptions::$httpsOnly`, `UrlGuardOptions::$enforceHostAllowlist`, `HttpRequestOptions::$followRedirects`, `HttpRequestOptions::$allowCrossOriginRedirects`, `ErasureReport::$dryRun`, and the config keys `load` (under `migrations`), `allow_private_hosts` and `https_only` (under `ssrf`) and `schedule` (under `webhooks`) with their `OUTBOUND_*` variables. They read as booleans without an `is`, `has`, `can` or `should` prefix, and a rename would change constructor calls, published config files and deployed environments.
 - The same review found no `organization` spelling, no cryptic public name and no comment that cites a private document.
+- `VersionedEncryptedCast::$withoutObjectCaching` uses Laravel's custom-cast
+  property name. Eloquent reads this exact property to keep wrapped secret
+  inputs out of its object cache.
 
 ## Alternatives considered
 

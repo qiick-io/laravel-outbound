@@ -49,7 +49,10 @@ use SensitiveParameterValue;
  */
 final class VersionedEncryptedCast implements CastsAttributes
 {
-    /** A wrapped input must never become Eloquent's cached attribute value. */
+    /**
+     * A wrapped input must never become Eloquent's cached attribute value.
+     * String and array results already bypass Eloquent's object cache.
+     */
     public bool $withoutObjectCaching = true;
 
     public const string FORMAT_VERSION = 'v2';

@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Http;
 
-use Error;
+use JsonSerializable;
+use LogicException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
-use SensitiveParameterValue;
 
 /**
  * Per-call options for {@see PinnedHttpClient}. A timeout or size left null
@@ -17,15 +17,10 @@ use SensitiveParameterValue;
  * config-owned {@see OutboundHttpLimits} ceilings. The total redirect-chain
  * deadline is never raisable from per-call options.
  *
- * @property-read array<string, string> $headers
- *
  * @api
  */
-final readonly class HttpRequestOptions
+final readonly class HttpRequestOptions implements JsonSerializable
 {
-    /** @var SensitiveParameterValue<array<string, string>> */
-    private SensitiveParameterValue $headers;
-
     /**
      * @param  array<string, string>  $headers
      */
@@ -35,7 +30,7 @@ final readonly class HttpRequestOptions
         public bool $followRedirects = false,
         public int $maxRedirects = 0,
         public ?int $maxResponseBytes = null,
-        #[\SensitiveParameter] array $headers = [],
+        #[\SensitiveParameter] public array $headers = [],
         public UrlGuardOptions $urlOptions = new UrlGuardOptions,
         /**
          * Cross-origin redirects are refused by default. When true, only
@@ -49,26 +44,36 @@ final readonly class HttpRequestOptions
          * Zero means the budget is spent.
          */
         public ?float $totalDeadlineSeconds = null,
-    ) {
-        $this->headers = new SensitiveParameterValue($headers);
+    ) {}
+
+    /** @return array<string, mixed> Operational options without wire headers. */
+    public function __debugInfo(): array
+    {
+        return [
+            'timeoutSeconds' => $this->timeoutSeconds,
+            'connectTimeoutSeconds' => $this->connectTimeoutSeconds,
+            'followRedirects' => $this->followRedirects,
+            'maxRedirects' => $this->maxRedirects,
+            'maxResponseBytes' => $this->maxResponseBytes,
+            'urlOptions' => $this->urlOptions,
+            'allowCrossOriginRedirects' => $this->allowCrossOriginRedirects,
+            'totalDeadlineSeconds' => $this->totalDeadlineSeconds,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public function jsonSerialize(): array
+    {
+        return $this->__debugInfo();
     }
 
     /**
-     * Keep explicit property reads while keeping wire headers out of dumps.
+     * @return never
      *
-     * @return array<string, string>
+     * @throws LogicException because headers can contain credentials
      */
-    public function __get(string $name): array
+    public function __serialize(): array
     {
-        if ($name !== 'headers') {
-            throw new Error('Undefined property '.self::class.'::$'.$name);
-        }
-
-        return $this->headers->getValue();
-    }
-
-    public function __isset(string $name): bool
-    {
-        return $name === 'headers';
+        throw new LogicException('HTTP request options must not be serialized.');
     }
 }

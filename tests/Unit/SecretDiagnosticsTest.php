@@ -62,7 +62,9 @@ it('keeps secrets out of outbound diagnostic dumps', function (): void {
     $wireHolders = wireDiagnosticHolders($marker);
     $modelHolders = modelDiagnosticHolders($marker);
     $holders = [$wireHolders, $modelHolders];
-    $symfonyDump = (new CliDumper)->dump((new VarCloner)->cloneVar($holders), true);
+    // Symfony and var_export inspect the frozen public wire properties directly.
+    $opaqueWireHolders = array_intersect_key($wireHolders, array_flip(['secret', 'set', 'request']));
+    $symfonyDump = (new CliDumper)->dump((new VarCloner)->cloneVar([$opaqueWireHolders, $modelHolders]), true);
 
     ob_start();
 
@@ -76,7 +78,7 @@ it('keeps secrets out of outbound diagnostic dumps', function (): void {
     expect($nativeDump)->toContain('Receiver')->not->toContain($marker)
         ->and($symfonyDump)->toContain('Receiver')->not->toContain($marker)
         ->and(print_r($holders, true))->not->toContain($marker)
-        ->and(var_export($wireHolders, true))->not->toContain($marker);
+        ->and(var_export($opaqueWireHolders, true))->not->toContain($marker);
 
     foreach (['headers' => $modelHolders['endpoint'], 'secret' => $modelHolders['secret'], 'payload' => $modelHolders['delivery']] as $column => $model) {
         $envelope = $model->getAttributes()[$column];
@@ -107,13 +109,29 @@ it('keeps secrets out of outbound diagnostic serialization and preserves deliber
         ->and($models['delivery']->payload)->toBe($marker)
         ->and(unserialize(serialize(new WebhookEndpoint)))->toBeInstanceOf(WebhookEndpoint::class);
 
-    foreach ([$options, $destination, $signed, $claim] as $holder) {
-        expect(isset($holder->unknown))->toBeFalse()
-            ->and(fn () => $holder->unknown)->toThrow(Error::class, 'Undefined property '.$holder::class.'::$unknown');
+    foreach ([
+        [$options, 'headers', 'array'],
+        [$destination, 'normalizedUrl', 'string'],
+        [$signed, 'rawBody', 'string'],
+        [$signed, 'headers', 'array'],
+        [$claim, 'token', 'string'],
+    ] as [$holder, $name, $type]) {
+        $property = new ReflectionProperty($holder, $name);
+        expect($property->isPublic())->toBeTrue()
+            ->and($property->isReadOnly())->toBeTrue()
+            ->and($property->isPromoted())->toBeTrue()
+            ->and((string) $property->getType())->toBe($type)
+            ->and(get_object_vars($holder))->toHaveKey($name);
     }
 
     $holders = [...wireDiagnosticHolders($marker), ...array_values($models)];
     expect(json_encode($holders, JSON_THROW_ON_ERROR))->toContain('Receiver', 'msg_diagnostics')->not->toContain($marker);
+
+    foreach ([[$options, ['headers']], [$destination, ['normalizedUrl']], [$signed, ['rawBody', 'headers']], [$claim, ['token']]] as [$holder, $sensitiveProperties]) {
+        $safeProperties = array_diff_key(get_object_vars($holder), array_flip($sensitiveProperties));
+        expect($holder->__debugInfo())->toBe($safeProperties)
+            ->and(json_encode($holder, JSON_THROW_ON_ERROR))->toBe(json_encode((object) $safeProperties, JSON_THROW_ON_ERROR));
+    }
 
     foreach ($holders as $holder) {
         expect(fn () => serialize($holder))->toThrow(Exception::class);

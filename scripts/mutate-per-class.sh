@@ -83,7 +83,7 @@ while IFS= read -r path; do
     src/Delivery/DeliveryAttempt.php|src/Http/*|src/Retry/RetrySchedule.php|src/Retry/SystemRandomizer.php|src/Ssrf/*|src/Testing/*|src/Webhooks/StandardWebhook*.php|src/Webhooks/WebhookIdClaim.php|src/Webhooks/WebhookMessage.php|src/Webhooks/WebhookSecret.php)
       test_paths=(tests/Unit) ;;
     src/Models/*|src/Webhooks/SignedWebhook.php|src/Webhooks/WebhookSigningSet.php)
-      test_paths=(tests/Unit/SecretDiagnosticsTest.php tests/Feature/Webhooks) ;;
+      test_paths=(tests/Unit/Retry tests/Unit/SecretDiagnosticsTest.php tests/Feature/Webhooks) ;;
     src/Console/*|src/Delivery/*|src/Events/*|src/Listeners/*|src/Notifications/*|src/Retry/*|src/Webhooks/*)
       test_paths=(tests/Unit/Retry tests/Feature/Webhooks) ;;
     *)
