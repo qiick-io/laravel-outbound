@@ -140,7 +140,7 @@ final class StandardWebhookVerifier
      *
      * @throws WebhookException
      */
-    private function parseSignatureHeader(string $header): array
+    private function parseSignatureHeader(#[\SensitiveParameter] string $header): array
     {
         $tokens = preg_split('/\s+/', $header, flags: PREG_SPLIT_NO_EMPTY) ?: [];
 

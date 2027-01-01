@@ -348,11 +348,21 @@ attempt is recorded as `internal_error` instead of its real outcome. The
 host in `OutboundRequestBlockedEvent` comes from `parse_url()`, not from the
 guard's own parse: rely on it for alerting, not for decisions.
 
-`WebhookSecret::parse()` requires the `whsec_` prefix. Secrets use
-`#[\SensitiveParameter]` and are redacted in `__debugInfo` / string casts.
-Do **not** `serialize` / `var_export` / `(array)` a `WebhookSecret` — persist a
-reference (secret id) or the canonical `whsec_` string from `serialized()`.
-(`var_export` / `(array)` dumps cannot be prevented by magic methods.)
+`WebhookSecret::parse()` requires the `whsec_` prefix. Persist a secret
+reference or store the canonical `whsec_` string from `serialized()` in a
+secrets store. Request builders and objects holding wire credentials also
+refuse PHP serialization. Explicit access to signing keys, request snapshots
+and wire properties is for the signing and transport paths.
+
+Webhook models hide secret-bearing columns, including endpoint URLs, from
+their default array and JSON output and redact them in native and Symfony
+dumps. PHP serialization refuses a model containing those attributes. For
+queued jobs, use Laravel's model identifiers or pass the model's public id
+and reload it. Direct model introspection, including `var_export($model)`,
+`(array) $model` and `getAttributes()`, reads raw Eloquent state. Laravel's
+SQL bindings, HTTP transport events and middleware also carry raw data.
+Keep this diagnostic data out of logs and error reports. Use identifiers,
+status and `displayHost()` for endpoint log context.
 
 Official vectors: `tests/Fixtures/StandardWebhooks/` (standard-webhooks
 `@ 3d65b1824b6697f05a5a4584e7062bd23512fc8e`).

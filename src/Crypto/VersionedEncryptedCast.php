@@ -15,6 +15,7 @@ use InvalidArgumentException;
 use JsonException;
 use Pdo\Sqlite;
 use PDOException;
+use SensitiveParameterValue;
 
 /**
  * Eloquent cast that encrypts a column at rest in a self-describing envelope.
@@ -48,6 +49,9 @@ use PDOException;
  */
 final class VersionedEncryptedCast implements CastsAttributes
 {
+    /** A wrapped input must never become Eloquent's cached attribute value. */
+    public bool $withoutObjectCaching = true;
+
     public const string FORMAT_VERSION = 'v2';
 
     /** Holds a row for {@see FORMAT_VERSION} once no legacy value is accepted any more. */
@@ -66,7 +70,7 @@ final class VersionedEncryptedCast implements CastsAttributes
      * @throws DecryptException when the envelope, key or payload is not readable,
      *                          or the model was loaded without its {@see contextColumns()}
      */
-    public function get(Model $model, string $key, mixed $value, array $attributes): mixed
+    public function get(Model $model, string $key, #[\SensitiveParameter] mixed $value, #[\SensitiveParameter] array $attributes): mixed
     {
         if ($value === null) {
             return null;
@@ -90,8 +94,12 @@ final class VersionedEncryptedCast implements CastsAttributes
      *
      * @throws DecryptException when the model was loaded without its {@see contextColumns()}
      */
-    public function set(Model $model, string $key, mixed $value, array $attributes): ?string
+    public function set(Model $model, string $key, #[\SensitiveParameter] mixed $value, #[\SensitiveParameter] array $attributes): ?string
     {
+        if ($value instanceof SensitiveParameterValue) {
+            $value = $value->getValue();
+        }
+
         if ($value === null) {
             return null;
         }
@@ -99,7 +107,14 @@ final class VersionedEncryptedCast implements CastsAttributes
         $rowContext = self::modelContext($model, $key, $attributes);
 
         if ($this->type === 'array') {
-            return self::encrypt(json_encode($value, JSON_THROW_ON_ERROR), $rowContext);
+            try {
+                $plaintext = json_encode($value, JSON_THROW_ON_ERROR);
+            } catch (JsonException $exception) {
+                // The native encoder's trace can include the entire input.
+                throw new JsonException($exception->getMessage(), $exception->getCode());
+            }
+
+            return self::encrypt($plaintext, $rowContext);
         }
 
         if (! is_string($value)) {
@@ -128,7 +143,7 @@ final class VersionedEncryptedCast implements CastsAttributes
      *
      * @throws DecryptException when one of them is not known
      */
-    public static function rowContext(string $table, string $column, array $row): string
+    public static function rowContext(string $table, string $column, #[\SensitiveParameter] array $row): string
     {
         $context = [$table, $column];
 
@@ -154,7 +169,7 @@ final class VersionedEncryptedCast implements CastsAttributes
      *
      * @throws DecryptException when the model was loaded without its {@see contextColumns()}
      */
-    private static function modelContext(Model $model, string $column, array $attributes): string
+    private static function modelContext(Model $model, string $column, #[\SensitiveParameter] array $attributes): string
     {
         return self::rowContext($model->getTable(), $column, $model->exists ? $attributes : [...$attributes, 'endpoint_id' => $attributes['endpoint_id'] ?? 'none']);
     }
@@ -190,7 +205,7 @@ final class VersionedEncryptedCast implements CastsAttributes
      *                          matches, or a payload that does not authenticate
      *                          for this row; the message carries no value
      */
-    public static function decrypt(string $stored, string $rowContext, bool|Connection $conversion = false): string
+    public static function decrypt(#[\SensitiveParameter] string $stored, string $rowContext, bool|Connection $conversion = false): string
     {
         if (self::isLegacy($stored)) {
             if (config('outbound.encryption.should_accept_legacy') !== true) {
@@ -367,7 +382,7 @@ final class VersionedEncryptedCast implements CastsAttributes
         return app('encrypter');
     }
 
-    private static function storedString(mixed $value): string
+    private static function storedString(#[\SensitiveParameter] mixed $value): string
     {
         if (! is_string($value)) {
             throw new DecryptException('The encrypted value is not a string.');

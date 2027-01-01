@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Http;
 
+use Error;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
+use SensitiveParameterValue;
 
 /**
  * Per-call options for {@see PinnedHttpClient}. A timeout or size left null
@@ -15,10 +17,15 @@ use Qiick\Outbound\Ssrf\UrlGuardOptions;
  * config-owned {@see OutboundHttpLimits} ceilings. The total redirect-chain
  * deadline is never raisable from per-call options.
  *
+ * @property-read array<string, string> $headers
+ *
  * @api
  */
 final readonly class HttpRequestOptions
 {
+    /** @var SensitiveParameterValue<array<string, string>> */
+    private SensitiveParameterValue $headers;
+
     /**
      * @param  array<string, string>  $headers
      */
@@ -28,7 +35,7 @@ final readonly class HttpRequestOptions
         public bool $followRedirects = false,
         public int $maxRedirects = 0,
         public ?int $maxResponseBytes = null,
-        public array $headers = [],
+        #[\SensitiveParameter] array $headers = [],
         public UrlGuardOptions $urlOptions = new UrlGuardOptions,
         /**
          * Cross-origin redirects are refused by default. When true, only
@@ -42,5 +49,26 @@ final readonly class HttpRequestOptions
          * Zero means the budget is spent.
          */
         public ?float $totalDeadlineSeconds = null,
-    ) {}
+    ) {
+        $this->headers = new SensitiveParameterValue($headers);
+    }
+
+    /**
+     * Keep explicit property reads while keeping wire headers out of dumps.
+     *
+     * @return array<string, string>
+     */
+    public function __get(string $name): array
+    {
+        if ($name !== 'headers') {
+            throw new Error('Undefined property '.self::class.'::$'.$name);
+        }
+
+        return $this->headers->getValue();
+    }
+
+    public function __isset(string $name): bool
+    {
+        return $name === 'headers';
+    }
 }

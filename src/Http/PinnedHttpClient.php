@@ -111,9 +111,9 @@ final class PinnedHttpClient
     public function send(
         string $method,
         #[\SensitiveParameter] string $url,
-        callable $configure,
+        #[\SensitiveParameter] callable $configure,
         #[\SensitiveParameter] ?HttpRequestOptions $options = null,
-        ?Closure $beforeTransport = null,
+        #[\SensitiveParameter] ?Closure $beforeTransport = null,
     ): Response {
         $options ??= $this->defaultOptions;
         $timeoutSeconds = $options->timeoutSeconds ?? $this->defaultOptions->timeoutSeconds ?? self::fallbackLimits()['timeoutSeconds'];

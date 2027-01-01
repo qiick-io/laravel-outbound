@@ -77,9 +77,11 @@ class WebhookEndpointSecret extends Model
      * Set the canonical `whsec_` value in memory. The caller saves it as part
      * of the secret lifecycle operation.
      */
-    public function useSecret(WebhookSecret $secret): static
+    public function useSecret(#[\SensitiveParameter] WebhookSecret $secret): static
     {
-        return $this->forceFill(['secret' => $secret->serialized()]);
+        $this->setAttribute('secret', $secret->serialized());
+
+        return $this;
     }
 
     /**
@@ -114,7 +116,13 @@ class WebhookEndpointSecret extends Model
      */
     protected function privateAttributes(): array
     {
-        return ['endpoint_id', 'secret'];
+        return ['endpoint_id', ...$this->diagnosticSensitiveAttributes()];
+    }
+
+    /** @return list<string> */
+    protected function diagnosticSensitiveAttributes(): array
+    {
+        return ['secret'];
     }
 
     /**

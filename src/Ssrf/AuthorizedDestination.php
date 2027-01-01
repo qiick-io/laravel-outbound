@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Ssrf;
 
+use Error;
 use RuntimeException;
+use SensitiveParameterValue;
 
 /**
  * A URL the SSRF guard accepted, with the single address to pin via
@@ -15,17 +17,39 @@ use RuntimeException;
  * PendingRequest. Do not call guzzleCurlOptions() from a client that still
  * honours those proxies.
  *
+ * @property-read string $normalizedUrl
+ *
  * @api
  */
 final readonly class AuthorizedDestination
 {
+    /** @var SensitiveParameterValue<string> */
+    private SensitiveParameterValue $normalizedUrl;
+
     public function __construct(
-        public string $normalizedUrl,
+        #[\SensitiveParameter] string $normalizedUrl,
         public string $host,
         public int $port,
         public string $pinnedAddress,
         public string $curlConnectToEntry,
-    ) {}
+    ) {
+        $this->normalizedUrl = new SensitiveParameterValue($normalizedUrl);
+    }
+
+    /** The full URL is available to the transport through explicit property reads. */
+    public function __get(string $name): string
+    {
+        if ($name !== 'normalizedUrl') {
+            throw new Error('Undefined property '.self::class.'::$'.$name);
+        }
+
+        return $this->normalizedUrl->getValue();
+    }
+
+    public function __isset(string $name): bool
+    {
+        return $name === 'normalizedUrl';
+    }
 
     /**
      * CONNECT_TO only — never CURLOPT_RESOLVE. Always disables transport redirects.

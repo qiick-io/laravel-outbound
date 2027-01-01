@@ -131,8 +131,9 @@ class WebhookDelivery extends Model
      */
     public function usePayload(#[\SensitiveParameter] string $rawBody): static
     {
+        $this->setAttribute('payload', $rawBody);
+
         return $this->forceFill([
-            'payload' => $rawBody,
             'payload_hash' => self::PAYLOAD_HASH_ALGORITHM.':'.hash(self::PAYLOAD_HASH_ALGORITHM, $rawBody),
             'payload_bytes' => strlen($rawBody),
         ]);
@@ -175,7 +176,13 @@ class WebhookDelivery extends Model
      */
     protected function privateAttributes(): array
     {
-        return ['endpoint_id', 'payload', 'payload_hash', 'next_attempt_triggered_by', 'claimed_triggered_by', 'subject_public_id'];
+        return ['endpoint_id', ...$this->diagnosticSensitiveAttributes(), 'next_attempt_triggered_by', 'claimed_triggered_by', 'subject_public_id'];
+    }
+
+    /** @return list<string> */
+    protected function diagnosticSensitiveAttributes(): array
+    {
+        return ['payload', 'payload_hash'];
     }
 
     /**
