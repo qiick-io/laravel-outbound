@@ -115,6 +115,43 @@ it('redacts dump output when the dump handler already has a cloner', function ()
         ->and($output)->toContain('hooks.example.test', 'msg_diagnostics')->not->toContain($marker);
 });
 
+it('preserves an existing dump handler registered as an array callable', function (): void {
+    $handler = [new class
+    {
+        public function display(string $value): void
+        {
+            echo $value;
+        }
+    }, 'display'];
+    $previousHandler = VarDumper::setHandler($handler);
+
+    ob_start();
+
+    try {
+        (new OutboundServiceProvider($this->app))->register();
+        dump('Intentional custom dump output');
+        $output = (string) ob_get_contents();
+    } finally {
+        ob_end_clean();
+        $registeredHandler = VarDumper::setHandler($previousHandler);
+    }
+
+    expect($registeredHandler)->toBe($handler)
+        ->and($output)->toBe('Intentional custom dump output');
+});
+
+it('redacts and refuses serialization with a secret in any Eloquent attribute store', function (string $store): void {
+    $endpoint = new WebhookEndpoint;
+    // Populate only this store so the check cannot pass because another copy is present.
+    (new ReflectionProperty($endpoint, $store))->setValue($endpoint, [
+        'name' => 'Visible receiver',
+        'url' => 'https://hooks.example.test/diagnostics-store-token',
+    ]);
+
+    expect($endpoint->__debugInfo()["\0*\0".$store])->toBe(['name' => 'Visible receiver'])
+        ->and(fn () => serialize($endpoint))->toThrow(LogicException::class, 'A webhook model with sensitive attributes must be serialized by reference.');
+})->with(['attributes', 'original', 'changes', 'previous', 'classCastCache', 'attributeCastCache']);
+
 it('keeps secrets out of outbound diagnostic serialization and preserves deliberate access', function (): void {
     $marker = 'diagnostics-serial-token';
     $options = new HttpRequestOptions(headers: ['Authorization' => $marker]);

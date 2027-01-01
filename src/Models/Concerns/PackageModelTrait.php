@@ -41,10 +41,6 @@ trait PackageModelTrait
 {
     use HasUuids;
 
-    private const array DIAGNOSTIC_ATTRIBUTE_STORES = [
-        'attributes', 'original', 'changes', 'previous', 'classCastCache', 'attributeCastCache',
-    ];
-
     /**
      * The only attributes `fill()` and `create()` accept.
      *
@@ -84,8 +80,8 @@ trait PackageModelTrait
         $properties = get_mangled_object_vars($this);
         $sensitiveAttributes = array_flip($this->diagnosticSensitiveAttributes());
 
-        foreach (self::DIAGNOSTIC_ATTRIBUTE_STORES as $store) {
-            $properties["\0*\0".$store] = array_diff_key($this->{$store}, $sensitiveAttributes);
+        foreach ($this->diagnosticAttributeStores() as $name => $attributes) {
+            $properties["\0*\0".$name] = array_diff_key($attributes, $sensitiveAttributes);
         }
 
         return $properties;
@@ -99,9 +95,11 @@ trait PackageModelTrait
      */
     public function __sleep()
     {
-        foreach ($this->diagnosticSensitiveAttributes() as $attribute) {
-            foreach (self::DIAGNOSTIC_ATTRIBUTE_STORES as $store) {
-                if (isset($this->{$store}[$attribute])) {
+        $sensitiveAttributes = $this->diagnosticSensitiveAttributes();
+
+        foreach ($this->diagnosticAttributeStores() as $attributes) {
+            foreach ($sensitiveAttributes as $attribute) {
+                if (isset($attributes[$attribute])) {
                     throw new LogicException('A webhook model with sensitive attributes must be serialized by reference.');
                 }
             }
@@ -111,6 +109,23 @@ trait PackageModelTrait
         $properties = parent::__sleep();
 
         return $properties;
+    }
+
+    /**
+     * Eloquent can retain sensitive attributes in any of these stores.
+     *
+     * @return array<string, array<array-key, mixed>>
+     */
+    private function diagnosticAttributeStores(): array
+    {
+        return [
+            'attributes' => $this->attributes,
+            'original' => $this->original,
+            'changes' => $this->changes,
+            'previous' => $this->previous,
+            'classCastCache' => $this->classCastCache,
+            'attributeCastCache' => $this->attributeCastCache,
+        ];
     }
 
     public function initializePackageModelTrait(): void
