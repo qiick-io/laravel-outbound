@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Http;
 
+use JsonSerializable;
+use LogicException;
 use Qiick\Outbound\Ssrf\UrlGuardOptions;
 
 /**
@@ -17,7 +19,7 @@ use Qiick\Outbound\Ssrf\UrlGuardOptions;
  *
  * @api
  */
-final readonly class HttpRequestOptions
+final readonly class HttpRequestOptions implements JsonSerializable
 {
     /**
      * @param  array<string, string>  $headers
@@ -28,7 +30,7 @@ final readonly class HttpRequestOptions
         public bool $followRedirects = false,
         public int $maxRedirects = 0,
         public ?int $maxResponseBytes = null,
-        public array $headers = [],
+        #[\SensitiveParameter] public array $headers = [],
         public UrlGuardOptions $urlOptions = new UrlGuardOptions,
         /**
          * Cross-origin redirects are refused by default. When true, only
@@ -43,4 +45,35 @@ final readonly class HttpRequestOptions
          */
         public ?float $totalDeadlineSeconds = null,
     ) {}
+
+    /** @return array<string, mixed> Operational options without wire headers. */
+    public function __debugInfo(): array
+    {
+        return [
+            'timeoutSeconds' => $this->timeoutSeconds,
+            'connectTimeoutSeconds' => $this->connectTimeoutSeconds,
+            'followRedirects' => $this->followRedirects,
+            'maxRedirects' => $this->maxRedirects,
+            'maxResponseBytes' => $this->maxResponseBytes,
+            'urlOptions' => $this->urlOptions,
+            'allowCrossOriginRedirects' => $this->allowCrossOriginRedirects,
+            'totalDeadlineSeconds' => $this->totalDeadlineSeconds,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public function jsonSerialize(): array
+    {
+        return $this->__debugInfo();
+    }
+
+    /**
+     * @return never
+     *
+     * @throws LogicException because headers can contain credentials
+     */
+    public function __serialize(): array
+    {
+        throw new LogicException('HTTP request options must not be serialized.');
+    }
 }

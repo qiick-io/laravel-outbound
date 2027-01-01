@@ -39,7 +39,7 @@ final class CacheSeenWebhookIdStore implements SeenWebhookIdStoreContract
         $this->locks = self::atomicLocks($this->cache->getStore(), $allowArrayStore);
     }
 
-    public function claim(WebhookIdClaim $claim, int $ttlSeconds): bool
+    public function claim(#[\SensitiveParameter] WebhookIdClaim $claim, int $ttlSeconds): bool
     {
         try {
             // A still-live beta record can expire on its original schedule.
@@ -57,7 +57,7 @@ final class CacheSeenWebhookIdStore implements SeenWebhookIdStoreContract
         }
     }
 
-    public function release(WebhookIdClaim $claim): void
+    public function release(#[\SensitiveParameter] WebhookIdClaim $claim): void
     {
         try {
             $this->locks->restoreLock($this->keyFor($claim, 'lock:'), $claim->token)->release();
@@ -66,7 +66,7 @@ final class CacheSeenWebhookIdStore implements SeenWebhookIdStoreContract
         }
     }
 
-    private function keyFor(WebhookIdClaim $claim, string $namespace = ''): string
+    private function keyFor(#[\SensitiveParameter] WebhookIdClaim $claim, string $namespace = ''): string
     {
         return $this->keyPrefix.$namespace.hash('sha256', $claim->scope."\0".$claim->webhookId);
     }

@@ -21,7 +21,7 @@ final readonly class WebhookSigningSet
      * @throws WebhookException when the set is empty or holds a non-secret value
      */
     public function __construct(
-        private array $secretsByPublicId,
+        #[\SensitiveParameter] private array $secretsByPublicId,
     ) {
         if ($secretsByPublicId === []) {
             throw new WebhookException('A webhook signing set needs at least one secret.');

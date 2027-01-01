@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Http;
 
 use InvalidArgumentException;
+use SensitiveParameterValue;
 
 /**
  * Narrow, package-owned request builder for {@see PinnedHttpClient::send()}.
@@ -21,18 +22,24 @@ use InvalidArgumentException;
  */
 final class OutboundRequest
 {
-    /** @var array<string, string> */
-    private array $headers = [];
+    /** @var SensitiveParameterValue<array<string, string>> */
+    private SensitiveParameterValue $headers;
 
-    /** @var array<string, scalar|null> */
-    private array $query = [];
+    /** @var SensitiveParameterValue<array<string, scalar|null>> */
+    private SensitiveParameterValue $query;
 
     /**
      * The one body this request sends, if any: setting a body replaces it.
      *
-     * @var array{type: 'raw', payload: string, contentType: ?string}|array{type: 'json'|'form', payload: array<string, mixed>, contentType: ?string}|array{type: 'multipart', payload: list<array<string, mixed>>, contentType: null}|null
+     * @var SensitiveParameterValue<array{type: 'raw', payload: string, contentType: ?string}|array{type: 'json'|'form', payload: array<string, mixed>, contentType: ?string}|array{type: 'multipart', payload: list<array<string, mixed>>, contentType: null}>|null
      */
-    private ?array $body = null;
+    private ?SensitiveParameterValue $body = null;
+
+    public function __construct()
+    {
+        $this->headers = new SensitiveParameterValue([]);
+        $this->query = new SensitiveParameterValue([]);
+    }
 
     /**
      * @param  array<string, string>  $headers
@@ -50,7 +57,9 @@ final class OutboundRequest
     public function withHeader(string $name, #[\SensitiveParameter] string $value): self
     {
         $this->assertHeaderAllowed($name);
-        $this->headers[$name] = $value;
+        $headers = $this->headers->getValue();
+        $headers[$name] = $value;
+        $this->headers = new SensitiveParameterValue($headers);
 
         return $this;
     }
@@ -60,26 +69,24 @@ final class OutboundRequest
      */
     public function withQuery(#[\SensitiveParameter] array $query): self
     {
-        foreach ($query as $key => $value) {
-            $this->query[$key] = $value;
-        }
+        $this->query = new SensitiveParameterValue(array_replace($this->query->getValue(), $query));
 
         return $this;
     }
 
-    public function accept(string $value): self
+    public function accept(#[\SensitiveParameter] string $value): self
     {
         return $this->withHeader('Accept', $value);
     }
 
-    public function contentType(string $value): self
+    public function contentType(#[\SensitiveParameter] string $value): self
     {
         return $this->withHeader('Content-Type', $value);
     }
 
-    public function withBody(#[\SensitiveParameter] string $body, ?string $contentType = null): self
+    public function withBody(#[\SensitiveParameter] string $body, #[\SensitiveParameter] ?string $contentType = null): self
     {
-        $this->body = ['type' => 'raw', 'payload' => $body, 'contentType' => $contentType];
+        $this->body = new SensitiveParameterValue(['type' => 'raw', 'payload' => $body, 'contentType' => $contentType]);
 
         if ($contentType !== null) {
             $this->withHeader('Content-Type', $contentType);
@@ -93,7 +100,7 @@ final class OutboundRequest
      */
     public function asJson(#[\SensitiveParameter] array $data): self
     {
-        $this->body = ['type' => 'json', 'payload' => $data, 'contentType' => 'application/json'];
+        $this->body = new SensitiveParameterValue(['type' => 'json', 'payload' => $data, 'contentType' => 'application/json']);
 
         return $this;
     }
@@ -103,7 +110,7 @@ final class OutboundRequest
      */
     public function asForm(#[\SensitiveParameter] array $data): self
     {
-        $this->body = ['type' => 'form', 'payload' => $data, 'contentType' => 'application/x-www-form-urlencoded'];
+        $this->body = new SensitiveParameterValue(['type' => 'form', 'payload' => $data, 'contentType' => 'application/x-www-form-urlencoded']);
 
         return $this;
     }
@@ -113,20 +120,22 @@ final class OutboundRequest
      */
     public function asMultipart(#[\SensitiveParameter] array $data): self
     {
-        $this->body = ['type' => 'multipart', 'payload' => $data, 'contentType' => null];
+        $this->body = new SensitiveParameterValue(['type' => 'multipart', 'payload' => $data, 'contentType' => null]);
 
         return $this;
     }
 
     /**
+     * The raw transport values, for sending and explicit in-memory replay.
+     *
      * @return array{headers: array<string, string>, query: array<string, scalar|null>, body: array{type: 'raw', payload: string, contentType: ?string}|array{type: 'json'|'form', payload: array<string, mixed>, contentType: ?string}|array{type: 'multipart', payload: list<array<string, mixed>>, contentType: null}|null}
      */
     public function snapshot(): array
     {
         return [
-            'headers' => $this->headers,
-            'query' => $this->query,
-            'body' => $this->body,
+            'headers' => $this->headers->getValue(),
+            'query' => $this->query->getValue(),
+            'body' => $this->body?->getValue(),
         ];
     }
 
@@ -207,7 +216,7 @@ final class OutboundRequest
             throw new InvalidArgumentException('Multipart body must be a list of parts.');
         }
 
-        return array_map(static fn (mixed $part): array => self::stringKeyedArray($part, 'Multipart part'), $payload);
+        return array_map(static fn (#[\SensitiveParameter] mixed $part): array => self::stringKeyedArray($part, 'Multipart part'), $payload);
     }
 
     /**

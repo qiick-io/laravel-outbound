@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Ssrf;
 
+use JsonSerializable;
+use LogicException;
 use RuntimeException;
 
 /**
@@ -17,15 +19,42 @@ use RuntimeException;
  *
  * @api
  */
-final readonly class AuthorizedDestination
+final readonly class AuthorizedDestination implements JsonSerializable
 {
     public function __construct(
-        public string $normalizedUrl,
+        #[\SensitiveParameter] public string $normalizedUrl,
         public string $host,
         public int $port,
         public string $pinnedAddress,
         public string $curlConnectToEntry,
     ) {}
+
+    /** @return array{host: string, port: int, pinnedAddress: string, curlConnectToEntry: string} */
+    public function __debugInfo(): array
+    {
+        return [
+            'host' => $this->host,
+            'port' => $this->port,
+            'pinnedAddress' => $this->pinnedAddress,
+            'curlConnectToEntry' => $this->curlConnectToEntry,
+        ];
+    }
+
+    /** @return array{host: string, port: int, pinnedAddress: string, curlConnectToEntry: string} */
+    public function jsonSerialize(): array
+    {
+        return $this->__debugInfo();
+    }
+
+    /**
+     * @return never
+     *
+     * @throws LogicException because the full URL can contain credentials
+     */
+    public function __serialize(): array
+    {
+        throw new LogicException('An authorized destination must not be serialized.');
+    }
 
     /**
      * CONNECT_TO only — never CURLOPT_RESOLVE. Always disables transport redirects.

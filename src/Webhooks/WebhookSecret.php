@@ -4,18 +4,17 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Webhooks;
 
+use SensitiveParameterValue;
+
 /**
  * Symmetric Standard Webhooks signing secret (`whsec_` + base64, 24–64 raw bytes).
  *
  * Secrets are never exposed via {@see __debugInfo()}, string casts, or exception
  * messages.
  *
- * Do not serialize this object: PHP `serialize` / `var_export` / `(array)` can
- * expose the raw key. Persist a reference (e.g. a secret id) and re-parse, or
- * call {@see serialized()} only when writing the canonical `whsec_` string to a
- * secrets store. {@see __serialize()}, {@see __unserialize()}, and
- * {@see __set_state()} always throw. Note: `var_export()` dumps and `(array)`
- * casts cannot be intercepted by magic methods — never dump this object.
+ * The raw key is opaque to property inspectors. Persist a reference (e.g. a
+ * secret id) and re-parse, or call {@see serialized()} when writing the
+ * canonical `whsec_` string to a secrets store.
  *
  * @api
  */
@@ -23,13 +22,18 @@ final class WebhookSecret
 {
     private const string PREFIX = 'whsec_';
 
+    /** @var SensitiveParameterValue<non-empty-string> */
+    private readonly SensitiveParameterValue $key;
+
     /**
      * @param  non-empty-string  $key  Raw HMAC key bytes (24–64).
      */
     private function __construct(
         #[\SensitiveParameter]
-        private readonly string $key,
-    ) {}
+        string $key,
+    ) {
+        $this->key = new SensitiveParameterValue($key);
+    }
 
     /**
      * @throws WebhookException when $byteLength is outside 24–64
@@ -66,7 +70,7 @@ final class WebhookSecret
      */
     public function signingKey(): string
     {
-        return $this->key;
+        return $this->key->getValue();
     }
 
     /**
@@ -74,7 +78,7 @@ final class WebhookSecret
      */
     public function serialized(): string
     {
-        return self::PREFIX.base64_encode($this->key);
+        return self::PREFIX.base64_encode($this->signingKey());
     }
 
     /**
@@ -84,7 +88,7 @@ final class WebhookSecret
     {
         return [
             'prefix' => self::PREFIX,
-            'byteLength' => strlen($this->key),
+            'byteLength' => strlen($this->signingKey()),
             'key' => '[REDACTED]',
         ];
     }
@@ -110,7 +114,7 @@ final class WebhookSecret
      *
      * @throws WebhookException always
      */
-    public function __unserialize(array $data): void
+    public function __unserialize(#[\SensitiveParameter] array $data): void
     {
         throw new WebhookException('WebhookSecret must not be unserialized; re-parse a whsec_ string instead.');
     }
@@ -121,7 +125,7 @@ final class WebhookSecret
      *
      * @throws WebhookException always
      */
-    public static function __set_state(array $properties): self
+    public static function __set_state(#[\SensitiveParameter] array $properties): self
     {
         throw new WebhookException('WebhookSecret must not be reconstructed via var_export; re-parse a whsec_ string instead.');
     }

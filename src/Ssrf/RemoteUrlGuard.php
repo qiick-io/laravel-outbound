@@ -116,7 +116,7 @@ final class RemoteUrlGuard
      *
      * @throws UnsafeUrlException
      */
-    private function parsedUrl(string $url, bool $httpsOnly): array
+    private function parsedUrl(#[\SensitiveParameter] string $url, bool $httpsOnly): array
     {
         // parse_url replaces controls with underscores, and trim can hide them
         // entirely. Reject them before either operation alters the input.
@@ -536,7 +536,7 @@ final class RemoteUrlGuard
         return inet_ntop(inet_pton($address) ?: $address) ?: $address;
     }
 
-    private function destination(string $url, string $host, int $port, string $pinnedAddress): AuthorizedDestination
+    private function destination(#[\SensitiveParameter] string $url, string $host, int $port, string $pinnedAddress): AuthorizedDestination
     {
         $formatted = $this->formatCurlAddress($pinnedAddress);
 
