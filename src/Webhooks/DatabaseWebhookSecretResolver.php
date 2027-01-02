@@ -24,6 +24,8 @@ final class DatabaseWebhookSecretResolver implements WebhookSecretResolverContra
 {
     public function signingSetFor(WebhookEndpoint $endpoint): WebhookSigningSet
     {
+        // Hard maximum: outbound.webhooks.max_secrets is refused outside 1–4
+        // at boot and at rotation, so this signing set cannot grow with users.
         $signingSecrets = $endpoint->secrets()
             ->signingAt(CarbonImmutable::now())
             ->orderByDesc('is_primary')

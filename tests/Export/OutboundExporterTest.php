@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Qiick\Outbound\Data\CollectionPageSizeData;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Events\SubjectErasedEvent;
 use Qiick\Outbound\Export\OutboundExporter;
@@ -643,7 +644,8 @@ it('streams the same rows as the array export, one block of deliveries at a time
     DB::enableQueryLog();
     $firstRow = $stream['webhook_deliveries']['rows']->current();
 
-    expect(DB::getQueryLog())->toHaveCount(1)
+    // The id ceiling is one query; the first delivery page is the second.
+    expect(DB::getQueryLog())->toHaveCount(2)
         ->and($firstRow['payload'])->toBe('{"index":0}');
 
     $collected = array_map(
@@ -658,9 +660,180 @@ it('streams the same rows as the array export, one block of deliveries at a time
         ->and($collected['webhook_delivery_attempts']['rows'])->toHaveCount(26);
 });
 
+it('takes the owned endpoint id ceiling once for the reference and header rows', function (): void {
+    $person = exportMakePerson();
+    exportSeedEndpoint($person, ['headers' => ['Authorization' => 'Bearer personal-token']]);
+    exportSeedEndpoint($person, ['headers' => ['Authorization' => 'Bearer other-token']]);
+    DB::enableQueryLog();
+
+    $this->exporter->export($person->userId, $person->userPublicId);
+
+    $endpointCeilingQueries = array_filter(
+        DB::getQueryLog(),
+        static function (array $query): bool {
+            $unquotedSql = strtolower(str_replace(['"', '`'], '', $query['query']));
+
+            return str_contains($unquotedSql, 'webhook_endpoints')
+                && ! str_contains($unquotedSql, 'webhook_endpoint_secrets')
+                && preg_match('/\bmax\s*\(/i', $unquotedSql) === 1;
+        },
+    );
+
+    expect($endpointCeilingQueries)->toHaveCount(1);
+});
+
+it('exports every owned endpoint, secret, delivery and attempt across pages', function (): void {
+    $this->app->instance(CollectionPageSizeData::class, new CollectionPageSizeData(2));
+    $this->exporter = app(OutboundExporter::class);
+    $person = exportMakePerson();
+    $firstEndpoint = exportSeedEndpoint($person);
+    exportSeedEndpoint($person);
+    $decisiveEndpoint = exportSeedEndpoint($person);
+    $firstSecretPublicId = (string) Str::uuid();
+    $decisiveSecretPublicId = (string) Str::uuid();
+    exportSeedSecret($firstEndpoint, $firstSecretPublicId, 'whsec_one');
+    exportSeedSecret($decisiveEndpoint, $decisiveSecretPublicId, 'whsec_three');
+
+    $firstDelivery = exportSeedDelivery($firstEndpoint, $person, '{"index":0}');
+    exportSeedDelivery($firstEndpoint, $person, '{"index":1}');
+    $decisiveDelivery = exportSeedDelivery($decisiveEndpoint, $person, '{"index":2}');
+    $firstAttempt = exportSeedAttempt($firstDelivery);
+    exportSeedAttempt($firstDelivery, ['attempt' => 2]);
+    $decisiveAttempt = exportSeedAttempt($decisiveDelivery, ['attempt' => 3]);
+
+    $export = $this->exporter->export($person->userId, $person->userPublicId);
+    $endpointPublicIds = array_column(array_filter(
+        $export['webhook_endpoints']['rows'],
+        static fn (array $row): bool => ($row['type'] ?? null) === 'webhook_endpoint',
+    ), 'public_id');
+    $secretPublicIds = array_column(array_filter(
+        $export['webhook_endpoints']['rows'],
+        static fn (array $row): bool => ($row['type'] ?? null) === 'webhook_endpoint_secret',
+    ), 'public_id');
+
+    expect($endpointPublicIds)->toContain($decisiveEndpoint->public_id)
+        ->and($secretPublicIds)->toContain($firstSecretPublicId)
+        ->and($secretPublicIds)->toContain($decisiveSecretPublicId)
+        ->and(array_column($export['webhook_deliveries']['rows'], 'public_id'))->toContain($decisiveDelivery->public_id)
+        ->and(array_column($export['webhook_delivery_attempts']['rows'], 'public_id'))->toContain($firstAttempt->public_id)
+        ->and(array_column($export['webhook_delivery_attempts']['rows'], 'public_id'))->toContain($decisiveAttempt->public_id)
+        ->and($endpointPublicIds)->toHaveCount(3)
+        ->and($export['webhook_deliveries']['rows'])->toHaveCount(3)
+        ->and($export['webhook_delivery_attempts']['rows'])->toHaveCount(3);
+});
+
 it('refuses a malformed id before it streams a row', function (): void {
     $this->exporter->stream('123', 'not-a-uuid');
 })->throws(InvalidArgumentException::class, 'Outbound export public ids must be UUIDs.');
+
+it('keeps scanning later endpoint headers after an endpoint with none', function (): void {
+    $person = exportMakePerson();
+    exportSeedEndpoint($person, ['headers' => null]);
+    $laterEndpoint = exportSeedEndpoint($person, ['headers' => ['X-Test' => 'later']]);
+
+    expect(exportRowBy(
+        $this->exporter->export($person->userId, $person->userPublicId)['webhook_endpoints']['rows'],
+        'public_id',
+        $laterEndpoint->public_id,
+    )['type'] ?? null)->toBe('webhook_endpoint');
+
+    expect(array_column(
+        array_filter(
+            $this->exporter->export($person->userId, $person->userPublicId)['webhook_endpoints']['rows'],
+            static fn (array $row): bool => ($row['type'] ?? null) === 'webhook_endpoint_headers',
+        ),
+        'public_id',
+    ))->toBe([$laterEndpoint->public_id]);
+});
+
+it('reads the first delivery page with the encrypted-body batch size', function (): void {
+    $person = exportMakePerson();
+    $endpoint = exportSeedEndpoint($person);
+
+    for ($index = 0; $index < 26; $index++) {
+        exportSeedDelivery($endpoint, $person, "{\"index\":{$index}}");
+    }
+
+    $stream = $this->exporter->stream($person->userId, $person->userPublicId);
+    DB::enableQueryLog();
+    $stream['webhook_deliveries']['rows']->current();
+    $deliveryReads = array_values(array_filter(
+        DB::getQueryLog(),
+        static fn (array $query): bool => str_contains(strtolower(str_replace(['"', '`'], '', $query['query'])), 'from webhook_deliveries')
+            && preg_match('/\blimit\b/i', $query['query']) === 1,
+    ));
+
+    expect($deliveryReads)->toHaveCount(1)
+        ->and(strtolower($deliveryReads[0]['query']))->toContain('limit 25');
+});
+
+it('matches an organisation scope whatever the UUID case', function (): void {
+    $person = exportMakePerson();
+    $organisationId = (string) Str::uuid();
+    $endpoint = exportSeedEndpoint($person, ['organisation_id' => $organisationId]);
+    exportSeedDelivery($endpoint, $person, '{}', ['organisation_id' => $organisationId]);
+
+    $result = $this->exporter->export($person->userId, $person->userPublicId, [], strtoupper($organisationId));
+
+    expect($result['webhook_endpoints']['rows'])->not->toBeEmpty()
+        ->and($result['webhook_deliveries']['rows'])->toHaveCount(1);
+});
+
+it('refuses a delivery or attempt row without a usable id', function (): void {
+    $person = exportMakePerson();
+    $endpoint = exportSeedEndpoint($person);
+    $delivery = exportSeedDelivery($endpoint, $person, '{}');
+    $attempt = exportSeedAttempt($delivery);
+    $definitions = exportInvokePrivate('storeDefinitions', []);
+    $deliveryRecord = DB::table('webhook_deliveries')->where('id', $delivery->id)->first();
+    $attemptRecord = DB::table('webhook_delivery_attempts')->where('id', $attempt->id)->first();
+    $deliveryRecord->id = null;
+    $attemptRecord->id = null;
+    $deliveryRecord->subject_public_id = strtolower($person->userPublicId);
+    $attemptRecord->subject_public_id = strtolower($person->userPublicId);
+
+    expect(fn () => exportInvokePrivate('deliveryRows', [
+        [$deliveryRecord],
+        (int) $person->userId,
+        [strtolower($person->userPublicId)],
+        $definitions['webhook_deliveries'],
+        DB::connection(),
+    ]))->toThrow(RuntimeException::class, 'Outbound export found a malformed row id.')
+        ->and(fn () => exportInvokePrivate('attemptRows', [
+            [$attemptRecord],
+            (int) $person->userId,
+            [strtolower($person->userPublicId)],
+            $definitions['webhook_delivery_attempts'],
+        ]))->toThrow(RuntimeException::class, 'Outbound export found a malformed row id.');
+});
+
+it('falls back to creation time for a claimed redelivery without an update time', function (): void {
+    $person = exportMakePerson();
+    $otherPerson = exportMakePerson();
+    $endpoint = exportSeedEndpoint($person);
+    $delivery = exportSeedDelivery($endpoint, $otherPerson, '{}');
+    DB::table('webhook_deliveries')->where('id', $delivery->id)->update([
+        'claimed_triggered_by' => (int) $person->userId,
+    ]);
+    $deliveryRecord = DB::table('webhook_deliveries')->where('id', $delivery->id)->first();
+    $deliveryRecord->updated_at = null;
+    $definitions = exportInvokePrivate('storeDefinitions', []);
+
+    $rows = exportInvokePrivate('deliveryRows', [
+        [$deliveryRecord],
+        (int) $person->userId,
+        [strtolower($person->userPublicId)],
+        $definitions['webhook_deliveries'],
+        DB::connection(),
+    ]);
+
+    expect($rows)->toBe([[
+        'type' => 'webhook_delivery',
+        'public_id' => $delivery->public_id,
+        'action' => 'claimed_redelivery',
+        'at' => '2026-11-30T12:00:00+00:00',
+    ]]);
+});
 
 it('writes nothing and dispatches no event', function (): void {
     $person = exportMakePerson();
