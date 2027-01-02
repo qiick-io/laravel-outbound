@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.11] - 2027-01-02
+
+### Security
+
+- Redact outbound HTTP and webhook credentials, signing material and private request data in native dumps, Symfony VarDumper and JSON. Use model references for PHP serialization of secret-bearing webhook models. Raw inspection of public wire properties still exposes their values.
+
+### Upgrade notes
+
+- PHP serialization of request, signing and ID-claim objects, and of webhook models with sensitive attributes loaded, now throws. Default JSON and model arrays drop credential fields, including the endpoint `url`. See [UPGRADING.md](UPGRADING.md#to-100-rc11).
+
 ## [1.0.0-rc.10] - 2026-12-31
 
 ### Added
@@ -853,7 +863,8 @@ Standard Webhooks `v1` signing/verification for Laravel 12 and 13 (PHP `^8.3`).
   `composer validate --strict`, `composer audit`, standards drift against
   app-ui `v0.11.0`).
 
-[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.10...develop
+[Unreleased]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.11...develop
+[1.0.0-rc.11]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.10...v1.0.0-rc.11
 [1.0.0-rc.10]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.9...v1.0.0-rc.10
 [1.0.0-rc.9]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.8...v1.0.0-rc.9
 [1.0.0-rc.8]: https://github.com/qiick-io/laravel-outbound/compare/v1.0.0-rc.7...v1.0.0-rc.8
