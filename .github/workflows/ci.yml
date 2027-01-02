@@ -171,10 +171,9 @@ jobs:
 
   # A test-only PR still runs Pest and the server databases. With no
   # changed source file, its mutation gate succeeds without generating mutants.
-  # Split over ten jobs. OutboundServiceProvider alone takes 22 to 32 minutes,
-  # so with four shards the files dealt beside it pushed shard 1 past 45
-  # minutes on slow runners (23 Dec). Ten shards leave it about four small
-  # files; 50 minutes covers runner variance. The required check is the
+  # Full runs reserve the first two of ten jobs for the delivery coordinator
+  # and database delivery store. Each can take 35 minutes on its own (#230).
+  # The remaining eight jobs share the other files. The required check is the
   # `mutate` job below, which passes only if every shard did.
   mutate-shard:
     name: Mutation shard ${{ matrix.shard }}/${{ strategy.job-total }}
