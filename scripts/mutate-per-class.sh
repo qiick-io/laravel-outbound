@@ -36,18 +36,25 @@ if [[ "$scope" == all && -z "$paths" ]]; then
   exit 1
 fi
 
-# Round-robin over plain alphabetical order put the slowest files on one
-# shard, which then outgrew its job timeout (nightly #113). Deal the files that
-# take minutes first, slowest first, so each lands on a different shard; the
-# rest follow alphabetically. Timings are from the nightly run of 2026-11-28.
-heavy_paths='src/Laravel/OutboundServiceProvider.php
-src/Delivery/WebhookDeliveryCoordinator.php
-src/Ssrf/RemoteUrlGuard.php
+# Give the first two files their own shards on full CI runs. Each took
+# 33–35 minutes on slow runners in January 2027 (#230), before other files.
+dedicated_shards=0
+if [[ "$scope" == all ]] && ((shard_count > 2)); then
+  dedicated_shards=2
+fi
+
+# Deal the remaining expensive files first, in descending order of observed
+# runtime, and then deal the other files alphabetically.
+heavy_paths='src/Delivery/WebhookDeliveryCoordinator.php
 src/Delivery/DatabaseDeliveryStore.php
-src/Http/PinnedHttpClient.php
+src/Laravel/OutboundServiceProvider.php
+src/Crypto/VersionedEncryptedCast.php
+src/Models/WebhookEndpoint.php
 src/Models/WebhookDelivery.php
-src/Models/WebhookEndpointSecret.php
-src/Models/WebhookEndpoint.php'
+src/Ssrf/RemoteUrlGuard.php
+src/Models/WebhookDeliveryAttempt.php
+src/Models/Concerns/PackageModelTrait.php
+src/Http/PinnedHttpClient.php'
 paths="$(
   printf '%s\n' "$heavy_paths" | grep -Fxf <(printf '%s\n' "$paths") || true
   printf '%s\n' "$paths" | grep -Fvxf <(printf '%s\n' "$heavy_paths") || true
@@ -63,7 +70,13 @@ while IFS= read -r path; do
   # A class removed by the PR has no code left to mutate.
   [[ -f "$path" ]] || continue
   position=$((position + 1))
-  (( (position - 1) % shard_count + 1 == shard_index )) || continue
+  assigned_shard="$position"
+  if ((position > dedicated_shards)); then
+    shared_position=$((position - dedicated_shards - 1))
+    shared_shards=$((shard_count - dedicated_shards))
+    assigned_shard=$((dedicated_shards + shared_position % shared_shards + 1))
+  fi
+  ((assigned_shard == shard_index)) || continue
 
   # Keep expensive fixtures out of unrelated mutation subprocesses. New
   # namespaces use the package suite until they have a narrower test scope.

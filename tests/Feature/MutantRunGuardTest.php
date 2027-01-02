@@ -4,6 +4,20 @@ declare(strict_types=1);
 
 use Symfony\Component\Process\Process;
 
+it('gives each slow delivery mutation target a dedicated full CI shard', function (int $shard, string $path): void {
+    $process = new Process(['bash', 'scripts/mutate-per-class.sh'], dirname(__DIR__, 2), [
+        'MUTATE_SCOPE' => 'all',
+        'MUTATE_SHARD' => "{$shard}/10",
+        'PEST_BINARY' => '/usr/bin/true',
+    ]);
+    $process->mustRun();
+
+    expect($process->getOutput())->toContain("==> mutate {$path} ", "==> shard {$shard}/10 ran 1 source file(s)");
+})->with([
+    'delivery coordinator' => [1, 'src/Delivery/WebhookDeliveryCoordinator.php'],
+    'database delivery store' => [2, 'src/Delivery/DatabaseDeliveryStore.php'],
+]);
+
 /*
  * scripts/pest-mutate.sh must refuse a score from mutants that met no test. A stub stands in for
  * Pest: it logs mutant runs as tests/mutant-process.php does and prints Pest's coloured summary.
