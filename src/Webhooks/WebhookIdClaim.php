@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Webhooks;
 
+use JsonSerializable;
+use LogicException;
 use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
 
 /**
@@ -16,13 +18,35 @@ use Qiick\Outbound\Contracts\SeenWebhookIdStoreContract;
  *
  * @api
  */
-final readonly class WebhookIdClaim
+final readonly class WebhookIdClaim implements JsonSerializable
 {
     public function __construct(
         public string $scope,
         public string $webhookId,
-        public string $token,
+        #[\SensitiveParameter] public string $token,
     ) {}
+
+    /** @return array{scope: string, webhookId: string} */
+    public function __debugInfo(): array
+    {
+        return ['scope' => $this->scope, 'webhookId' => $this->webhookId];
+    }
+
+    /** @return array{scope: string, webhookId: string} */
+    public function jsonSerialize(): array
+    {
+        return $this->__debugInfo();
+    }
+
+    /**
+     * @return never
+     *
+     * @throws LogicException because the claim carries a lease token
+     */
+    public function __serialize(): array
+    {
+        throw new LogicException('A webhook ID claim must not be serialized.');
+    }
 
     public static function generate(string $scope, string $webhookId): self
     {

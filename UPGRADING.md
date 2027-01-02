@@ -39,6 +39,64 @@ version usable during deployment. Test the upgrade from the previous
 tagged schema with populated data and verify the data remains readable.
 The disposable beta reset ends with the RC.
 
+## To 1.0.0-rc.11
+
+From `1.0.0-rc.10`, run `composer update qiick/laravel-outbound`. There is no
+migration and no configuration change. Restart the queue and delivery workers
+after the update. Before you deploy, search your application for the uses
+below: PHP serialization that used to work now throws, and default JSON and
+model arrays drop fields.
+
+- **PHP serialization refused.** `serialize()` throws for:
+  - `OutboundRequest` (its headers, query and body are held as
+    `SensitiveParameterValue`, which PHP refuses to serialize);
+  - `HttpRequestOptions`, `AuthorizedDestination`, `SignedWebhook` and
+    `WebhookIdClaim` (`LogicException`);
+  - `WebhookEndpoint`, `WebhookDelivery` and `WebhookEndpointSecret` when a
+    sensitive attribute is loaded (`LogicException`: "A webhook model with
+    sensitive attributes must be serialized by reference."). The sensitive
+    attributes are `url` and `headers` on endpoints, `payload` and
+    `payload_hash` on deliveries, and `secret` on secrets. A model without
+    them loaded still serializes.
+
+  `WebhookSecret` already refused serialization. This affects values you put
+  in the cache or session, and queued jobs, notifications, events and
+  listeners that hold these objects. Build request and signing objects where
+  you use them. Cache model identifiers and reload the models. For Laravel
+  jobs, use `SerializesModels` (it stores model identifiers) or pass
+  identifiers.
+- **JSON shapes.** These classes now implement `JsonSerializable`:
+  - `HttpRequestOptions`: every option except `headers`;
+  - `AuthorizedDestination`: `{host, port, pinnedAddress, curlConnectToEntry}`,
+    without `normalizedUrl`;
+  - `SignedWebhook`: an empty object `{}`, without `rawBody` and `headers`;
+  - `WebhookIdClaim`: `{scope, webhookId}`, without `token`.
+
+  `WebhookEndpoint` arrays and JSON (`toArray()`, `toJson()`, API resources
+  that return the model) no longer include `url`; `headers` stays omitted.
+  Read `$endpoint->url` explicitly where you need it, and use `displayHost()`
+  for endpoint log context. Delivery and secret arrays keep omitting
+  `payload`, `payload_hash` and `secret`.
+- **Debug output.** Native `var_dump()` and `print_r()` show the same
+  redacted fields as JSON. The Laravel service provider registers Symfony
+  VarDumper casters for request options, authorised destinations, signed
+  webhooks and ID claims, so `dump()` and `dd()` redact them too. Native and
+  Symfony dumps of the three webhook models redact their sensitive
+  attributes. Secret-bearing parameters are marked `#[\SensitiveParameter]`,
+  so exception stack traces redact them.
+- **Unchanged public API.** The public, readonly, promoted properties
+  (`HttpRequestOptions::$headers`, `AuthorizedDestination::$normalizedUrl`,
+  `SignedWebhook::$rawBody` and `$headers`, `WebhookIdClaim::$token`) and all
+  constructor parameters keep their names and types. Explicit reads work as
+  before.
+- **Documented boundaries.** Redaction covers dumps, JSON, default model
+  arrays and stack traces only. These still expose raw values:
+  `var_export()`, array casts, `get_object_vars()` and reflection on the
+  classes above; raw Eloquent introspection such as `var_export($model)`,
+  `(array) $model` and `getAttributes()`; Laravel SQL query bindings; and
+  HTTP transport events and middleware. Keep that data out of logs and
+  error reports.
+
 ## To 1.0.0-rc.10
 
 From `1.0.0-rc.9`, run `composer update qiick/laravel-outbound`, then

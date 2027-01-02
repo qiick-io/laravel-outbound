@@ -8,7 +8,9 @@ use Carbon\CarbonInterface;
 use DateTimeInterface;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Support\Facades\Date;
+use LogicException;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
+use SensitiveParameterValue;
 
 /**
  * Shared rules of the package's webhook models.
@@ -60,6 +62,72 @@ trait PackageModelTrait
      */
     abstract protected function databaseDefaults(): array;
 
+    /** @return list<string> Attributes whose raw or cached values are sensitive. */
+    protected function diagnosticSensitiveAttributes(): array
+    {
+        return [];
+    }
+
+    /**
+     * Keep model state useful for diagnostics without exposing secret-bearing
+     * attributes, including their original and changed values. Use PHP's
+     * protected property keys so Symfony replaces the raw values as well.
+     *
+     * @return array<array-key, mixed>
+     */
+    public function __debugInfo()
+    {
+        $properties = get_mangled_object_vars($this);
+        $sensitiveAttributes = array_flip($this->diagnosticSensitiveAttributes());
+
+        foreach ($this->diagnosticAttributeStores() as $name => $attributes) {
+            $properties["\0*\0".$name] = array_diff_key($attributes, $sensitiveAttributes);
+        }
+
+        return $properties;
+    }
+
+    /**
+     * PHP snapshots of secret-bearing models are unsafe. Queue jobs can still
+     * use Laravel's model identifiers, which are reloaded at execution time.
+     *
+     * @return list<string>
+     */
+    public function __sleep()
+    {
+        $sensitiveAttributes = $this->diagnosticSensitiveAttributes();
+
+        foreach ($this->diagnosticAttributeStores() as $attributes) {
+            foreach ($sensitiveAttributes as $attribute) {
+                if (isset($attributes[$attribute])) {
+                    throw new LogicException('A webhook model with sensitive attributes must be serialized by reference.');
+                }
+            }
+        }
+
+        /** @var list<string> $properties */
+        $properties = parent::__sleep();
+
+        return $properties;
+    }
+
+    /**
+     * Eloquent can retain sensitive attributes in any of these stores.
+     *
+     * @return array<string, array<array-key, mixed>>
+     */
+    private function diagnosticAttributeStores(): array
+    {
+        return [
+            'attributes' => $this->attributes,
+            'original' => $this->original,
+            'changes' => $this->changes,
+            'previous' => $this->previous,
+            'classCastCache' => $this->classCastCache,
+            'attributeCastCache' => $this->attributeCastCache,
+        ];
+    }
+
     public function initializePackageModelTrait(): void
     {
         $this->fillable = $this->fillableAttributes();
@@ -85,14 +153,31 @@ trait PackageModelTrait
     }
 
     /**
+     * Direct property assignments pass secrets into the model setter.
+     *
+     * @param  string  $key
+     * @param  mixed  $value
+     * @return void
+     */
+    public function __set($key, #[\SensitiveParameter] $value)
+    {
+        $this->setAttribute($key, $value);
+    }
+
+    /**
      * @param  string  $key
      * @param  mixed  $value
      */
-    public function setAttribute($key, $value): mixed
+    public function setAttribute($key, #[\SensitiveParameter] $value): mixed
     {
         if (! in_array($key, VersionedEncryptedCast::contextColumns($this->getTable()), true)) {
-            if (! $this->exists && in_array($key, $this->encryptedColumns(), true)) {
-                $this->setUniqueIds();
+            if (in_array($key, $this->encryptedColumns(), true)) {
+                if (! $this->exists) {
+                    $this->setUniqueIds();
+                }
+
+                // Eloquent passes the value through unannotated frames before the cast runs.
+                $value = new SensitiveParameterValue($value);
             }
 
             return parent::setAttribute($key, $value);
@@ -112,7 +197,7 @@ trait PackageModelTrait
         parent::setAttribute($key, $value);
 
         foreach ($decryptedValues as $column => $decryptedValue) {
-            parent::setAttribute($column, $decryptedValue);
+            parent::setAttribute($column, new SensitiveParameterValue($decryptedValue));
         }
 
         return $this;

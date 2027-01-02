@@ -189,7 +189,13 @@ class WebhookEndpoint extends Model
      */
     protected function privateAttributes(): array
     {
-        return ['created_by', 'headers'];
+        return ['created_by', ...$this->diagnosticSensitiveAttributes()];
+    }
+
+    /** @return list<string> The delivery URL can carry a credential in its path or query. */
+    protected function diagnosticSensitiveAttributes(): array
+    {
+        return ['headers', 'url'];
     }
 
     /**
