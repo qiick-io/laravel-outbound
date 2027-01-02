@@ -660,6 +660,28 @@ it('streams the same rows as the array export, one block of deliveries at a time
         ->and($collected['webhook_delivery_attempts']['rows'])->toHaveCount(26);
 });
 
+it('takes the owned endpoint id ceiling once for the reference and header rows', function (): void {
+    $person = exportMakePerson();
+    exportSeedEndpoint($person, ['headers' => ['Authorization' => 'Bearer personal-token']]);
+    exportSeedEndpoint($person, ['headers' => ['Authorization' => 'Bearer other-token']]);
+    DB::enableQueryLog();
+
+    $this->exporter->export($person->userId, $person->userPublicId);
+
+    $endpointCeilingQueries = array_filter(
+        DB::getQueryLog(),
+        static function (array $query): bool {
+            $unquotedSql = strtolower(str_replace(['"', '`'], '', $query['query']));
+
+            return str_contains($unquotedSql, 'webhook_endpoints')
+                && ! str_contains($unquotedSql, 'webhook_endpoint_secrets')
+                && preg_match('/\bmax\s*\(/i', $unquotedSql) === 1;
+        },
+    );
+
+    expect($endpointCeilingQueries)->toHaveCount(1);
+});
+
 it('exports every owned endpoint, secret, delivery and attempt across pages', function (): void {
     $this->app->instance(CollectionPageSizeData::class, new CollectionPageSizeData(2));
     $this->exporter = app(OutboundExporter::class);

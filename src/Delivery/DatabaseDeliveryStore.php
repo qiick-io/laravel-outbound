@@ -153,7 +153,6 @@ final class DatabaseDeliveryStore
 
         return $endpointsQuery
             ->where($qualifiedKey, '<=', $matchingIdCeiling)
-            ->orderBy($qualifiedKey)
             ->lazyById($this->collectionPageSize->rows, $qualifiedKey, 'id');
     }
 

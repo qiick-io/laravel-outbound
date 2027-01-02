@@ -59,10 +59,6 @@ use Throwable;
  */
 final readonly class OutboundExporter
 {
-    public function __construct(
-        private CollectionPageSizeData $collectionPageSize = new CollectionPageSizeData,
-    ) {}
-
     /** Portable data the person supplied; outbound holds none of its own. */
     public const string PROVIDED = 'provided';
 
@@ -71,6 +67,14 @@ final readonly class OutboundExporter
 
     /** Encrypted delivery bodies can be large even before they are decoded. */
     private const int DELIVERY_BATCH_SIZE = 25;
+
+    /**
+     * @internal Resolve the exporter from the container: the constructor
+     *           takes internal collaborators and may change in any release.
+     */
+    public function __construct(
+        private CollectionPageSizeData $collectionPageSize = new CollectionPageSizeData,
+    ) {}
 
     /**
      * Columns and scalar kinds of the three stores of `ErasureReport`.
@@ -278,7 +282,10 @@ final readonly class OutboundExporter
      */
     private function endpointRows(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, array $store): Generator
     {
-        foreach ($this->ownedEndpoints($connection, $userKey, $organisationId, $store) as $endpoint) {
+        $ownedEndpointsQuery = $this->ownedEndpointsQuery($connection, $userKey, $organisationId, $store);
+        $matchingIdCeiling = $ownedEndpointsQuery?->clone()->max('webhook_endpoints.id');
+
+        foreach ($this->ownedEndpoints($ownedEndpointsQuery?->clone(), $matchingIdCeiling) as $endpoint) {
             $this->recordId($endpoint);
             // An endpoint belongs to the organisation, not to the person who
             // created it: only the authorship reference is theirs.
@@ -292,7 +299,7 @@ final readonly class OutboundExporter
             ];
         }
 
-        foreach ($this->ownedEndpoints($connection, $userKey, $organisationId, $store) as $endpoint) {
+        foreach ($this->ownedEndpoints($ownedEndpointsQuery?->clone(), $matchingIdCeiling) as $endpoint) {
             $this->recordId($endpoint);
 
             if (! $this->hasValue($endpoint->headers ?? null)) {
@@ -312,21 +319,25 @@ final readonly class OutboundExporter
 
     /**
      * @param  EndpointDefinition  $store
-     * @return LazyCollection<int, stdClass>
      */
-    private function ownedEndpoints(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, array $store): LazyCollection
+    private function ownedEndpointsQuery(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, array $store): ?Builder
     {
         if ($userKey === null) {
-            return LazyCollection::empty();
+            return null;
         }
 
-        $endpointsQuery = $connection->table('webhook_endpoints')
+        return $connection->table('webhook_endpoints')
             ->select($store['columns'])
             ->where('webhook_endpoints.created_by', $userKey)
             ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_endpoints.organisation_id', $organisationId));
-        $matchingIdCeiling = $endpointsQuery->clone()->max('webhook_endpoints.id');
+    }
 
-        if ($matchingIdCeiling === null) {
+    /**
+     * @return LazyCollection<int, stdClass>
+     */
+    private function ownedEndpoints(?Builder $endpointsQuery, mixed $matchingIdCeiling): LazyCollection
+    {
+        if ($endpointsQuery === null || $matchingIdCeiling === null) {
             return LazyCollection::empty();
         }
 

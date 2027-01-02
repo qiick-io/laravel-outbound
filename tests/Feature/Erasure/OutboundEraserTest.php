@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Illuminate\Database\DeadlockException;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -464,12 +465,108 @@ it('locks the deliveries about the person before it scrubs their attempts', func
 
     eraseSubject('100001', $userPublicId);
 
-    $deliveriesLocked = array_key_first(array_filter($statements, fn (string $sql): bool => str_contains($sql, 'from webhook_deliveries') && str_contains($sql, 'limit')));
+    $deliveriesLocked = array_key_first(array_filter($statements, fn (string $sql): bool => str_contains($sql, 'from webhook_deliveries') && str_starts_with($sql, 'select')));
     $attemptsScrubbed = array_key_first(array_filter($statements, fn (string $sql): bool => str_starts_with($sql, 'update webhook_delivery_attempts')));
 
     expect($deliveriesLocked)->not->toBeNull()
         ->and($attemptsScrubbed)->not->toBeNull()
         ->and($deliveriesLocked)->toBeLessThan($attemptsScrubbed);
+});
+
+it('reports the same delivery and attempt counts the live erase actually changes', function (): void {
+    $userId = erasureUserId();
+    $userPublicId = (string) Str::uuid();
+    $endpoint = erasureEndpoint($userId);
+    $subjectDelivery = erasureDelivery('msg_parity_subject', $userPublicId, ['next_attempt_triggered_by' => $userId]);
+    $askedDelivery = erasureDelivery('msg_parity_asked', null, ['next_attempt_triggered_by' => $userId]);
+    $otherDelivery = erasureDelivery('msg_parity_other', (string) Str::uuid());
+
+    foreach ([$subjectDelivery, $askedDelivery] as $delivery) {
+        $delivery->attempts()->make()->forceFill([
+            'attempt' => 1, 'triggered_by' => $userId, 'status' => 'failed', 'webhook_timestamp' => 1,
+            'signature_schemes' => 'v1', 'attempted_at' => CarbonImmutable::now(), 'metadata' => ['customer' => 'parity'],
+        ])->save();
+    }
+
+    $otherDelivery->attempts()->make()->forceFill([
+        'attempt' => 1, 'triggered_by' => erasureUserId(), 'status' => 'failed', 'webhook_timestamp' => 1,
+        'signature_schemes' => 'v1', 'attempted_at' => CarbonImmutable::now(), 'metadata' => ['customer' => 'other'],
+    ])->save();
+
+    $report = eraseSubject((string) $userId, $userPublicId);
+    $changedEndpoints = DB::table('webhook_endpoints')->where('id', $endpoint->id)->whereNull('created_by')->count();
+    $changedDeliveries = WebhookDelivery::query()
+        ->whereIn('id', [$subjectDelivery->id, $askedDelivery->id])
+        ->whereNull('next_attempt_triggered_by')
+        ->where(function (Builder $matchingDeliveryQuery) use ($subjectDelivery): void {
+            $matchingDeliveryQuery->where('id', '!=', $subjectDelivery->id)->orWhereNull('subject_public_id');
+        })
+        ->count();
+    $changedAttempts = DB::table('webhook_delivery_attempts')
+        ->whereIn('delivery_id', [$subjectDelivery->id, $askedDelivery->id])
+        ->whereNull('triggered_by')
+        ->count();
+
+    expect($report->stores['webhook_endpoints']['anonymised'])->toBe($changedEndpoints)
+        ->and($report->stores['webhook_deliveries']['anonymised'])->toBe($changedDeliveries)
+        ->and($report->stores['webhook_delivery_attempts']['anonymised'])->toBe($changedAttempts)
+        ->and($changedEndpoints)->toBe(1)
+        ->and($changedDeliveries)->toBe(2)
+        ->and($changedAttempts)->toBe(2)
+        ->and($otherDelivery->refresh()->subject_public_id)->not->toBeNull()
+        ->and($otherDelivery->payload)->not->toBeNull();
+});
+
+it('erases a delivery committed after a caller snapshot on mysql and mariadb', function (): void {
+    $driverName = DB::connection()->getDriverName();
+
+    if (! in_array($driverName, ['mysql', 'mariadb'], true)) {
+        $this->markTestSkipped('Uses InnoDB repeatable-read snapshots.');
+    }
+
+    $userPublicId = (string) Str::uuid();
+    erasureEndpoint();
+    $firstDelivery = erasureDelivery('msg_snapshot_first', $userPublicId);
+    $connection = DB::connection();
+
+    while ($connection->transactionLevel() > 0) {
+        $connection->commit();
+    }
+
+    config()->set('database.connections.outbound_eraser_snapshot', config("database.connections.{$connection->getName()}"));
+    $snapshotConnection = DB::connection('outbound_eraser_snapshot');
+    $snapshotConnection->statement('SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    $snapshotConnection->beginTransaction();
+    $snapshotConnection->table('webhook_deliveries')->where('subject_public_id', strtolower($userPublicId))->count();
+
+    $lateCopy = $firstDelivery->getRawOriginal();
+    unset($lateCopy['id']);
+    $lateCopy['public_id'] = (string) Str::uuid();
+    $lateCopy['event_id'] = 'msg_snapshot_late';
+    $lateCopy['subject_public_id'] = strtolower($userPublicId);
+    $connection->table('webhook_deliveries')->insert($lateCopy);
+    $lateDeliveryId = (int) $connection->table('webhook_deliveries')->where('event_id', 'msg_snapshot_late')->value('id');
+
+    $originalDefault = DB::getDefaultConnection();
+    DB::setDefaultConnection('outbound_eraser_snapshot');
+
+    try {
+        $report = app(OutboundEraser::class)->erase('100001', $userPublicId, OutboundEraser::ANONYMISE);
+        $lateSubject = $snapshotConnection->table('webhook_deliveries')->where('id', $lateDeliveryId)->value('subject_public_id');
+        $firstSubject = $snapshotConnection->table('webhook_deliveries')->where('id', $firstDelivery->id)->value('subject_public_id');
+    } finally {
+        $snapshotConnection->rollBack(0);
+        DB::setDefaultConnection($originalDefault);
+        DB::purge('outbound_eraser_snapshot');
+        DB::table('webhook_delivery_attempts')->delete();
+        DB::table('webhook_deliveries')->delete();
+        DB::table('webhook_subscriptions')->delete();
+        DB::table('webhook_endpoints')->delete();
+    }
+
+    expect($report->stores['webhook_deliveries']['anonymised'])->toBe(2)
+        ->and($firstSubject)->toBeNull()
+        ->and($lateSubject)->toBeNull();
 });
 
 it('erases every matching endpoint and delivery when each page holds two rows', function (): void {

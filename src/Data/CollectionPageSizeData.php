@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Qiick\Outbound\Data;
 
+use InvalidArgumentException;
+
 /**
  * Internal page size for collection reads that can grow with user data.
  *
@@ -14,5 +16,13 @@ namespace Qiick\Outbound\Data;
  */
 final readonly class CollectionPageSizeData
 {
-    public function __construct(public int $rows = 500) {}
+    /**
+     * @param  positive-int  $rows
+     */
+    public function __construct(public int $rows = 500)
+    {
+        if ($rows < 1) {
+            throw new InvalidArgumentException('Collection page size must be at least one row.');
+        }
+    }
 }
