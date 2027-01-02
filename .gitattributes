@@ -20,7 +20,5 @@
 /AGENTS.md export-ignore
 /CLAUDE.md export-ignore
 /CONTRIBUTING.md export-ignore
-/UPGRADING.md export-ignore
-/SECURITY.md export-ignore
 /.phpunit.cache export-ignore
 /build export-ignore
