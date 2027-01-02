@@ -20,6 +20,7 @@ use Illuminate\Support\Str;
 use Qiick\Outbound\Contracts\HostResolverContract;
 use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
+use Qiick\Outbound\Data\CollectionPageSizeData;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
@@ -203,6 +204,45 @@ it('creates one pending delivery per active endpoint subscribed to the type or t
         ->and($delivery?->max_attempts)->toBe(10)
         ->and($delivery?->next_attempt_at?->toDateTimeString())->toBe('2026-11-23 10:00:00')
         ->and($delivery?->fresh()?->status)->toBe(WebhookDeliveryStatusEnum::Pending);
+});
+
+it('fans an event out to the last matching endpoint when each page holds two rows', function (): void {
+    $this->app->instance(CollectionPageSizeData::class, new CollectionPageSizeData(2));
+    $this->app->forgetInstance(DatabaseDeliveryStore::class);
+    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
+    $firstEndpoint = deliveryEndpoint();
+    $secondEndpoint = deliveryEndpoint();
+    $decisiveEndpoint = deliveryEndpoint();
+    $endpointReads = [];
+    DB::listen(function (object $query) use (&$endpointReads): void {
+        $unquotedStatement = strtolower(str_replace(['"', '`'], '', $query->sql));
+
+        if (preg_match('/^\s*select/i', $unquotedStatement) !== 1) {
+            return;
+        }
+
+        if (! str_contains($unquotedStatement, 'from webhook_endpoints')) {
+            return;
+        }
+
+        if (preg_match('/\b(?:max|count)\s*\(/i', $unquotedStatement) === 1) {
+            return;
+        }
+
+        $endpointReads[] = $unquotedStatement;
+    });
+
+    $deliveries = coordinator()->dispatch(invoicePaidMessage());
+
+    expect($deliveries)->toHaveCount(3)
+        ->and($deliveries->pluck('endpoint_id')->all())->toBe([$firstEndpoint->id, $secondEndpoint->id, $decisiveEndpoint->id])
+        ->and(WebhookDelivery::query()->where('endpoint_id', $decisiveEndpoint->id)->exists())->toBeTrue()
+        ->and($endpointReads)->not->toBeEmpty()
+        ->and(count($endpointReads))->toBeGreaterThan(1);
+
+    foreach ($endpointReads as $endpointRead) {
+        expect($endpointRead)->toContain('limit');
+    }
 });
 
 it('snapshots max attempts from the endpoint, its preset, or the configured preset', function (): void {

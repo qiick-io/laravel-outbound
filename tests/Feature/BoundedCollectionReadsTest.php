@@ -6,6 +6,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Qiick\Outbound\Data\CollectionPageSizeData;
+use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
 use Qiick\Outbound\Erasure\OutboundEraser;
@@ -23,6 +24,8 @@ use Qiick\Outbound\Webhooks\WebhookMessage;
 beforeEach(function (): void {
     CarbonImmutable::setTestNow('2026-11-26 10:00:00');
     $this->app->instance(CollectionPageSizeData::class, new CollectionPageSizeData(1));
+    $this->app->forgetInstance(DatabaseDeliveryStore::class);
+    $this->app->forgetInstance(WebhookDeliveryCoordinator::class);
 });
 
 afterEach(function (): void {

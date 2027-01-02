@@ -8,6 +8,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
+use Qiick\Outbound\Data\CollectionPageSizeData;
 use Qiick\Outbound\Delivery\WebhookDeliveryConcurrencyException;
 use Qiick\Outbound\Delivery\WebhookDeliveryCoordinator;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
@@ -469,4 +470,41 @@ it('locks the deliveries about the person before it scrubs their attempts', func
     expect($deliveriesLocked)->not->toBeNull()
         ->and($attemptsScrubbed)->not->toBeNull()
         ->and($deliveriesLocked)->toBeLessThan($attemptsScrubbed);
+});
+
+it('erases every matching endpoint and delivery when each page holds two rows', function (): void {
+    $this->app->instance(CollectionPageSizeData::class, new CollectionPageSizeData(2));
+    $userId = erasureUserId();
+    $userPublicId = (string) Str::uuid();
+    $organisationId = (string) Str::uuid();
+    $firstEndpoint = erasureEndpoint($userId);
+    $firstEndpoint->forceFill(['organisation_id' => $organisationId])->save();
+    $secondEndpoint = erasureEndpoint($userId);
+    $secondEndpoint->forceFill(['organisation_id' => $organisationId])->save();
+    $thirdEndpoint = erasureEndpoint($userId);
+    $thirdEndpoint->forceFill(['organisation_id' => $organisationId])->save();
+    $decisiveEndpoint = erasureEndpoint($userId);
+    $decisiveEndpoint->forceFill(['organisation_id' => $organisationId])->save();
+    app(WebhookDeliveryCoordinator::class)->dispatch(
+        new WebhookMessage('msg_paged_erase', 'person.updated', new DateTimeImmutable('2026-11-26 09:00:00'), ['email' => 'person@example.com']),
+        subjectPublicId: $userPublicId,
+        organisationId: $organisationId,
+    );
+    $decisiveDelivery = WebhookDelivery::query()->orderByDesc('id')->first();
+
+    $dryReport = app(OutboundEraser::class)->erase((string) $userId, $userPublicId, OutboundEraser::ANONYMISE, organisationId: strtoupper($organisationId), dryRun: true);
+
+    expect($dryReport->stores['webhook_endpoints']['anonymised'])->toBe(4)
+        ->and($dryReport->stores['webhook_deliveries']['anonymised'])->toBe(4)
+        ->and($decisiveEndpoint->refresh()->created_by)->toBe($userId);
+
+    $report = app(OutboundEraser::class)->erase((string) $userId, $userPublicId, OutboundEraser::ANONYMISE, organisationId: strtoupper($organisationId));
+
+    expect($report->stores['webhook_endpoints']['anonymised'])->toBe(4)
+        ->and($report->stores['webhook_deliveries']['anonymised'])->toBe(4)
+        ->and($firstEndpoint->refresh()->created_by)->toBeNull()
+        ->and($decisiveEndpoint->refresh()->created_by)->toBeNull()
+        ->and($decisiveDelivery)->not->toBeNull()
+        ->and($decisiveDelivery->refresh()->subject_public_id)->toBeNull()
+        ->and($decisiveDelivery->payload)->toBeNull();
 });
