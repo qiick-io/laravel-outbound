@@ -8,7 +8,9 @@ use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
+use Qiick\Outbound\Data\CollectionPageSizeData;
 use Qiick\Outbound\Data\DeliveryCandidateData;
 use Qiick\Outbound\Enums\OutboundTransportErrorKindEnum;
 use Qiick\Outbound\Enums\WebhookAttemptStatusEnum;
@@ -78,6 +80,7 @@ final class DatabaseDeliveryStore
         private readonly int $deliveryRetentionDays,
         private readonly int $maxAttempts,
         private readonly int $maxConcurrency,
+        private readonly CollectionPageSizeData $collectionPageSize = new CollectionPageSizeData,
     ) {
         if ($payloadRetentionDays < 1) {
             throw new InvalidArgumentException('outbound.webhooks.payload_retention_days must be at least 1.');
@@ -111,7 +114,12 @@ final class DatabaseDeliveryStore
      * Active endpoints subscribed to the type, or to every type, in the
      * organisation and the scope.
      *
-     * @return Collection<int, WebhookEndpoint>
+     * The matching set is fixed by the highest id present when the iterator
+     * starts, then walked in keyset pages of {@see CollectionPageSizeData}.
+     * PostgreSQL Read Committed would otherwise let a later page see an
+     * endpoint committed after the first page.
+     *
+     * @return LazyCollection<int, WebhookEndpoint>
      *
      * @throws InvalidArgumentException when a scope is given but no scope
      *                                  column is configured (the product
@@ -119,7 +127,7 @@ final class DatabaseDeliveryStore
      *                                  or when a numeric scope column gets a
      *                                  scope that is not an integer
      */
-    public function subscribedEndpoints(string $eventType, ?string $scope, ?string $organisationId = null): Collection
+    public function subscribedEndpoints(string $eventType, ?string $scope, ?string $organisationId = null): LazyCollection
     {
         $endpointsQuery = WebhookEndpoint::query()
             ->where('webhook_endpoints.is_active', true)
@@ -136,7 +144,17 @@ final class DatabaseDeliveryStore
             throw new InvalidArgumentException('A webhook scope needs outbound.webhooks.scope_column.');
         }
 
-        return $endpointsQuery->orderBy('webhook_endpoints.id')->get();
+        $qualifiedKey = $endpointsQuery->getModel()->getQualifiedKeyName();
+        $matchingIdCeiling = $endpointsQuery->clone()->max($qualifiedKey);
+
+        if ($matchingIdCeiling === null) {
+            return LazyCollection::empty();
+        }
+
+        return $endpointsQuery
+            ->where($qualifiedKey, '<=', $matchingIdCeiling)
+            ->orderBy($qualifiedKey)
+            ->lazyById($this->collectionPageSize->rows, $qualifiedKey, 'id');
     }
 
     /**

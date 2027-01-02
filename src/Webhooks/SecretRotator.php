@@ -169,6 +169,8 @@ final class SecretRotator
 
         // The caller may already have established a repeatable-read
         // snapshot. Use a current read under the endpoint lock.
+        // Hard maximum: outbound.webhooks.max_secrets is refused outside 1–4,
+        // so the signing set cannot grow with user data.
         return $endpoint->secrets()->signingAt(CarbonImmutable::now())->lockForUpdate()->get();
     }
 

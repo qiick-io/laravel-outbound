@@ -26,6 +26,7 @@ use Qiick\Outbound\Contracts\UserPublicIdResolverContract;
 use Qiick\Outbound\Contracts\WebhookEndpointDisableSettingsContract;
 use Qiick\Outbound\Contracts\WebhookEndpointNoticeRecipientsContract;
 use Qiick\Outbound\Contracts\WebhookSecretResolverContract;
+use Qiick\Outbound\Data\CollectionPageSizeData;
 use Qiick\Outbound\Delivery\DatabaseDeliveryStore;
 use Qiick\Outbound\Delivery\DatabaseUserPublicIdResolver;
 use Qiick\Outbound\Delivery\EndpointDisablePolicy;
@@ -74,6 +75,8 @@ final class OutboundServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../../config/outbound.php', 'outbound');
+
+        $this->app->singleton(CollectionPageSizeData::class, static fn (): CollectionPageSizeData => new CollectionPageSizeData);
 
         $this->registerDumpCasters();
         $this->registerHttpStack();
@@ -232,6 +235,7 @@ final class OutboundServiceProvider extends ServiceProvider
                 deliveryRetentionDays: $this->configInt($config, 'outbound.webhooks.delivery_retention_days'),
                 maxAttempts: $this->configInt($config, 'outbound.webhooks.max_attempts'),
                 maxConcurrency: $this->configInt($config, 'outbound.webhooks.max_concurrency'),
+                collectionPageSize: $app->make(CollectionPageSizeData::class),
             );
         });
 

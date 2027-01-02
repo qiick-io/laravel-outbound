@@ -643,7 +643,8 @@ it('streams the same rows as the array export, one block of deliveries at a time
     DB::enableQueryLog();
     $firstRow = $stream['webhook_deliveries']['rows']->current();
 
-    expect(DB::getQueryLog())->toHaveCount(1)
+    // The id ceiling is one query; the first delivery page is the second.
+    expect(DB::getQueryLog())->toHaveCount(2)
         ->and($firstRow['payload'])->toBe('{"index":0}');
 
     $collected = array_map(

@@ -463,7 +463,7 @@ it('locks the deliveries about the person before it scrubs their attempts', func
 
     eraseSubject('100001', $userPublicId);
 
-    $deliveriesLocked = array_key_first(array_filter($statements, fn (string $sql): bool => str_starts_with($sql, 'select id from webhook_deliveries')));
+    $deliveriesLocked = array_key_first(array_filter($statements, fn (string $sql): bool => str_contains($sql, 'from webhook_deliveries') && str_contains($sql, 'limit')));
     $attemptsScrubbed = array_key_first(array_filter($statements, fn (string $sql): bool => str_starts_with($sql, 'update webhook_delivery_attempts')));
 
     expect($deliveriesLocked)->not->toBeNull()

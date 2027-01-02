@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Qiick\Outbound\Erasure;
 
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use PDOException;
+use Qiick\Outbound\Data\CollectionPageSizeData;
 use Qiick\Outbound\Delivery\WebhookDeliveryConcurrencyException;
 use Qiick\Outbound\Delivery\WebhookDeliveryStorageException;
 use Qiick\Outbound\Enums\WebhookDeliveryStatusEnum;
@@ -45,6 +47,13 @@ use SensitiveParameter;
  * retry plan) and is then pruned. Endpoint configuration (`name`, `url`, `headers`) is the
  * organisation's, not the person's.
  *
+ * Matching id sets are fixed by an ordered id ceiling at the first read of
+ * each set, then walked in keyset pages. One package transaction is kept:
+ * the fleet eraser shape requires it, lock order matches the worker, and
+ * paging only bounds memory and bind sets inside that transaction. Rows
+ * committed after a set's ceiling are left for a later run, matching the
+ * previous single pluck of that set.
+ *
  * @api
  *
  * @phpstan-import-type StoreCounts from ErasureReport
@@ -55,10 +64,10 @@ final readonly class OutboundEraser
 
     public const string ANONYMISE = 'anonymise';
 
-    /** Keep every update comfortably below the smallest supported bind limit. */
-    private const int BATCH_SIZE = 500;
-
-    public function __construct(private Dispatcher $events) {}
+    public function __construct(
+        private Dispatcher $events,
+        private CollectionPageSizeData $collectionPageSize = new CollectionPageSizeData,
+    ) {}
 
     /**
      * Side effects: one transaction on the package's connection (a savepoint
@@ -105,14 +114,15 @@ final readonly class OutboundEraser
                 // erasing attempts, including the deliveries the person
                 // asked to redeliver.
                 $endpointCount = $this->unlinkEndpoints($connection, $userKey, $organisationId, $dryRun);
-                $deliveryIdsAboutThePerson = $connection->table('webhook_deliveries')
-                    ->whereIn('subject_public_id', $subjectPublicIds)
-                    ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
-                    ->lockForUpdate()
-                    ->pluck('id')
-                    ->all();
-                $deliveryCount = $this->eraseDeliveries($connection, $userKey, $deliveryIdsAboutThePerson, $organisationId, $dryRun);
-                $attemptCount = $this->eraseAttempts($connection, $userKey, $deliveryIdsAboutThePerson, $organisationId, $dryRun);
+                $subjectDeliveryCeiling = $this->matchingIdCeiling($this->deliveriesAboutThePerson($connection, $subjectPublicIds, $organisationId), 'webhook_deliveries.id');
+                $askedDeliveryCeiling = $userKey === null ? null : $this->matchingIdCeiling($this->deliveriesAskedBy($connection, $userKey, $organisationId), 'webhook_deliveries.id');
+                $deliveryCount = $this->countDeliveries($connection, $userKey, $subjectPublicIds, $organisationId, $subjectDeliveryCeiling, $askedDeliveryCeiling);
+                // Lock matching deliveries before attempts, then erase attempts
+                // while subject_public_id still identifies them. Scrubbing first
+                // would make a live subquery miss those deliveries.
+                $this->lockDeliveries($connection, $userKey, $subjectPublicIds, $organisationId, $subjectDeliveryCeiling, $askedDeliveryCeiling);
+                $attemptCount = $this->eraseAttempts($connection, $userKey, $subjectPublicIds, $organisationId, $dryRun, $subjectDeliveryCeiling);
+                $this->eraseDeliveries($connection, $userKey, $subjectPublicIds, $organisationId, $dryRun, $subjectDeliveryCeiling, $askedDeliveryCeiling);
                 $report = new ErasureReport('qiick/laravel-outbound', $mode, $dryRun, [
                     'webhook_endpoints' => $this->anonymised($endpointCount),
                     'webhook_deliveries' => $this->anonymised($deliveryCount),
@@ -150,59 +160,88 @@ final readonly class OutboundEraser
             return 0;
         }
 
-        $endpointIds = $connection->table('webhook_endpoints')->where('created_by', $userKey)
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
-            ->lockForUpdate()->pluck('id')->all();
+        $endpointQuery = $connection->table('webhook_endpoints')->where('webhook_endpoints.created_by', $userKey)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_endpoints.organisation_id', $organisationId));
+        $unlinkedCount = 0;
+        $now = CarbonImmutable::now('UTC');
 
-        if (! $isDryRun) {
-            $now = CarbonImmutable::now('UTC');
+        $this->eachLockedIdPage($endpointQuery, 'webhook_endpoints.id', $this->matchingIdCeiling($endpointQuery, 'webhook_endpoints.id'), function (array $endpointIds) use ($connection, $isDryRun, $now, &$unlinkedCount): void {
+            $unlinkedCount += count($endpointIds);
 
-            foreach (array_chunk($endpointIds, self::BATCH_SIZE) as $endpointBatch) {
-                $connection->table('webhook_endpoints')->whereIn('id', $endpointBatch)->update(['created_by' => null, 'updated_at' => $now]);
+            if (! $isDryRun) {
+                $connection->table('webhook_endpoints')->whereIn('webhook_endpoints.id', $endpointIds)->update(['created_by' => null, 'updated_at' => $now]);
             }
-        }
+        });
 
-        return count($endpointIds);
+        return $unlinkedCount;
     }
 
     /**
-     * @param  array<mixed>  $deliveryIdsAboutThePerson  locked by the caller
+     * @param  list<string>  $subjectPublicIds
      * @return int the deliveries about the person or redelivered at their request, each counted once
      */
-    private function eraseDeliveries(ConnectionInterface $connection, ?int $userKey, array $deliveryIdsAboutThePerson, ?string $organisationId, bool $isDryRun): int
+    private function countDeliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, mixed $subjectDeliveryCeiling, mixed $askedDeliveryCeiling): int
     {
-        $askedForIds = $userKey === null ? [] : $connection->table('webhook_deliveries')
-            ->where(fn (Builder $askedQuery) => $askedQuery->where('next_attempt_triggered_by', $userKey)->orWhere('claimed_triggered_by', $userKey))
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
-            ->lockForUpdate()
-            ->pluck('id')
-            ->all();
-        $changedCount = collect([...$deliveryIdsAboutThePerson, ...$askedForIds])->unique()->count();
+        $changedCount = $this->countMatching($this->deliveriesAboutThePerson($connection, $subjectPublicIds, $organisationId), 'webhook_deliveries.id', $subjectDeliveryCeiling);
 
-        if ($isDryRun) {
+        if ($userKey === null) {
             return $changedCount;
+        }
+
+        $askedOnlyQuery = $this->deliveriesAskedBy($connection, $userKey, $organisationId)
+            ->where(function (Builder $notSubjectQuery) use ($subjectPublicIds): void {
+                $notSubjectQuery->whereNull('webhook_deliveries.subject_public_id')
+                    ->orWhereNotIn('webhook_deliveries.subject_public_id', $subjectPublicIds);
+            });
+
+        return $changedCount + $this->countMatching($askedOnlyQuery, 'webhook_deliveries.id', $askedDeliveryCeiling);
+    }
+
+    /**
+     * @param  list<string>  $subjectPublicIds
+     */
+    private function lockDeliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, mixed $subjectDeliveryCeiling, mixed $askedDeliveryCeiling): void
+    {
+        $this->eachLockedIdPage($this->deliveriesAboutThePerson($connection, $subjectPublicIds, $organisationId), 'webhook_deliveries.id', $subjectDeliveryCeiling, static function (): void {});
+
+        if ($userKey === null) {
+            return;
+        }
+
+        $this->eachLockedIdPage($this->deliveriesAskedBy($connection, $userKey, $organisationId), 'webhook_deliveries.id', $askedDeliveryCeiling, static function (): void {});
+    }
+
+    /**
+     * @param  list<string>  $subjectPublicIds
+     */
+    private function eraseDeliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, bool $isDryRun, mixed $subjectDeliveryCeiling, mixed $askedDeliveryCeiling): void
+    {
+        if ($isDryRun) {
+            return;
         }
 
         $now = CarbonImmutable::now('UTC');
 
-        foreach (array_chunk($deliveryIdsAboutThePerson, self::BATCH_SIZE) as $deliveryBatch) {
-            $connection->table('webhook_deliveries')->whereIn('id', $deliveryBatch)->where('status', WebhookDeliveryStatusEnum::Pending->value)->update([
+        $this->eachLockedIdPage($this->deliveriesAboutThePerson($connection, $subjectPublicIds, $organisationId), 'webhook_deliveries.id', $subjectDeliveryCeiling, function (array $deliveryIds) use ($connection, $now): void {
+            $connection->table('webhook_deliveries')->whereIn('webhook_deliveries.id', $deliveryIds)->where('webhook_deliveries.status', WebhookDeliveryStatusEnum::Pending->value)->update([
                 'status' => WebhookDeliveryStatusEnum::Cancelled->value,
                 'next_attempt_at' => null,
             ]);
-            $connection->table('webhook_deliveries')->whereIn('id', $deliveryBatch)
+            $connection->table('webhook_deliveries')->whereIn('webhook_deliveries.id', $deliveryIds)
                 ->update(['payload' => null, 'payload_hash' => null, 'subject_public_id' => null, 'metadata' => null, 'updated_at' => $now]);
+        });
+
+        if ($userKey === null) {
+            return;
         }
 
-        foreach (array_chunk($askedForIds, self::BATCH_SIZE) as $askedForBatch) {
-            $connection->table('webhook_deliveries')->whereIn('id', $askedForBatch)->where('next_attempt_triggered_by', $userKey)
+        $this->eachLockedIdPage($this->deliveriesAskedBy($connection, $userKey, $organisationId), 'webhook_deliveries.id', $askedDeliveryCeiling, function (array $askedForIds) use ($connection, $userKey, $now): void {
+            $connection->table('webhook_deliveries')->whereIn('webhook_deliveries.id', $askedForIds)->where('webhook_deliveries.next_attempt_triggered_by', $userKey)
                 ->update(['next_attempt_triggered_by' => null, 'updated_at' => $now]);
             // An attempt on the wire for them records no asker.
-            $connection->table('webhook_deliveries')->whereIn('id', $askedForBatch)->where('claimed_triggered_by', $userKey)
+            $connection->table('webhook_deliveries')->whereIn('webhook_deliveries.id', $askedForIds)->where('webhook_deliveries.claimed_triggered_by', $userKey)
                 ->update(['claimed_triggered_by' => null, 'updated_at' => $now]);
-        }
-
-        return $changedCount;
+        });
     }
 
     /**
@@ -211,35 +250,42 @@ final readonly class OutboundEraser
      * the receiver answered (`response_headers`, `receiver_request_id`): a
      * receiver may echo a customer reference in `X-Request-Id`.
      *
-     * @param  array<mixed>  $aboutThePerson  the deliveries about the person, locked by the caller
+     * @param  list<string>  $subjectPublicIds
      * @return int the attempts changed, each counted once
      */
-    private function eraseAttempts(ConnectionInterface $connection, ?int $userKey, array $aboutThePerson, ?string $organisationId, bool $isDryRun): int
+    private function eraseAttempts(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, bool $isDryRun, mixed $subjectDeliveryCeiling): int
     {
         $count = 0;
         $overlap = 0;
+        $subjectDeliveryIds = $this->deliveriesAboutThePerson($connection, $subjectPublicIds, $organisationId)
+            ->when($subjectDeliveryCeiling !== null, fn (Builder $query): Builder => $query->where('webhook_deliveries.id', '<=', $subjectDeliveryCeiling))
+            ->select('webhook_deliveries.id');
+        $subjectAttempts = $connection->table('webhook_delivery_attempts')
+            ->whereIn('webhook_delivery_attempts.delivery_id', $subjectDeliveryIds);
+        $subjectAttemptCeiling = $this->matchingIdCeiling($subjectAttempts, 'webhook_delivery_attempts.id');
 
-        foreach (array_chunk($aboutThePerson, self::BATCH_SIZE) as $deliveryBatch) {
-            $subjectAttempts = $connection->table('webhook_delivery_attempts')->whereIn('delivery_id', $deliveryBatch);
+        if ($subjectAttemptCeiling !== null) {
+            $subjectAttempts->where('webhook_delivery_attempts.id', '<=', $subjectAttemptCeiling)
+                ->select('webhook_delivery_attempts.id', 'webhook_delivery_attempts.triggered_by')
+                ->lockForUpdate()
+                ->chunkById($this->collectionPageSize->rows, function ($attempts) use ($connection, $userKey, $isDryRun, &$count, &$overlap): void {
+                    $count += $attempts->count();
 
-            $subjectAttempts->select('id', 'triggered_by')->lockForUpdate()->chunkById(self::BATCH_SIZE, function ($attempts) use ($connection, $userKey, $isDryRun, &$count, &$overlap): void {
-                $count += $attempts->count();
+                    if ($isDryRun) {
+                        if ($userKey !== null) {
+                            $overlap += $attempts->whereNotNull('triggered_by')->where('triggered_by', $userKey)->count();
+                        }
 
-                if ($isDryRun) {
-                    if ($userKey !== null) {
-                        $overlap += $attempts->whereNotNull('triggered_by')->where('triggered_by', $userKey)->count();
+                        return;
                     }
 
-                    return;
-                }
+                    $batch = $connection->table('webhook_delivery_attempts')->whereIn('webhook_delivery_attempts.id', $attempts->pluck('id')->all());
+                    $batch->update(['response_headers' => null, 'receiver_request_id' => null, 'metadata' => null]);
 
-                $batch = $connection->table('webhook_delivery_attempts')->whereIn('id', $attempts->pluck('id')->all());
-                $batch->update(['response_headers' => null, 'receiver_request_id' => null, 'metadata' => null]);
-
-                if ($userKey !== null) {
-                    $batch->where('triggered_by', $userKey)->update(['triggered_by' => null]);
-                }
-            });
+                    if ($userKey !== null) {
+                        $batch->where('webhook_delivery_attempts.triggered_by', $userKey)->update(['triggered_by' => null]);
+                    }
+                }, 'webhook_delivery_attempts.id', 'id');
         }
 
         if ($userKey === null) {
@@ -248,18 +294,94 @@ final readonly class OutboundEraser
 
         // The live run already unlinked the asker on subject attempts. A dry
         // run sees those links here again and subtracts them from its total.
-        $connection->table('webhook_delivery_attempts')->where('triggered_by', $userKey)
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->whereIn('delivery_id', fn (Builder $deliveries): Builder => $deliveries
-                ->select('id')->from('webhook_deliveries')->where('organisation_id', $organisationId)))
-            ->select('id')->lockForUpdate()->chunkById(self::BATCH_SIZE, function ($attempts) use ($connection, $isDryRun, &$count): void {
-                $count += $attempts->count();
+        $askedAttempts = $connection->table('webhook_delivery_attempts')->where('webhook_delivery_attempts.triggered_by', $userKey)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->whereIn('webhook_delivery_attempts.delivery_id', fn (Builder $deliveries): Builder => $deliveries
+                ->select('webhook_deliveries.id')->from('webhook_deliveries')->where('webhook_deliveries.organisation_id', $organisationId)));
+        $askedAttemptCeiling = $this->matchingIdCeiling($askedAttempts, 'webhook_delivery_attempts.id');
 
-                if (! $isDryRun) {
-                    $connection->table('webhook_delivery_attempts')->whereIn('id', $attempts->pluck('id')->all())->update(['triggered_by' => null]);
-                }
-            });
+        if ($askedAttemptCeiling !== null) {
+            $askedAttempts->where('webhook_delivery_attempts.id', '<=', $askedAttemptCeiling)
+                ->select('webhook_delivery_attempts.id')->lockForUpdate()->chunkById($this->collectionPageSize->rows, function ($attempts) use ($connection, $isDryRun, &$count): void {
+                    $count += $attempts->count();
+
+                    if (! $isDryRun) {
+                        $connection->table('webhook_delivery_attempts')->whereIn('webhook_delivery_attempts.id', $attempts->pluck('id')->all())->update(['triggered_by' => null]);
+                    }
+                }, 'webhook_delivery_attempts.id', 'id');
+        }
 
         return $count - $overlap;
+    }
+
+    /**
+     * @param  list<string>  $subjectPublicIds
+     */
+    private function deliveriesAboutThePerson(ConnectionInterface $connection, array $subjectPublicIds, ?string $organisationId): Builder
+    {
+        return $connection->table('webhook_deliveries')
+            ->whereIn('webhook_deliveries.subject_public_id', $subjectPublicIds)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_deliveries.organisation_id', $organisationId));
+    }
+
+    private function deliveriesAskedBy(ConnectionInterface $connection, int $userKey, ?string $organisationId): Builder
+    {
+        return $connection->table('webhook_deliveries')
+            ->where(fn (Builder $askedQuery) => $askedQuery->where('webhook_deliveries.next_attempt_triggered_by', $userKey)->orWhere('webhook_deliveries.claimed_triggered_by', $userKey))
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_deliveries.organisation_id', $organisationId));
+    }
+
+    /**
+     * Walk a matching id set in keyset pages after fixing its ceiling, so a
+     * later page cannot pick up a row committed after the first read.
+     *
+     * After a live write the filter columns change, so each page re-reads
+     * remaining matches with id greater than the last processed id.
+     *
+     * @param  Closure(list<mixed>): void  $consumePage
+     */
+    private function eachLockedIdPage(Builder $matchingQuery, string $qualifiedKey, mixed $matchingIdCeiling, Closure $consumePage): void
+    {
+        if ($matchingIdCeiling === null) {
+            return;
+        }
+
+        $afterId = 0;
+
+        while (true) {
+            $pageIds = array_values($matchingQuery->clone()
+                ->where($qualifiedKey, '<=', $matchingIdCeiling)
+                ->where($qualifiedKey, '>', $afterId)
+                ->orderBy($qualifiedKey)
+                ->limit($this->collectionPageSize->rows)
+                ->lockForUpdate()
+                ->pluck($qualifiedKey)
+                ->all());
+
+            if ($pageIds === []) {
+                return;
+            }
+
+            $consumePage($pageIds);
+            $afterId = $pageIds[array_key_last($pageIds)];
+
+            if (count($pageIds) < $this->collectionPageSize->rows) {
+                return;
+            }
+        }
+    }
+
+    private function countMatching(Builder $matchingQuery, string $qualifiedKey, mixed $matchingIdCeiling): int
+    {
+        if ($matchingIdCeiling === null) {
+            return 0;
+        }
+
+        return $matchingQuery->clone()->where($qualifiedKey, '<=', $matchingIdCeiling)->count();
+    }
+
+    private function matchingIdCeiling(Builder $matchingQuery, string $qualifiedKey): mixed
+    {
+        return $matchingQuery->clone()->max($qualifiedKey);
     }
 
     /**

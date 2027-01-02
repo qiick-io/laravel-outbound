@@ -18,6 +18,7 @@ use InvalidArgumentException;
 use JsonException;
 use PDOException;
 use Qiick\Outbound\Crypto\VersionedEncryptedCast;
+use Qiick\Outbound\Data\CollectionPageSizeData;
 use Qiick\Outbound\Erasure\OutboundEraser;
 use Qiick\Outbound\Models\WebhookDelivery;
 use RuntimeException;
@@ -58,6 +59,10 @@ use Throwable;
  */
 final readonly class OutboundExporter
 {
+    public function __construct(
+        private CollectionPageSizeData $collectionPageSize = new CollectionPageSizeData,
+    ) {}
+
     /** Portable data the person supplied; outbound holds none of its own. */
     public const string PROVIDED = 'provided';
 
@@ -188,10 +193,8 @@ final readonly class OutboundExporter
             'webhook_endpoints' => [
                 'basis' => $stores['webhook_endpoints']['basis'],
                 'rows' => $this->guardedRows(function () use ($connection, $userKey, $organisationId, $stores): Generator {
-                    $endpoints = $this->endpoints($connection, $userKey, $organisationId, $stores['webhook_endpoints']);
-
-                    yield from $this->endpointRows($endpoints);
-                    yield from $this->endpointSecretRows($connection, $endpoints, $userKey, $organisationId);
+                    yield from $this->endpointRows($connection, $userKey, $organisationId, $stores['webhook_endpoints']);
+                    yield from $this->endpointSecretRows($connection, $userKey, $organisationId);
                 }),
             ],
             'webhook_deliveries' => [
@@ -265,24 +268,71 @@ final readonly class OutboundExporter
     }
 
     /**
+     * Endpoint reference rows, then header presence rows, then secret
+     * presence rows. Each source is keyset-paged so a person with many
+     * endpoints never hydrates the whole set. Soft-deleted endpoints stay
+     * in scope, as the eraser still unlinks them.
+     *
      * @param  EndpointDefinition  $store
-     * @return list<stdClass> the endpoints the person created, soft-deleted ones included
+     * @return Generator<int, ExportRow>
      */
-    private function endpoints(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, array $store): array
+    private function endpointRows(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, array $store): Generator
     {
-        if ($userKey === null) {
-            return [];
+        foreach ($this->ownedEndpoints($connection, $userKey, $organisationId, $store) as $endpoint) {
+            $this->recordId($endpoint);
+            // An endpoint belongs to the organisation, not to the person who
+            // created it: only the authorship reference is theirs.
+            $createdAt = $endpoint->created_at ?? null;
+            yield [
+                'basis' => self::OBSERVED,
+                'type' => 'webhook_endpoint',
+                'public_id' => $this->identifier($endpoint->public_id ?? null),
+                'action' => 'created',
+                'at' => $this->actionAt($createdAt, $createdAt),
+            ];
         }
 
-        /** @var list<stdClass> $endpoints */
-        $endpoints = $connection->table('webhook_endpoints')
-            ->select($store['columns'])
-            ->where('created_by', $userKey)
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
-            ->get()
-            ->all();
+        foreach ($this->ownedEndpoints($connection, $userKey, $organisationId, $store) as $endpoint) {
+            $this->recordId($endpoint);
 
-        return $endpoints;
+            if (! $this->hasValue($endpoint->headers ?? null)) {
+                continue;
+            }
+
+            yield [
+                'basis' => self::PROVIDED,
+                'type' => 'webhook_endpoint_headers',
+                'public_id' => $this->identifier($endpoint->public_id ?? null),
+                'field' => 'headers',
+                'value' => null,
+                'secret' => true,
+            ];
+        }
+    }
+
+    /**
+     * @param  EndpointDefinition  $store
+     * @return LazyCollection<int, stdClass>
+     */
+    private function ownedEndpoints(ConnectionInterface $connection, ?int $userKey, ?string $organisationId, array $store): LazyCollection
+    {
+        if ($userKey === null) {
+            return LazyCollection::empty();
+        }
+
+        $endpointsQuery = $connection->table('webhook_endpoints')
+            ->select($store['columns'])
+            ->where('webhook_endpoints.created_by', $userKey)
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_endpoints.organisation_id', $organisationId));
+        $matchingIdCeiling = $endpointsQuery->clone()->max('webhook_endpoints.id');
+
+        if ($matchingIdCeiling === null) {
+            return LazyCollection::empty();
+        }
+
+        return $endpointsQuery
+            ->where('webhook_endpoints.id', '<=', $matchingIdCeiling)
+            ->lazyById($this->collectionPageSize->rows, 'webhook_endpoints.id', 'id');
     }
 
     /**
@@ -294,45 +344,40 @@ final readonly class OutboundExporter
      * the endpoint: one moved to another organisation (or handed to someone
      * else) since the endpoints were read must not leak its new secrets.
      *
-     * @param  list<stdClass>  $endpoints
-     * @return list<ExportRow> presence-only rows; no secret value is read into the export
+     * Secrets are correlated by join and keyset page, never by a full
+     * endpoint id list.
+     *
+     * @return Generator<int, ExportRow> presence-only rows; no secret value is read into the export
      */
-    private function endpointSecretRows(ConnectionInterface $connection, array $endpoints, ?int $userKey, ?string $organisationId): array
+    private function endpointSecretRows(ConnectionInterface $connection, ?int $userKey, ?string $organisationId): Generator
     {
-        $rows = [];
-        $endpointIds = [];
-
-        foreach ($endpoints as $endpoint) {
-            $endpointIds[] = $this->recordId($endpoint);
-
-            if ($this->hasValue($endpoint->headers ?? null)) {
-                $rows[] = [
-                    'basis' => self::PROVIDED,
-                    'type' => 'webhook_endpoint_headers',
-                    'public_id' => $this->identifier($endpoint->public_id ?? null),
-                    'field' => 'headers',
-                    'value' => null,
-                    'secret' => true,
-                ];
-            }
+        if ($userKey === null) {
+            return;
         }
 
-        /** @var list<stdClass> $secrets */
-        $secrets = $connection->table('webhook_endpoint_secrets')
+        $secretsQuery = $connection->table('webhook_endpoint_secrets')
             ->join('webhook_endpoints', 'webhook_endpoints.id', '=', 'webhook_endpoint_secrets.endpoint_id')
-            ->select(['webhook_endpoint_secrets.public_id', 'webhook_endpoint_secrets.secret'])
-            ->whereIn('webhook_endpoint_secrets.endpoint_id', $endpointIds)
+            ->select(['webhook_endpoint_secrets.id', 'webhook_endpoint_secrets.public_id', 'webhook_endpoint_secrets.secret'])
             ->where('webhook_endpoints.created_by', $userKey)
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_endpoints.organisation_id', $organisationId))
-            ->get()
-            ->all();
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_endpoints.organisation_id', $organisationId));
+        $matchingIdCeiling = $secretsQuery->clone()->max('webhook_endpoint_secrets.id');
+
+        if ($matchingIdCeiling === null) {
+            return;
+        }
+
+        $secrets = $secretsQuery
+            ->where('webhook_endpoint_secrets.id', '<=', $matchingIdCeiling)
+            ->lazyById($this->collectionPageSize->rows, 'webhook_endpoint_secrets.id', 'id');
 
         foreach ($secrets as $secret) {
+            $this->recordId($secret);
+
             if (! $this->hasValue($secret->secret ?? null)) {
                 continue;
             }
 
-            $rows[] = [
+            yield [
                 'basis' => self::PROVIDED,
                 'type' => 'webhook_endpoint_secret',
                 'public_id' => $this->identifier($secret->public_id ?? null),
@@ -341,32 +386,6 @@ final readonly class OutboundExporter
                 'secret' => true,
             ];
         }
-
-        return $rows;
-    }
-
-    /**
-     * @param  list<stdClass>  $endpoints
-     * @return list<ExportRow>
-     */
-    private function endpointRows(array $endpoints): array
-    {
-        $rows = [];
-
-        foreach ($endpoints as $endpoint) {
-            // An endpoint belongs to the organisation, not to the person who
-            // created it: only the authorship reference is theirs.
-            $createdAt = $endpoint->created_at ?? null;
-            $rows[] = [
-                'basis' => self::OBSERVED,
-                'type' => 'webhook_endpoint',
-                'public_id' => $this->identifier($endpoint->public_id ?? null),
-                'action' => 'created',
-                'at' => $this->actionAt($createdAt, $createdAt),
-            ];
-        }
-
-        return $rows;
     }
 
     /**
@@ -379,19 +398,27 @@ final readonly class OutboundExporter
      */
     private function deliveries(ConnectionInterface $connection, ?int $userKey, array $subjectPublicIds, ?string $organisationId, array $store): LazyCollection
     {
-        return $connection->table('webhook_deliveries')
+        $deliveriesQuery = $connection->table('webhook_deliveries')
             ->select(['id', ...$store['columns']])
             ->where(function (Builder $ownQuery) use ($subjectPublicIds, $userKey): void {
-                $ownQuery->whereIn('subject_public_id', $subjectPublicIds);
+                $ownQuery->whereIn('webhook_deliveries.subject_public_id', $subjectPublicIds);
 
                 if ($userKey !== null) {
                     $ownQuery->orWhere(fn (Builder $query): Builder => $query
-                        ->where('next_attempt_triggered_by', $userKey)
-                        ->orWhere('claimed_triggered_by', $userKey));
+                        ->where('webhook_deliveries.next_attempt_triggered_by', $userKey)
+                        ->orWhere('webhook_deliveries.claimed_triggered_by', $userKey));
                 }
             })
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('organisation_id', $organisationId))
-            ->lazyById(self::DELIVERY_BATCH_SIZE);
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_deliveries.organisation_id', $organisationId));
+        $matchingIdCeiling = $deliveriesQuery->clone()->max('webhook_deliveries.id');
+
+        if ($matchingIdCeiling === null) {
+            return LazyCollection::empty();
+        }
+
+        return $deliveriesQuery
+            ->where('webhook_deliveries.id', '<=', $matchingIdCeiling)
+            ->lazyById(min(self::DELIVERY_BATCH_SIZE, $this->collectionPageSize->rows), 'webhook_deliveries.id', 'id');
     }
 
     /**
@@ -406,14 +433,22 @@ final readonly class OutboundExporter
     {
         $columns = array_map(static fn (string $column): string => "webhook_delivery_attempts.{$column}", $store['columns']);
 
-        return $connection->table('webhook_delivery_attempts')
+        $attemptsQuery = $connection->table('webhook_delivery_attempts')
             ->join('webhook_deliveries', 'webhook_deliveries.id', '=', 'webhook_delivery_attempts.delivery_id')
             ->select(['webhook_delivery_attempts.id', ...$columns, 'webhook_deliveries.subject_public_id'])
             ->where(fn (Builder $ownQuery): Builder => $ownQuery
                 ->whereIn('webhook_deliveries.subject_public_id', $subjectPublicIds)
                 ->when($userKey !== null, fn (Builder $query): Builder => $query->orWhere('webhook_delivery_attempts.triggered_by', $userKey)))
-            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_deliveries.organisation_id', $organisationId))
-            ->lazyById(column: 'webhook_delivery_attempts.id', alias: 'id');
+            ->when($organisationId !== null, fn (Builder $query): Builder => $query->where('webhook_deliveries.organisation_id', $organisationId));
+        $matchingIdCeiling = $attemptsQuery->clone()->max('webhook_delivery_attempts.id');
+
+        if ($matchingIdCeiling === null) {
+            return LazyCollection::empty();
+        }
+
+        return $attemptsQuery
+            ->where('webhook_delivery_attempts.id', '<=', $matchingIdCeiling)
+            ->lazyById($this->collectionPageSize->rows, 'webhook_delivery_attempts.id', 'id');
     }
 
     /**
@@ -425,6 +460,8 @@ final readonly class OutboundExporter
     private function deliveryRows(iterable $deliveries, ?int $userKey, array $subjectPublicIds, array $store, Connection $connection): Generator
     {
         foreach ($deliveries as $delivery) {
+            $this->recordId($delivery);
+
             if (! $this->isAboutSubject($delivery, $subjectPublicIds)) {
                 // The body belongs to somebody else, so the person's only
                 // connection is the redelivery request or claim they made.
@@ -456,6 +493,8 @@ final readonly class OutboundExporter
     private function attemptRows(iterable $attempts, ?int $userKey, array $subjectPublicIds, array $store): Generator
     {
         foreach ($attempts as $attempt) {
+            $this->recordId($attempt);
+
             if (! $this->isAboutSubject($attempt, $subjectPublicIds)) {
                 if ($this->matchesUserKey($attempt->triggered_by ?? null, $userKey)) {
                     yield $this->referenceRow('webhook_delivery_attempt', $attempt, 'triggered_attempt', $attempt->attempted_at ?? null, $attempt->created_at ?? null);
